@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from manga_ocr import engine as ocr_engine
+from ObyG import engine as ocr_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -130,8 +130,8 @@ class TestKeyValidationAndFatalErrors(unittest.TestCase):
         self.assertFalse(ocr_engine.is_fatal_api_error(TimeoutError("request timed out")))
         self.assertFalse(ocr_engine.is_fatal_api_error(ConnectionError("connection reset")))
 
-    def test_manga_ocr_wires_dual_client_and_fatal_ocr_error(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+    def test_obyg_wires_dual_client_and_fatal_ocr_error(self) -> None:
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertIn("create_genai_client", src)
         self.assertIn("combo_api_mode", src)
         self.assertIn("is_fatal_api_error", src)
@@ -141,7 +141,7 @@ class TestKeyValidationAndFatalErrors(unittest.TestCase):
 class TestConfigModelPersistenceAndResume(unittest.TestCase):
     def test_save_and_load_config_persists_model_and_migrates_legacy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cfg_path = Path(tmp) / "Manga_OCR_Data" / "config.json"
+            cfg_path = Path(tmp) / "ObyG_Data" / "config.json"
             cfg = ocr_engine.AppConfig(
                 api_key="AIzaKey123",
                 thinking_level="xhigh",
@@ -162,7 +162,7 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
             self.assertEqual(legacy_loaded.thinking_level, "minimal")
 
     def test_unused_model_constant_removed_and_runtime_supports_thinking_preserved(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertNotIn('MODEL = "gemini-3.5-flash-lite"', src)
         self.assertIn("supports_thinking=self._current_model_supports_thinking()", src)
 

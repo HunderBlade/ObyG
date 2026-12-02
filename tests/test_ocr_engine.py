@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from manga_ocr.engine import (
+from ObyG.engine import (
     AppConfig,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
@@ -22,7 +22,7 @@ class TestConfigPersistence(unittest.TestCase):
 
     def test_save_and_load_all_three_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cfg_path = Path(tmp) / "Manga_OCR_Data" / "config.json"
+            cfg_path = Path(tmp) / "ObyG_Data" / "config.json"
             errors: list[str] = []
             saved = save_config(
                 cfg_path,

@@ -28,7 +28,7 @@ DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
 SLEEP_SLICE_SEC = 0.25
 MAX_RECOMMENDED_BATCH_SIZE = 200
 MAX_LOG_LINES = 500
-CHECKPOINT_FILENAME = ".manga_ocr_checkpoint.json"
+CHECKPOINT_FILENAME = ".ObyG_checkpoint.json"
 CHECKPOINT_VERSION = 1
 MOVE_UP_ICON = "↑"
 MOVE_DOWN_ICON = "↓"
@@ -54,7 +54,7 @@ DEFAULT_FALLBACK_MODELS: tuple[ModelOption, ...] = (
 
 @dataclass(frozen=True)
 class AppConfig:
-    """Persisted user configuration stored locally in Manga_OCR_Data/config.json."""
+    """Persisted user configuration stored locally in ObyG_Data/config.json."""
 
     api_key: str = ""
     thinking_level: str = DEFAULT_THINKING

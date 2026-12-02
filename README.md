@@ -1,4 +1,4 @@
-# Manga OCR Workspace
+# ObyG
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9?logo=uv&logoColor=white)
@@ -17,8 +17,8 @@
   - Hỗ trợ cả **Google AI Studio** (`AIza...`, mặc định) và **Vertex AI Express** (`AQ.`) qua dropdown chọn chế độ.
   - Nút **↻ Tải Model** nạp động danh sách model Gemini hỗ trợ tạo nội dung ở luồng nền (có danh sách mặc định dự phòng khi ngoại tuyến hoặc không liệt kê được).
   - **Thinking Level**: Tự động đồng bộ theo năng lực model — đủ 5 mức `minimal`, `low`, `medium`, `high`, `xhigh` (mặc định `high`) cho model hỗ trợ suy luận, hoặc tự khóa ở `none` cho model không hỗ trợ.
-- **Checkpoint Resume (`.manga_ocr_checkpoint.json`)**: Tự động lưu tiến trình từng trang hoàn tất (không chứa API key). Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; tự động xóa checkpoint khi hoàn tất `100%`.
-- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `Manga_OCR_Data/config.json`.
+- **Checkpoint Resume (`.ObyG_checkpoint.json`)**: Tự động lưu tiến trình từng trang hoàn tất (không chứa API key). Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; tự động xóa checkpoint khi hoàn tất `100%`.
+- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
   - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`), phóng to/thu nhỏ ảnh xem trước.
@@ -38,17 +38,17 @@
 uv sync
 ```
 
-> **Lưu ý bảo mật:** API key và cấu hình người dùng được lưu cục bộ tại `Manga_OCR_Data/config.json` (đã nằm trong `.gitignore`), không lưu trong mã nguồn.
+> **Lưu ý bảo mật:** API key và cấu hình người dùng được lưu cục bộ tại `ObyG_Data/config.json` (đã nằm trong `.gitignore`), không lưu trong mã nguồn.
 
 ---
 
 ## Chạy ứng dụng & Quy trình sử dụng
 
 ```powershell
-uv run manga-ocr
+uv run ObyG
 ```
 
-*(Hoặc chạy tương đương bằng `uv run python -m manga_ocr`)*
+*(Hoặc chạy tương đương bằng `uv run python -m ObyG`)*
 
 1. Nhập **API Key** (`AIza...` hoặc `AQ.`), chọn **Chế độ API** (`Google AI Studio` hoặc `Vertex AI Express`), nhấn **↻ Tải Model** nếu muốn làm mới danh sách model, rồi chọn **Model**, **Thinking Level** và **Threads**.
 2. Kéo-thả thư mục chứa ảnh chương truyện (hoặc chọn **Chọn thư mục** / **Chọn ảnh**).
@@ -76,24 +76,24 @@ Cài đặt dependency nhóm `build` và đóng gói bằng PyInstaller:
 
 ```powershell
 uv sync --extra build
-uv run pyinstaller manga_ocr.spec
+uv run pyinstaller ObyG.spec
 ```
 
-Tệp thực thi sau khi build sẽ nằm tại `dist/manga_ocr.exe`.
+Tệp thực thi sau khi build sẽ nằm tại `dist/ObyG.exe`.
 
 ---
 
 ## Cấu trúc dự án
 
 ```text
-OCR_by_G/
+ObyG/
 ├── src/
-│   └── manga_ocr/
-│       ├── __init__.py # Khai báo package manga_ocr
-│       ├── __main__.py # Entrypoint cho `python -m manga_ocr` & PyInstaller
+│   └── ObyG/
+│       ├── __init__.py # Khai báo package ObyG
+│       ├── __main__.py # Entrypoint cho `python -m ObyG` & PyInstaller
 │       ├── app.py      # Giao diện desktop (CustomTkinter + tkinterdnd2) & điều phối luồng UI
 │       └── engine.py   # Engine xử lý lô đa luồng, checkpoint, config, client Gemini & helper
-├── manga_ocr.spec      # Cấu hình đóng gói PyInstaller cho Windows
+├── ObyG.spec           # Cấu hình đóng gói PyInstaller cho Windows
 ├── pyproject.toml      # Khai báo metadata & dependencies (uv)
 ├── uv.lock             # Lockfile phiên bản thư viện
 ├── tests/              # Bộ kiểm thử tự động (unittest)

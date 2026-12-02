@@ -14,7 +14,7 @@ from tkinterdnd2 import TkinterDnD, DND_FILES
 from google import genai
 from google.genai import types
 
-from manga_ocr.engine import (
+from ObyG.engine import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
     API_PROVIDER_VERTEX_EXPRESS,
@@ -67,7 +67,7 @@ from manga_ocr.engine import (
 # ================================
 REQUEST_DELAY = DEFAULT_REQUEST_DELAY_SEC
 MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
-BASE_DIR = Path(os.getcwd()) / "Manga_OCR_Data"
+BASE_DIR = Path(os.getcwd()) / "ObyG_Data"
 CONFIG_FILE = BASE_DIR / "config.json"
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".heic"}
 OCR_TARGET_SIZE = 900
@@ -205,10 +205,10 @@ class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
         self.TkdndVersion = TkinterDnD._require(self)
         self.configure(fg_color=BG_MAIN)
 
-class MangaOCRApp(DnDCTk):
+class ObyGApp(DnDCTk):
     def __init__(self):
         super().__init__()
-        self.title("Manga OCR Workspace")
+        self.title("ObyG")
         self.geometry("1250x800")
         
         self.image_files = []
@@ -1247,7 +1247,7 @@ class MangaOCRApp(DnDCTk):
         self.load_preview_image(self.current_img_index)
 
 def main():
-    app = MangaOCRApp()
+    app = ObyGApp()
     app.mainloop()
 
 

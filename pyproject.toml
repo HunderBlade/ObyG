@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "manga-ocr"
+name = "ObyG"
 version = "0.1.0"
 description = "Desktop GUI workspace for batch Manga OCR using Google Gemini"
 requires-python = ">=3.11"
@@ -20,7 +20,7 @@ build = [
 ]
 
 [project.scripts]
-manga-ocr = "manga_ocr.app:main"
+ObyG = "ObyG.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 
-from manga_ocr import engine as ocr_engine
+from ObyG import engine as ocr_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -123,8 +123,8 @@ class TestDualApiKeySupport(unittest.TestCase):
                 [ocr_engine.API_PROVIDER_AI_STUDIO, ocr_engine.API_PROVIDER_VERTEX_EXPRESS],
             )
 
-    def test_manga_ocr_ui_exposes_api_mode_dropdown_and_does_not_block_aq_keys(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+    def test_obyg_ui_exposes_api_mode_dropdown_and_does_not_block_aq_keys(self) -> None:
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertIn("combo_api_mode", src)
         self.assertIn("create_genai_client", src)
         self.assertNotIn("Khóa API không tương thích", src)

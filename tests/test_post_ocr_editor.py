@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import unittest
 
-from manga_ocr import engine as ocr_engine
+from ObyG import engine as ocr_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,7 +74,7 @@ class TestSplitAndPaste(unittest.TestCase):
 
 class TestMoveArrowsRegression(unittest.TestCase):
     def test_move_buttons_use_standard_arrow_icons_not_broken_carets(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertEqual(ocr_engine.MOVE_UP_ICON, "↑")
         self.assertEqual(ocr_engine.MOVE_DOWN_ICON, "↓")
         self.assertIn("text=MOVE_UP_ICON", src)
@@ -113,7 +113,7 @@ class TestMoveArrowsRegression(unittest.TestCase):
 
 class TestToolbarAndExport(unittest.TestCase):
     def test_draw_box_removed_and_core_toolbar_buttons_kept(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         for removed in ("btn_draw_box", "toggle_draw_mode", "run_single_box_ocr", "<ButtonPress-3>"):
             self.assertNotIn(removed, src)
 
@@ -135,7 +135,7 @@ class TestToolbarAndExport(unittest.TestCase):
             ocr_engine.format_page_export_lines([{"id": 1, "text": ""}, {"id": 2, "text": "   "}]),
             [],
         )
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertIn("format_page_export_lines", src)
 
 
@@ -170,9 +170,9 @@ class _FakeWidget:
 
 class TestEditorKeyboardNavigation(unittest.TestCase):
     def _make_headless_app(self, row_count: int):
-        from manga_ocr import app as manga_ocr
+        from ObyG import app as obyg_app
 
-        app = manga_ocr.MangaOCRApp.__new__(manga_ocr.MangaOCRApp)
+        app = obyg_app.ObyGApp.__new__(obyg_app.ObyGApp)
         app.edit_rows = [
             {"frame": _FakeWidget(), "lbl": _FakeWidget(), "entry": _FakeWidget()}
             for _ in range(row_count)
@@ -181,7 +181,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         app.scroll_list = None
         app.after_idle_callbacks = []
         app.after_idle = lambda fn: app.after_idle_callbacks.append(fn)
-        return app, manga_ocr
+        return app, obyg_app
 
     def test_get_default_selected_row_handles_empty_and_non_empty(self) -> None:
         self.assertEqual(ocr_engine.get_default_selected_row(0), -1)
@@ -201,11 +201,11 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertEqual(ocr_engine.compute_next_selected_row(3, 4, 1), 3)
 
     def test_select_row_cursor_to_start_true_vs_false_option_b(self) -> None:
-        app, manga_ocr = self._make_headless_app(3)
+        app, obyg_app = self._make_headless_app(3)
 
         app.select_row(0, cursor_to_start=True)
         self.assertEqual(app.selected_row_index, 0)
-        self.assertEqual(app.edit_rows[0]["frame"].fg_color, manga_ocr.BTN_PRIMARY)
+        self.assertEqual(app.edit_rows[0]["frame"].fg_color, obyg_app.BTN_PRIMARY)
         self.assertEqual(app.edit_rows[1]["frame"].fg_color, "transparent")
         self.assertEqual(app.edit_rows[0]["entry"].focus_count, 1)
         self.assertEqual(app.edit_rows[0]["entry"].icursor_calls, [0])
@@ -220,7 +220,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         # Direct mouse click in text (Option B): cursor_to_start=False preserves click position
         app.select_row(1, cursor_to_start=False)
         self.assertEqual(app.selected_row_index, 1)
-        self.assertEqual(app.edit_rows[1]["frame"].fg_color, manga_ocr.BTN_PRIMARY)
+        self.assertEqual(app.edit_rows[1]["frame"].fg_color, obyg_app.BTN_PRIMARY)
         self.assertEqual(app.edit_rows[0]["frame"].fg_color, "transparent")
         self.assertEqual(app.edit_rows[1]["entry"].focus_count, 1)
         self.assertEqual(app.edit_rows[1]["entry"].icursor_calls, [])
@@ -245,8 +245,8 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertEqual(app.navigate_edit_row(1), "break")
         self.assertEqual(app.selected_row_index, 2)
 
-    def test_manga_ocr_wires_default_select_and_arrow_bindings(self) -> None:
-        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
+    def test_obyg_wires_default_select_and_arrow_bindings(self) -> None:
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
         self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
         self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)

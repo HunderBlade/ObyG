@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-from manga_ocr.engine import (
+from ObyG.engine import (
     BatchCheckpoint,
     CHECKPOINT_FILENAME,
     FatalOcrError,
@@ -28,7 +28,7 @@ class TestCheckpointPersistence(unittest.TestCase):
     def test_constants_match_contract(self) -> None:
         self.assertEqual(MAX_RECOMMENDED_BATCH_SIZE, 200)
         self.assertEqual(MAX_LOG_LINES, 500)
-        self.assertEqual(CHECKPOINT_FILENAME, ".manga_ocr_checkpoint.json")
+        self.assertEqual(CHECKPOINT_FILENAME, ".ObyG_checkpoint.json")
 
     def test_save_load_and_clear_checkpoint_without_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

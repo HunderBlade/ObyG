@@ -16,11 +16,11 @@ build/
 dist/
 
 # Runtime user data & secrets (API keys)
-Manga_OCR_Data/
-**/Manga_OCR_Data/
-.manga_ocr_checkpoint.json
-**/.manga_ocr_checkpoint.json
-*.manga_ocr_checkpoint.tmp
+ObyG_Data/
+**/ObyG_Data/
+.ObyG_checkpoint.json
+**/.ObyG_checkpoint.json
+*.ObyG_checkpoint.tmp
 chapter_ocr.txt
 .env
 .env.*

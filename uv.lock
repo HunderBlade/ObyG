@@ -501,7 +501,7 @@ wheels = [
 ]
 
 [[package]]
-name = "manga-ocr"
+name = "obyg"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

@@ -1,0 +1,1 @@
+"""ObyG desktop application package."""
