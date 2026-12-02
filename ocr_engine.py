@@ -1,0 +1,857 @@
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+from typing import Any, Callable, Iterable
+
+MIN_THREADS = 1
+MAX_THREADS = 4
+DEFAULT_THREADS = 2
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_THINKING = "high"
+THINKING_OPTIONS = ("minimal", "low", "medium", "high", "xhigh")
+THINKING_UNSUPPORTED_LABEL = "none"
+EXCLUDED_MODEL_MARKERS = ("-tts", "-image", "embedding", "imagen", "veo")
+API_PROVIDER_AI_STUDIO = "Google AI Studio"
+API_PROVIDER_VERTEX_EXPRESS = "Vertex AI Express"
+API_MODE_OPTIONS = (API_PROVIDER_AI_STUDIO, API_PROVIDER_VERTEX_EXPRESS)
+DEFAULT_API_MODE = API_PROVIDER_AI_STUDIO
+THREAD_OPTIONS = ("1", "2", "3", "4")
+DEFAULT_REQUEST_DELAY_SEC = 5.0
+DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
+SLEEP_SLICE_SEC = 0.25
+MAX_RECOMMENDED_BATCH_SIZE = 200
+MAX_LOG_LINES = 500
+CHECKPOINT_FILENAME = ".manga_ocr_checkpoint.json"
+CHECKPOINT_VERSION = 1
+MOVE_UP_ICON = "↑"
+MOVE_DOWN_ICON = "↓"
+
+
+class FatalOcrError(Exception):
+    """Unrecoverable error that terminates the active OCR batch."""
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    """Selectable Gemini model metadata with thinking capability flag."""
+
+    name: str
+    supports_thinking: bool = True
+
+
+DEFAULT_FALLBACK_MODELS: tuple[ModelOption, ...] = (
+    ModelOption("gemini-3.5-flash-lite", True),
+    ModelOption("gemini-3.1-flash-lite", True),
+)
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """Persisted user configuration stored locally in Manga_OCR_Data/config.json."""
+
+    api_key: str = ""
+    thinking_level: str = DEFAULT_THINKING
+    num_threads: int = DEFAULT_THREADS
+    model: str = DEFAULT_MODEL
+    api_mode: str = DEFAULT_API_MODE
+
+
+@dataclass(frozen=True)
+class RuntimeBatchConfig:
+    """Atomic configuration snapshot shared across all active OCR workers."""
+
+    api_key: str
+    model: str
+    thinking_level: str
+    num_threads: int
+    supports_thinking: bool = True
+    api_mode: str = DEFAULT_API_MODE
+
+
+@dataclass(frozen=True)
+class PageTask:
+    """Single image OCR unit queued for processing."""
+
+    page_index: int
+    image_path: Path
+    filename: str
+
+
+@dataclass(frozen=True)
+class PageResult:
+    """Completed OCR output for a single page."""
+
+    page_index: int
+    filename: str
+    items: list[dict[str, Any]]
+    attempts: int
+    elapsed_sec: float
+
+
+@dataclass(frozen=True)
+class BatchCheckpoint:
+    """Persisted per-folder progress checkpoint without secrets."""
+
+    version: int = CHECKPOINT_VERSION
+    pages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ProgressSnapshot:
+    """Real-time batch progress snapshot including session-based ETA."""
+
+    completed_total: int
+    total: int
+    completed_in_session: int
+    active_threads: int
+    elapsed_sec: float
+    eta_sec: float | None
+
+
+def format_duration(seconds: float) -> str:
+    """Format elapsed seconds as MMmSSs."""
+    total_secs = max(0, int(seconds))
+    mins = total_secs // 60
+    secs = total_secs % 60
+    return f"{mins:02d}m{secs:02d}s"
+
+
+def normalize_thinking_level(value: Any) -> str:
+    """Return a valid thinking level, mapping legacy 'none' to 'minimal'."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate == THINKING_UNSUPPORTED_LABEL:
+            return "minimal"
+        if candidate in THINKING_OPTIONS:
+            return candidate
+    return DEFAULT_THINKING
+
+
+def build_thinking_config_kwargs(thinking_level: str, supports_thinking: bool) -> dict[str, Any]:
+    """Build ThinkingConfig kwargs when the selected model supports thinking."""
+    if not supports_thinking or thinking_level == THINKING_UNSUPPORTED_LABEL:
+        return {}
+    return {"thinking_level": normalize_thinking_level(thinking_level)}
+
+
+def normalize_api_mode(value: Any) -> str:
+    """Return a valid API mode, defaulting to Google AI Studio."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in ("vertex ai express", "vertex_express", "vertex", "vertexai"):
+            return API_PROVIDER_VERTEX_EXPRESS
+    return DEFAULT_API_MODE
+
+
+def normalize_num_threads(value: Any) -> int:
+    """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
+    if isinstance(value, bool):
+        return DEFAULT_THREADS
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_THREADS
+    if MIN_THREADS <= parsed <= MAX_THREADS:
+        return parsed
+    return DEFAULT_THREADS
+
+
+def _emit_error(on_error: Callable[[str], None] | None, message: str) -> None:
+    if on_error is not None:
+        on_error(message)
+
+
+def load_config(
+    config_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> AppConfig:
+    """Load AppConfig from JSON, preserving backward compatibility with api_key-only files."""
+    if not config_file.exists():
+        return AppConfig()
+
+    try:
+        raw_text = config_file.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, json.JSONDecodeError) as exc:
+        _emit_error(on_error, f"⚠️ Không thể đọc cấu hình {config_file.name}: {exc}")
+        return AppConfig()
+
+    if not isinstance(data, dict):
+        _emit_error(on_error, f"⚠️ Cấu hình {config_file.name} không đúng định dạng JSON object.")
+        return AppConfig()
+
+    raw_key = data.get("api_key", "")
+    api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    thinking_level = normalize_thinking_level(data.get("thinking_level"))
+    num_threads = normalize_num_threads(data.get("num_threads"))
+    raw_model = data.get("model", "")
+    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else DEFAULT_MODEL
+    api_mode = normalize_api_mode(data.get("api_mode"))
+    return AppConfig(
+        api_key=api_key,
+        thinking_level=thinking_level,
+        num_threads=num_threads,
+        model=model,
+        api_mode=api_mode,
+    )
+
+
+def save_config(
+    config_file: Path,
+    config: AppConfig,
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Persist AppConfig to JSON without exposing secrets in error messages."""
+    clean_model = config.model.strip() if isinstance(config.model, str) and config.model.strip() else DEFAULT_MODEL
+    payload = {
+        "api_key": config.api_key.strip(),
+        "api_mode": normalize_api_mode(config.api_mode),
+        "model": clean_model,
+        "thinking_level": normalize_thinking_level(config.thinking_level),
+        "num_threads": normalize_num_threads(config.num_threads),
+    }
+    try:
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        config_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể lưu cấu hình {config_file.name}: {exc}")
+        return False
+
+
+def load_checkpoint(
+    checkpoint_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> BatchCheckpoint:
+    """Load BatchCheckpoint from JSON, reporting corrupt or incompatible files."""
+    if not checkpoint_file.exists():
+        return BatchCheckpoint()
+
+    try:
+        data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        _emit_error(on_error, f"⚠️ Không thể đọc checkpoint {checkpoint_file.name}: {exc}")
+        return BatchCheckpoint()
+
+    if not isinstance(data, dict) or data.get("version") != CHECKPOINT_VERSION:
+        _emit_error(on_error, f"⚠️ Checkpoint {checkpoint_file.name} không hợp lệ hoặc sai phiên bản.")
+        return BatchCheckpoint()
+
+    raw_pages = data.get("pages", {})
+    if not isinstance(raw_pages, dict):
+        _emit_error(on_error, f"⚠️ Dữ liệu trang trong {checkpoint_file.name} không hợp lệ.")
+        return BatchCheckpoint()
+
+    clean_pages: dict[str, list[dict[str, Any]]] = {}
+    for filename, items in raw_pages.items():
+        if isinstance(filename, str) and isinstance(items, list):
+            clean_pages[filename] = items
+    return BatchCheckpoint(version=CHECKPOINT_VERSION, pages=clean_pages)
+
+
+def save_checkpoint(
+    checkpoint_file: Path,
+    pages: dict[str, list[dict[str, Any]]],
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Atomically write checkpoint pages via temp file + os.replace."""
+    payload = {
+        "version": CHECKPOINT_VERSION,
+        "pages": pages,
+    }
+    tmp_file = checkpoint_file.with_name(f"{checkpoint_file.name}.tmp")
+    try:
+        checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_file, checkpoint_file)
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể lưu checkpoint {checkpoint_file.name}: {exc}")
+        return False
+
+
+def clear_checkpoint(
+    checkpoint_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Remove checkpoint file if present."""
+    if not checkpoint_file.exists():
+        return True
+    try:
+        checkpoint_file.unlink()
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể xóa checkpoint {checkpoint_file.name}: {exc}")
+        return False
+
+
+def estimate_remaining_seconds(
+    completed_in_session: int,
+    remaining_pages: int,
+    elapsed_sec: float,
+) -> float | None:
+    """Estimate remaining seconds from current-session throughput."""
+    if completed_in_session <= 0 or remaining_pages <= 0:
+        return 0.0 if remaining_pages <= 0 and completed_in_session > 0 else None
+    avg_per_page = max(0.0, elapsed_sec) / completed_in_session
+    return avg_per_page * remaining_pages
+
+
+def format_progress_status(
+    completed: int,
+    total: int,
+    active_threads: int,
+    eta_sec: float | None,
+) -> str:
+    """Format progress bar status label with percentage and ETA."""
+    pct = int(round((completed / total) * 100)) if total > 0 else 100
+    eta_str = format_duration(eta_sec) if eta_sec is not None else "--"
+    return f"Processing {completed}/{total} ({active_threads} luồng) — {pct}% | ETA: {eta_str}"
+
+
+def trim_log_lines(lines: list[str], max_lines: int = MAX_LOG_LINES) -> list[str]:
+    """Keep at most the newest max_lines entries."""
+    if max_lines <= 0:
+        return []
+    if len(lines) <= max_lines:
+        return list(lines)
+    return list(lines[-max_lines:])
+
+
+def renumber_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return edit items with sequential 1-based id values."""
+    return [{"id": idx + 1, "text": str(item.get("text", ""))} for idx, item in enumerate(items)]
+
+
+def split_edit_item_at_cursor(
+    items: list[dict[str, Any]],
+    index: int,
+    cursor_pos: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Split edit item at index around cursor_pos and return (updated_items, new_index)."""
+    if index < 0 or index >= len(items):
+        raise IndexError(f"Edit item index out of range: {index}")
+
+    raw_text = str(items[index].get("text", ""))
+    clamped = max(0, min(int(cursor_pos), len(raw_text)))
+    before = raw_text[:clamped].rstrip()
+    after = raw_text[clamped:].lstrip()
+
+    updated = [{"id": item.get("id", 0), "text": str(item.get("text", ""))} for item in items]
+    updated[index]["text"] = before
+    updated.insert(index + 1, {"id": 0, "text": after})
+    return renumber_edit_items(updated), index + 1
+
+
+def normalize_pasted_single_line(text: str) -> str:
+    """Collapse CR/LF line breaks in pasted text into spaces for single-line edit rows."""
+    return re.sub(r"[\r\n]+", " ", text)
+
+
+def move_edit_item(
+    items: list[dict[str, Any]],
+    index: int,
+    direction: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Move an edit item up (-1) or down (+1) by one slot and renumber 1..N."""
+    if direction not in (-1, 1):
+        raise ValueError(f"direction must be -1 or 1, got {direction}")
+
+    updated = renumber_edit_items(items)
+    target = index + direction
+    if not (0 <= index < len(updated)) or not (0 <= target < len(updated)):
+        return updated, index
+
+    updated[index], updated[target] = updated[target], updated[index]
+    return renumber_edit_items(updated), target
+
+
+def get_default_selected_row(row_count: int) -> int:
+    """Return the default 0-based selected row index for the edit table, or -1 if empty."""
+    return 0 if row_count > 0 else -1
+
+
+def compute_next_selected_row(current_index: int, row_count: int, delta: int) -> int:
+    """Compute the next clamped 0-based row index for keyboard navigation without wrapping."""
+    if row_count <= 0:
+        return -1
+    if current_index < 0 or current_index >= row_count:
+        return 0 if delta >= 0 else row_count - 1
+    return max(0, min(row_count - 1, current_index + delta))
+
+
+def format_page_export_lines(items: list[dict[str, Any]]) -> list[str]:
+    """Return non-empty trimmed text lines for final chapter_ocr.txt export."""
+    lines: list[str] = []
+    for item in items:
+        clean_line = str(item.get("text", "")).strip()
+        if clean_line:
+            lines.append(clean_line)
+    return lines
+
+
+def filter_and_sort_models(raw_models: Iterable[Any]) -> list[ModelOption]:
+    """Filter Gemini generateContent models suitable for OCR and sort with defaults first."""
+    seen: dict[str, ModelOption] = {}
+    for item in raw_models:
+        raw_name = str(getattr(item, "name", "") or "").strip()
+        clean_name = raw_name[7:] if raw_name.startswith("models/") else raw_name
+        if not clean_name.startswith("gemini-"):
+            continue
+        lower_name = clean_name.lower()
+        if any(marker in lower_name for marker in EXCLUDED_MODEL_MARKERS):
+            continue
+        actions = getattr(item, "supported_actions", None) or ()
+        if "generateContent" not in actions:
+            continue
+        if clean_name not in seen:
+            seen[clean_name] = ModelOption(
+                name=clean_name,
+                supports_thinking=bool(getattr(item, "thinking", False)),
+            )
+
+    priority_names = [m.name for m in DEFAULT_FALLBACK_MODELS]
+    prioritized = [seen[name] for name in priority_names if name in seen]
+    others = sorted(
+        (opt for name, opt in seen.items() if name not in priority_names),
+        key=lambda opt: opt.name,
+        reverse=True,
+    )
+    return prioritized + others
+
+
+def detect_api_provider(api_key: str) -> str:
+    """Detect whether api_key belongs to Vertex AI Express ('AQ.') or Google AI Studio."""
+    return API_PROVIDER_VERTEX_EXPRESS if is_vertex_express_key(api_key) else API_PROVIDER_AI_STUDIO
+
+
+def create_genai_client(
+    api_key: str,
+    api_mode: str = DEFAULT_API_MODE,
+    genai_module: Any = None,
+) -> Any:
+    """Create a google.genai Client routed by explicit api_mode (defaulting to Google AI Studio)."""
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not clean_key:
+        raise ValueError("API key must not be empty.")
+    if genai_module is None:
+        from google import genai as genai_module
+    if normalize_api_mode(api_mode) == API_PROVIDER_VERTEX_EXPRESS:
+        return genai_module.Client(vertexai=True, api_key=clean_key)
+    return genai_module.Client(api_key=clean_key)
+
+
+def fetch_available_models(
+    api_key: str,
+    client_factory: Callable[[str], Any] | None = None,
+    api_mode: str = DEFAULT_API_MODE,
+) -> list[ModelOption]:
+    """Fetch and filter available Gemini models for Google AI Studio or Vertex AI Express."""
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not clean_key:
+        raise ValueError("API key must not be empty.")
+
+    if client_factory is not None:
+        client = client_factory(clean_key)
+    else:
+        client = create_genai_client(clean_key, api_mode=api_mode)
+
+    return filter_and_sort_models(client.models.list())
+
+
+_FATAL_STATUS_CODES = {400, 401, 403, 404}
+_FATAL_ERROR_MARKERS = (
+    "API_KEY_INVALID",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "NOT_FOUND",
+    "INVALID_ARGUMENT",
+)
+
+
+def is_vertex_express_key(api_key: str) -> bool:
+    """Return True when the API key uses the Vertex AI Express 'AQ.' prefix."""
+    return isinstance(api_key, str) and api_key.strip().startswith("AQ.")
+
+
+def is_fatal_api_error(exc: Exception) -> bool:
+    """Classify permanent auth/config/model API errors as fatal (non-retryable)."""
+    for attr in ("code", "status_code"):
+        status = getattr(exc, attr, None)
+        if isinstance(status, int) and status in _FATAL_STATUS_CODES:
+            return True
+
+    upper_msg = str(exc).upper()
+    if any(marker in upper_msg for marker in _FATAL_ERROR_MARKERS):
+        return True
+    return any(re.search(rf"\b{code}\b", upper_msg) for code in _FATAL_STATUS_CODES)
+
+
+def _sanitize_error_message(exc: Exception, api_key: str) -> str:
+    """Redact API key from exception text and keep first line concise."""
+    first_line = str(exc).split("\n")[0]
+    if api_key:
+        first_line = first_line.replace(api_key, "***")
+    return first_line[:220]
+
+
+class OcrBatchRunner:
+    """Dynamic multi-threaded batch OCR coordinator with strict page-order output."""
+
+    def __init__(
+        self,
+        image_files: list[Path],
+        output_file: Path,
+        initial_config: RuntimeBatchConfig,
+        ocr_page_fn: Callable[[Path, RuntimeBatchConfig], list[dict[str, Any]]],
+        on_log: Callable[[str], None] | None = None,
+        on_progress: Callable[[int, int, int], None] | None = None,
+        on_progress_snapshot: Callable[[ProgressSnapshot], None] | None = None,
+        on_page_started: Callable[[PageTask], None] | None = None,
+        on_page_completed: Callable[[PageResult], None] | None = None,
+        on_complete: Callable[[dict[int, PageResult]], None] | None = None,
+        on_fatal_error: Callable[[Exception], None] | None = None,
+        checkpoint_file: Path | None = None,
+        initial_completed_pages: dict[str, list[dict[str, Any]]] | None = None,
+        request_delay: float = DEFAULT_REQUEST_DELAY_SEC,
+        max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY_SEC,
+        sleep_slice: float = SLEEP_SLICE_SEC,
+    ) -> None:
+        self._image_files = list(image_files)
+        self._output_file = Path(output_file)
+        self._config = self._validate_config(initial_config)
+        self._ocr_page_fn = ocr_page_fn
+        self._on_log = on_log
+        self._on_progress = on_progress
+        self._on_progress_snapshot = on_progress_snapshot
+        self._on_page_started = on_page_started
+        self._on_page_completed = on_page_completed
+        self._on_complete = on_complete
+        self._on_fatal_error = on_fatal_error
+        self._checkpoint_file = Path(checkpoint_file) if checkpoint_file is not None else None
+        self._initial_completed_pages = dict(initial_completed_pages or {})
+        self._request_delay = max(0.0, float(request_delay))
+        self._max_retry_delay = max(0.1, float(max_retry_delay))
+        self._sleep_slice = max(0.005, float(sleep_slice))
+
+        self._lock = threading.Lock()
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+        self._done_event = threading.Event()
+
+        self._pending: deque[PageTask] = deque()
+        self._total = len(self._image_files)
+        self._results: dict[int, PageResult] = {}
+        self._next_flush_index = 0
+        self._completed_count = 0
+        self._completed_in_session = 0
+        self._in_flight_count = 0
+        self._live_workers = 0
+        self._desired_workers = 0
+        self._batch_start_time = 0.0
+        self._fatal_error: Exception | None = None
+        self._finished_notified = False
+        self._threads: list[threading.Thread] = []
+
+    @staticmethod
+    def _validate_config(cfg: RuntimeBatchConfig) -> RuntimeBatchConfig:
+        clean_key = cfg.api_key.strip()
+        if not clean_key:
+            raise ValueError("API key must not be empty.")
+        clean_model = cfg.model.strip() or DEFAULT_MODEL
+        threads = normalize_num_threads(cfg.num_threads)
+        supports_thinking = bool(cfg.supports_thinking)
+        raw_thinking = str(cfg.thinking_level).strip().lower() if isinstance(cfg.thinking_level, str) else ""
+        thinking = (
+            THINKING_UNSUPPORTED_LABEL
+            if (not supports_thinking or raw_thinking == THINKING_UNSUPPORTED_LABEL)
+            else normalize_thinking_level(cfg.thinking_level)
+        )
+        return RuntimeBatchConfig(
+            api_key=clean_key,
+            model=clean_model,
+            thinking_level=thinking,
+            num_threads=threads,
+            supports_thinking=supports_thinking,
+            api_mode=normalize_api_mode(cfg.api_mode),
+        )
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+
+    def _spawn_worker(self) -> None:
+        self._live_workers += 1
+        worker = threading.Thread(target=self._worker_loop, daemon=True)
+        self._threads.append(worker)
+        worker.start()
+
+    def start(self) -> None:
+        """Start the batch run, pre-populating any resumed checkpoint pages."""
+        self._batch_start_time = time.time()
+        if self._output_file.exists():
+            self._output_file.unlink()
+
+        if self._total == 0:
+            self._done_event.set()
+            if self._on_complete is not None:
+                self._on_complete({})
+            return
+
+        restored_results: list[PageResult] = []
+        with self._lock:
+            for i, path in enumerate(self._image_files):
+                if path.name in self._initial_completed_pages:
+                    res = PageResult(
+                        page_index=i,
+                        filename=path.name,
+                        items=self._initial_completed_pages[path.name],
+                        attempts=0,
+                        elapsed_sec=0.0,
+                    )
+                    self._results[i] = res
+                    self._completed_count += 1
+                    restored_results.append(res)
+                else:
+                    self._pending.append(PageTask(page_index=i, image_path=path, filename=path.name))
+
+            self._flush_contiguous_locked()
+            completed_now = self._completed_count
+            pending_count = len(self._pending)
+
+        for res in restored_results:
+            if self._on_page_completed is not None:
+                self._on_page_completed(res)
+
+        if completed_now > 0:
+            active_now = min(self._config.num_threads, pending_count) if pending_count > 0 else 0
+            if self._on_progress is not None:
+                self._on_progress(completed_now, self._total, active_now)
+            if self._on_progress_snapshot is not None:
+                self._on_progress_snapshot(
+                    ProgressSnapshot(
+                        completed_total=completed_now,
+                        total=self._total,
+                        completed_in_session=0,
+                        active_threads=active_now,
+                        elapsed_sec=0.0,
+                        eta_sec=0.0 if pending_count == 0 else None,
+                    )
+                )
+
+        if pending_count == 0:
+            if self._checkpoint_file is not None:
+                clear_checkpoint(self._checkpoint_file, on_error=self._log)
+            self._done_event.set()
+            if self._on_complete is not None:
+                self._on_complete(dict(self._results))
+            return
+
+        with self._lock:
+            target = min(self._config.num_threads, pending_count)
+            self._desired_workers = target
+            for _ in range(target):
+                self._spawn_worker()
+
+    def pause(self) -> None:
+        """Pause all workers before next page, during request_delay, and during retry sleeps."""
+        self._pause_event.clear()
+
+    def resume(self, new_config: RuntimeBatchConfig) -> None:
+        """Apply updated config and resume all workers, scaling worker count dynamically."""
+        validated = self._validate_config(new_config)
+        with self._lock:
+            self._config = validated
+            remaining_work = len(self._pending) + self._in_flight_count
+            if remaining_work > 0 and self._fatal_error is None:
+                self._desired_workers = min(validated.num_threads, remaining_work)
+                while self._live_workers < self._desired_workers:
+                    self._spawn_worker()
+            else:
+                self._desired_workers = 0
+        self._pause_event.set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait until all pages finish or a fatal error terminates the batch."""
+        return self._done_event.wait(timeout=timeout)
+
+    def _interruptible_sleep(self, duration: float) -> None:
+        """Sleep in short slices while honoring pause state and fatal abort."""
+        slept = 0.0
+        while slept < duration:
+            with self._lock:
+                if self._fatal_error is not None:
+                    return
+            self._pause_event.wait()
+            with self._lock:
+                if self._fatal_error is not None:
+                    return
+            step = min(self._sleep_slice, duration - slept)
+            time.sleep(step)
+            slept += step
+
+    def _flush_contiguous_locked(self) -> None:
+        """Append contiguous completed pages starting at _next_flush_index (caller holds _lock)."""
+        while self._next_flush_index in self._results:
+            res = self._results[self._next_flush_index]
+            plain_text = "\n".join(item["text"] for item in res.items)
+            with open(self._output_file, "a", encoding="utf-8") as out:
+                out.write(f"/{res.filename}\n{plain_text}\n\n")
+            self._next_flush_index += 1
+
+    def _abort_fatal(self, exc: Exception) -> None:
+        notify_cb = None
+        with self._lock:
+            if self._fatal_error is None:
+                self._fatal_error = exc
+                self._pending.clear()
+                self._desired_workers = 0
+                notify_cb = self._on_fatal_error
+        self._pause_event.set()
+        self._log(f"\nFATAL ERROR: {exc}")
+        if notify_cb is not None:
+            notify_cb(exc)
+        self._done_event.set()
+
+    def _worker_loop(self) -> None:
+        try:
+            while True:
+                self._pause_event.wait()
+
+                with self._lock:
+                    if self._fatal_error is not None:
+                        return
+                    if self._live_workers > self._desired_workers:
+                        return
+                    if not self._pending:
+                        return
+                    task = self._pending.popleft()
+                    self._in_flight_count += 1
+                    cfg_snapshot = self._config
+
+                if self._on_page_started is not None:
+                    self._on_page_started(task)
+
+                start_elapsed = time.time() - self._batch_start_time
+                self._log(
+                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
+                    f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
+                )
+
+                attempt = 0
+                items: list[dict[str, Any]] = []
+                while True:
+                    self._pause_event.wait()
+                    with self._lock:
+                        if self._fatal_error is not None:
+                            return
+                        cfg_snapshot = self._config
+
+                    try:
+                        items = self._ocr_page_fn(task.image_path, cfg_snapshot)
+                        break
+                    except FatalOcrError:
+                        raise
+                    except Exception as exc:
+                        attempt += 1
+                        wait_time = min(2 ** attempt, self._max_retry_delay)
+                        current_elapsed = time.time() - self._batch_start_time
+                        err_msg = _sanitize_error_message(exc, cfg_snapshot.api_key)
+                        self._log(
+                            f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                            f"⚠️ Gặp lỗi OCR ảnh {task.filename}! Đang retry lại (lần {attempt}) sau {wait_time}s... [{err_msg}]"
+                        )
+                        self._interruptible_sleep(wait_time)
+
+                end_elapsed = time.time() - self._batch_start_time
+                result = PageResult(
+                    page_index=task.page_index,
+                    filename=task.filename,
+                    items=items,
+                    attempts=attempt,
+                    elapsed_sec=end_elapsed,
+                )
+
+                complete_cb = None
+                results_snapshot: dict[int, PageResult] | None = None
+                is_batch_done = False
+                completed_now = 0
+                active_now = 0
+                has_more_pending = False
+
+                with self._lock:
+                    self._in_flight_count -= 1
+                    if self._fatal_error is not None:
+                        return
+                    self._results[task.page_index] = result
+                    self._flush_contiguous_locked()
+                    self._completed_count += 1
+                    self._completed_in_session += 1
+                    completed_now = self._completed_count
+                    session_done = self._completed_in_session
+                    has_more_pending = len(self._pending) > 0
+                    active_now = min(self._desired_workers, self._live_workers)
+                    if self._checkpoint_file is not None:
+                        cp_pages = {res.filename: res.items for res in self._results.values()}
+                        save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log)
+                    if self._completed_count == self._total and not self._finished_notified:
+                        self._finished_notified = True
+                        is_batch_done = True
+                        complete_cb = self._on_complete
+                        results_snapshot = dict(self._results)
+
+                if self._on_page_completed is not None:
+                    self._on_page_completed(result)
+                if self._on_progress is not None:
+                    self._on_progress(completed_now, self._total, active_now)
+                if self._on_progress_snapshot is not None:
+                    eta_sec = estimate_remaining_seconds(
+                        completed_in_session=session_done,
+                        remaining_pages=self._total - completed_now,
+                        elapsed_sec=end_elapsed,
+                    )
+                    self._on_progress_snapshot(
+                        ProgressSnapshot(
+                            completed_total=completed_now,
+                            total=self._total,
+                            completed_in_session=session_done,
+                            active_threads=active_now,
+                            elapsed_sec=end_elapsed,
+                            eta_sec=eta_sec,
+                        )
+                    )
+
+                plain_text = "\n".join(item["text"] for item in items)
+                retry_note = f" (sau {attempt} lần retry)" if attempt > 0 else ""
+                no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
+                self._log(
+                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
+                    f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}\n"
+                    + ("-" * 60)
+                )
+
+                if is_batch_done:
+                    if self._checkpoint_file is not None:
+                        clear_checkpoint(self._checkpoint_file, on_error=self._log)
+                    if complete_cb is not None and results_snapshot is not None:
+                        complete_cb(results_snapshot)
+                    self._done_event.set()
+                    return
+
+                if has_more_pending and self._request_delay > 0:
+                    self._interruptible_sleep(self._request_delay)
+
+        except Exception as exc:
+            self._abort_fatal(exc)
+        finally:
+            with self._lock:
+                self._live_workers = max(0, self._live_workers - 1)
+                if self._in_flight_count > 0 and self._fatal_error is not None:
+                    self._in_flight_count = max(0, self._in_flight_count - 1)

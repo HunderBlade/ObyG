@@ -1,0 +1,19 @@
+[project]
+name = "manga-ocr"
+version = "0.1.0"
+description = "Desktop GUI workspace for batch Manga OCR using Google Gemini"
+requires-python = ">=3.11"
+dependencies = [
+    "customtkinter>=5.2.2",
+    "google-genai>=1.0.0",
+    "pillow>=10.0.0",
+    "tkinterdnd2>=0.4.2",
+]
+
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.0.0",
+]
+
+[tool.uv]
+package = false

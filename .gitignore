@@ -1,0 +1,39 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# PyInstaller build artifacts
+build/
+dist/
+
+# Runtime user data & secrets (API keys)
+Manga_OCR_Data/
+**/Manga_OCR_Data/
+.manga_ocr_checkpoint.json
+**/.manga_ocr_checkpoint.json
+*.manga_ocr_checkpoint.tmp
+chapter_ocr.txt
+.env
+.env.*
+
+# Internal specs & agent artifacts
+specs/
+.archify/
+.specify/
+docs/superpowers/
+
+# Logs, IDE & OS files
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

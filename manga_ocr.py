@@ -1,0 +1,1251 @@
+import os
+import re
+import json
+import time
+import io
+import threading
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
+from PIL import Image, ImageTk, ImageOps
+from tkinterdnd2 import TkinterDnD, DND_FILES
+
+from google import genai
+from google.genai import types
+
+from ocr_engine import (
+    API_MODE_OPTIONS,
+    API_PROVIDER_AI_STUDIO,
+    API_PROVIDER_VERTEX_EXPRESS,
+    AppConfig,
+    CHECKPOINT_FILENAME,
+    DEFAULT_API_MODE,
+    DEFAULT_FALLBACK_MODELS,
+    DEFAULT_MAX_RETRY_DELAY_SEC,
+    DEFAULT_MODEL,
+    DEFAULT_REQUEST_DELAY_SEC,
+    DEFAULT_THINKING,
+    DEFAULT_THREADS,
+    FatalOcrError,
+    MAX_LOG_LINES,
+    MAX_RECOMMENDED_BATCH_SIZE,
+    MOVE_DOWN_ICON,
+    MOVE_UP_ICON,
+    ModelOption,
+    OcrBatchRunner,
+    PageResult,
+    ProgressSnapshot,
+    RuntimeBatchConfig,
+    THINKING_OPTIONS,
+    THINKING_UNSUPPORTED_LABEL,
+    THREAD_OPTIONS,
+    _sanitize_error_message,
+    build_thinking_config_kwargs,
+    clear_checkpoint,
+    compute_next_selected_row,
+    create_genai_client,
+    fetch_available_models,
+    format_duration,
+    format_page_export_lines,
+    format_progress_status,
+    get_default_selected_row,
+    is_fatal_api_error,
+    load_checkpoint,
+    load_config,
+    move_edit_item,
+    normalize_api_mode,
+    normalize_num_threads,
+    normalize_pasted_single_line,
+    renumber_edit_items,
+    save_config,
+    split_edit_item_at_cursor,
+)
+
+# ================================
+# CẤU HÌNH & PROMPT
+# ================================
+REQUEST_DELAY = DEFAULT_REQUEST_DELAY_SEC
+MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
+BASE_DIR = Path(os.getcwd()) / "Manga_OCR_Data"
+CONFIG_FILE = BASE_DIR / "config.json"
+EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".heic"}
+OCR_TARGET_SIZE = 900
+
+PROMPT = r"""
+Nhiệm vụ: Trích xuất 100% văn bản từ trang manga theo đúng thứ tự đọc manga Nhật Bản.
+
+ĐỊNH DẠNG:
+1. 1 TEXT BLOCK ĐỘC LẬP = 1 DÒNG. Xóa mọi line break bên trong cùng một block.
+2. Không gộp hai text block độc lập thành một dòng.
+3. Giữ chính xác Hiragana, Katakana, Kanji, Latin, số, dấu câu và ký hiệu.
+4. Không tự thêm khoảng trắng, sửa chính tả, sửa cách viết hoặc thêm dấu câu.
+5. Tiếng Anh ALL CAPS → dạng câu dễ đọc; viết hoa chữ cái đầu dòng, giữ nguyên “I”, tên riêng và chữ viết tắt.
+6. Giữ nguyên ..., ?, !, gạch nối, ngoặc, dấu nháy và ký hiệu có trong ảnh.
+7. Không thêm tên nhân vật, mô tả, giải thích, nhãn hoặc nội dung không có trong ảnh.
+
+XÁC ĐỊNH TEXT BLOCK:
+1. Xác định từng KHOANG THOẠI/TEXT BLOCK độc lập, không chỉ dựa vào vùng trắng.
+2. Nếu hai bóng chạm, nối, chung viền hoặc trông như một bóng lớn nhưng có hai khoang/cụm chữ độc lập → bắt buộc tách thành HAI BLOCK riêng.
+3. Phân biệt bóng ghép bằng vị trí cụm chữ, khoảng cách, đường viền, đuôi bóng và bố cục.
+4. Nhiều dòng chữ trong cùng một bóng = MỘT block; nối thành một dòng.
+5. Không nhầm nhiều dòng trong một bóng với hai bóng ghép sát nhau.
+
+THỨ TỰ ĐỌC:
+1. Xác định các KHUNG TRUYỆN nếu có.
+2. Đọc khung PHẢI → TRÁI; trong cùng tầng đọc TRÊN → DƯỚI.
+3. Phải đọc hết khung bên phải trước khi sang khung bên trái.
+4. Trong mỗi khung, xác định LUỒNG/CỘT ĐỌC: luồng PHẢI → luồng TRÁI; trong mỗi luồng TRÊN → DƯỚI.
+5. Không sắp xếp chỉ bằng tọa độ Y. Nếu hai block gần cùng hàng → bên phải trước. Nếu chéo nhau → ưu tiên luồng thị giác PHẢI → TRÁI.
+6. Áp dụng quy tắc trên cho cả bóng ghép sau khi đã tách.
+
+TEXT NGOÀI BÓNG:
+Trích xuất văn bản đọc được: narration, caption, suy nghĩ, chữ nhỏ, biển hiệu
+Mỗi text block độc lập = 1 dòng và đặt đúng vị trí trong thứ tự đọc.
+KHÔNG OCR SFX:
+
+Không trích xuất SFX/hiệu ứng âm thanh, tiếng động hoặc chữ tượng thanh được dùng để thể hiện âm thanh/hành động trong tranh.
+
+KIỂM TRA:
+Xác định khung → xác định toàn bộ text block → kiểm tra bóng ghép → sắp xếp thứ tự đọc → OCR nguyên văn → xóa line break trong từng block → kiểm tra không thiếu, không gộp, không sai thứ tự, không thêm ký tự/khoảng trắng.
+
+Đầu ra: Chỉ văn bản. Mỗi text block đúng 1 dòng. Không giải thích, không bình luận, không đánh số.
+"""
+
+SAFETY_SETTINGS = [
+    types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
+    types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
+]
+
+def natural_sort_key(path):
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", path.name)]
+
+def get_mime_type(path):
+    ext = path.suffix.lower()
+    mimes = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".webp": "image/webp", ".bmp": "image/bmp", ".tiff": "image/tiff",
+        ".tif": "image/tiff", ".heic": "image/heic", ".heif": "image/heic"
+    }
+    return mimes.get(ext, "application/octet-stream")
+
+def prepare_image_bytes(image_path, target_size=OCR_TARGET_SIZE):
+    with Image.open(image_path) as img:
+        img = ImageOps.exif_transpose(img)
+        w, h = img.size
+
+        if min(w, h) <= target_size:
+            with open(image_path, "rb") as f:
+                return f.read(), get_mime_type(image_path)
+
+        scale = target_size / float(min(w, h))
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+
+def format_duration(seconds):
+    mins = int(seconds // 60)
+    secs = int(seconds % 60)
+    return f"{mins:02d}m{secs:02d}s"
+
+def extract_all_texts(data):
+    results = []
+    if isinstance(data, str):
+        text = data.replace("\r", "").replace("\n", "").strip()
+        if text and re.sub(r"(NUL|\s)+", "", text, flags=re.I) != "":
+            results.append(text)
+    elif isinstance(data, list):
+        for item in data:
+            results.extend(extract_all_texts(item))
+    elif isinstance(data, dict):
+        for k, v in data.items():
+            if str(k).lower() not in ["panel", "panel_number", "id", "index"]:
+                results.extend(extract_all_texts(v))
+    return results
+
+# ================================
+# BẢNG MÀU & STYLE
+# ================================
+BG_MAIN = "#120e15"        
+BG_PANEL = "#1b151f"       
+BG_INPUT = "#0c090e"       
+BORDER = "#35263b"         
+TEXT_MAIN = "#e0d1df"      
+TEXT_MUTED = "#8f7d8f"     
+BTN_IDLE = "#2f1d33"       
+BTN_HOVER = "#4c2b52"      
+BTN_PRIMARY = "#821b44"    
+BTN_PR_HOVER = "#a62357"   
+CORNER = 2                 
+
+FONT_JP = ("Yu Gothic UI", 14)
+
+ctk.set_appearance_mode("Dark")
+
+# ================================
+# LỚP GIAO DIỆN CHÍNH
+# ================================
+class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.TkdndVersion = TkinterDnD._require(self)
+        self.configure(fg_color=BG_MAIN)
+
+class MangaOCRApp(DnDCTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Manga OCR Workspace")
+        self.geometry("1250x800")
+        
+        self.image_files = []
+        self.output_file = None
+        self.current_img_index = 0
+        self.is_running = False
+        self.batch_start_time = 0
+        
+        # Biến quản lý Tạm dừng/Tiếp tục & đa luồng
+        self.batch_runner: OcrBatchRunner | None = None
+        self.is_paused = False
+        
+        self.is_edit_mode = False 
+        self.ocr_results = {} 
+        self.original_ocr_results = {} 
+        
+        self.zoom_percent = 50
+        self.manual_zoom = False 
+        self.current_tk_img = None 
+        
+        self.edit_rows = []
+        self.selected_row_index = -1
+        self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
+        self.is_loading_models = False
+
+        self.grid_columnconfigure(0, weight=45, minsize=500) 
+        self.grid_columnconfigure(1, weight=55, minsize=550) 
+        self.grid_rowconfigure(0, weight=1)
+
+        self.drop_target_register(DND_FILES)
+        self.dnd_bind('<<Drop>>', self.handle_drop)
+
+        self.setup_left_panel()
+        self.setup_right_panel()
+        self.load_settings()
+
+    def get_elapsed_time(self):
+        if self.batch_start_time > 0:
+            return format_duration(time.time() - self.batch_start_time)
+        return "00m00s"
+
+    # ---------------------------------------------------------
+    # PANEL BÊN TRÁI: DỮ LIỆU & XEM TRƯỚC ẢNH
+    # ---------------------------------------------------------
+    def setup_left_panel(self):
+        self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.panel_left.grid(row=0, column=0, padx=(15, 10), pady=15, sticky="nsew")
+
+        self.frame_top_loader = ctk.CTkFrame(self.panel_left, fg_color="transparent")
+        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0))
+
+        self.frame_file_btns = ctk.CTkFrame(self.frame_top_loader, fg_color="transparent")
+        self.frame_file_btns.pack(fill="x", pady=(0, 5))
+
+        self.btn_select_folder = ctk.CTkButton(self.frame_file_btns, text="Chọn Thư Mục", height=32, corner_radius=CORNER,
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_folder)
+        self.btn_select_folder.pack(side="left", expand=True, fill="x", padx=(0, 5))
+
+        self.btn_select_images = ctk.CTkButton(self.frame_file_btns, text="Chọn File Ảnh", height=32, corner_radius=CORNER,
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_images)
+        self.btn_select_images.pack(side="right", expand=True, fill="x", padx=(5, 0))
+
+        self.lbl_drag_drop = ctk.CTkLabel(self.frame_top_loader, text="Hoặc kéo thả trực tiếp vào giao diện", text_color=TEXT_MUTED, font=("Segoe UI", 11, "italic"))
+        self.lbl_drag_drop.pack(pady=(0, 5))
+
+        self.frame_controls = ctk.CTkFrame(self.panel_left, fg_color="transparent")
+        self.frame_controls.pack(pady=(6, 6))
+
+        self.btn_zoom_out = ctk.CTkButton(self.frame_controls, text="−", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_out)
+        self.btn_zoom_out.pack(side="left", padx=(0, 4))
+        
+        self.lbl_zoom = ctk.CTkLabel(self.frame_controls, text=f"{self.zoom_percent}%", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=40)
+        self.lbl_zoom.pack(side="left")
+        
+        self.btn_zoom_in = ctk.CTkButton(self.frame_controls, text="+", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_in)
+        self.btn_zoom_in.pack(side="left", padx=(4, 15))
+
+        self.btn_prev = ctk.CTkButton(self.frame_controls, text="<", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.prev_image, state="disabled")
+        self.btn_prev.pack(side="left", padx=(0, 4))
+
+        self.lbl_page = ctk.CTkLabel(self.frame_controls, text="0 / 0", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=50)
+        self.lbl_page.pack(side="left")
+
+        self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.next_image, state="disabled")
+        self.btn_next.pack(side="left", padx=(4, 0))
+
+        self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.canvas_frame.pack(expand=True, fill="both", padx=15, pady=(0, 15))
+        self.canvas_frame.grid_rowconfigure(0, weight=1)
+        self.canvas_frame.grid_columnconfigure(0, weight=1)
+        
+        self.img_canvas = tk.Canvas(self.canvas_frame, bg=BG_INPUT, highlightthickness=0)
+        self.img_canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
+        
+        self.vbar = ctk.CTkScrollbar(self.canvas_frame, orientation="vertical", command=self.img_canvas.yview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
+        self.vbar.grid(row=0, column=1, sticky="ns", padx=(0,2), pady=2)
+        self.hbar = ctk.CTkScrollbar(self.canvas_frame, orientation="horizontal", command=self.img_canvas.xview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
+        self.hbar.grid(row=1, column=0, sticky="ew", padx=2, pady=(0,2))
+        
+        self.img_canvas.configure(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
+        self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13))
+
+    # ---------------------------------------------------------
+    # PANEL BÊN PHẢI: CẤU HÌNH, LOG & CHỈNH SỬA
+    # ---------------------------------------------------------
+    def setup_right_panel(self):
+        self.panel_right = ctk.CTkFrame(self, fg_color="transparent")
+        self.panel_right.grid(row=0, column=1, padx=(5, 15), pady=15, sticky="nsew")
+
+        self.frame_setup = ctk.CTkFrame(self.panel_right, fg_color="transparent")
+        self.frame_setup.pack(expand=True, fill="both")
+
+        self.lbl_title_right = ctk.CTkLabel(self.frame_setup, text="CÀI ĐẶT & XỬ LÝ", font=("Segoe UI", 13, "bold"), text_color=TEXT_MAIN)
+        self.lbl_title_right.pack(anchor="w", pady=(0, 10))
+
+        self.frame_api = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.frame_api.pack(fill="x", pady=(0, 15))
+        self.frame_api_header = ctk.CTkFrame(self.frame_api, fg_color="transparent")
+        self.frame_api_header.pack(fill="x", padx=15, pady=(10, 4))
+        self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.lbl_api.pack(side="left")
+        self.combo_api_mode = ctk.CTkOptionMenu(
+            self.frame_api_header,
+            values=list(API_MODE_OPTIONS),
+            width=155,
+            height=24,
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            corner_radius=CORNER,
+            font=("Segoe UI", 11),
+        )
+        self.combo_api_mode.pack(side="right")
+        self.combo_api_mode.set(DEFAULT_API_MODE)
+        self.frame_api_row = ctk.CTkFrame(self.frame_api, fg_color="transparent")
+        self.frame_api_row.pack(fill="x", padx=15, pady=(0, 15))
+        self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN)
+        self.entry_api.pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self.btn_refresh_models = ctk.CTkButton(
+            self.frame_api_row,
+            text="↻ Tải Model",
+            width=105,
+            height=32,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=("Segoe UI", 12),
+            command=lambda: self.refresh_models_async(manual=True),
+        )
+        self.btn_refresh_models.pack(side="right")
+
+        self.frame_options = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.frame_options.pack(fill="x", pady=(0, 15))
+        self.frame_options.grid_columnconfigure(0, weight=2)
+        self.frame_options.grid_columnconfigure(1, weight=2)
+        self.frame_options.grid_columnconfigure(2, weight=1)
+        
+        self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.lbl_model.grid(row=0, column=0, padx=(15, 5), pady=(10, 2), sticky="w")
+        self.combo_model = ctk.CTkOptionMenu(
+            self.frame_options,
+            values=[m.name for m in DEFAULT_FALLBACK_MODELS],
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            corner_radius=CORNER,
+            command=self.on_model_selected,
+        )
+        self.combo_model.grid(row=1, column=0, padx=(15, 5), pady=(0, 15), sticky="ew")
+        self.combo_model.set(DEFAULT_MODEL)
+        
+        self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.lbl_thinking.grid(row=0, column=1, padx=5, pady=(10, 2), sticky="w")
+        self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS), 
+                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
+        self.combo_thinking.grid(row=1, column=1, padx=5, pady=(0, 15), sticky="ew")
+        self.combo_thinking.set(DEFAULT_THINKING)
+
+        self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.lbl_threads.grid(row=0, column=2, padx=(5, 15), pady=(10, 2), sticky="w")
+        self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
+                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
+        self.combo_threads.grid(row=1, column=2, padx=(5, 15), pady=(0, 15), sticky="ew")
+        self.combo_threads.set(str(DEFAULT_THREADS))
+
+        self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.frame_control.pack(fill="x", pady=(0, 15))
+        
+        self.frame_action = ctk.CTkFrame(self.frame_control, fg_color="transparent")
+        self.frame_action.pack(fill="x", padx=15, pady=(15, 10))
+        
+        self.btn_start = ctk.CTkButton(self.frame_action, text="Start OCR", height=38, width=120, corner_radius=CORNER,
+                                       fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, font=("Segoe UI", 13, "bold"), command=self.start_ocr_thread)
+        self.btn_start.pack(side="left")
+
+        # NÚT TẠM DỪNG / TIẾP TỤC
+        self.btn_pause = ctk.CTkButton(self.frame_action, text="Pause", height=38, width=100, corner_radius=CORNER,
+                                       fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER,
+                                       font=("Segoe UI", 12), command=self.toggle_pause, state="disabled")
+        self.btn_pause.pack(side="left", padx=(10, 0))
+        
+        self.lbl_file_count = ctk.CTkLabel(self.frame_action, text="Files: 0", text_color=TEXT_MUTED, font=("Segoe UI", 12))
+        self.lbl_file_count.pack(side="right")
+        
+        self.frame_progress = ctk.CTkFrame(self.frame_control, fg_color="transparent")
+        self.frame_progress.pack(fill="x", padx=15, pady=(0, 15))
+        
+        self.lbl_status_main = ctk.CTkLabel(self.frame_progress, text="Ready", text_color=TEXT_MUTED, font=("Segoe UI", 11))
+        self.lbl_status_main.pack(anchor="w", pady=(0, 2))
+        
+        self.progress_bar = ctk.CTkProgressBar(self.frame_progress, height=4, corner_radius=0, progress_color=BTN_PRIMARY, fg_color=BG_INPUT)
+        self.progress_bar.pack(fill="x")
+        self.progress_bar.set(0)
+
+        self.textbox = ctk.CTkTextbox(self.frame_setup, font=("Consolas", 12), fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, state="disabled")
+        self.textbox.pack(expand=True, fill="both")
+
+        # === KHUNG 2: CHỈNH SỬA DẠNG DANH SÁCH ===
+        self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        
+        self.frame_toolbar = ctk.CTkFrame(self.frame_edit, fg_color="transparent", height=45)
+        self.frame_toolbar.pack(fill="x", padx=10, pady=(10, 5))
+        
+        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_up)
+        self.btn_move_up.pack(side="left", padx=(0, 5))
+        
+        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_down)
+        self.btn_move_down.pack(side="left", padx=(0, 15))
+
+        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.add_box)
+        self.btn_add_box.pack(side="left", padx=(0, 15))
+
+        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
+        self.btn_del_box.pack(side="left", padx=(0, 15))
+
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, command=self.reset_page_text)
+        self.btn_reset.pack(side="left")
+
+        self.btn_done = ctk.CTkButton(self.frame_toolbar, text="Done", width=80, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
+        self.btn_done.pack(side="right")
+
+        self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
+        self.frame_header.pack(fill="x")
+        self.frame_header.grid_columnconfigure(1, weight=1)
+        
+        self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=50)
+        self.lbl_col_box.grid(row=0, column=0, padx=5, pady=3, sticky="w")
+        
+        self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN)
+        self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
+
+        self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
+        self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
+
+    # ================================
+    # XỬ LÝ TẠM DỪNG / TIẾP TỤC
+    # ================================
+    def set_config_controls_state(self, state):
+        self.entry_api.configure(state=state)
+        self.combo_api_mode.configure(state=state)
+        self.btn_refresh_models.configure(state="disabled" if (state == "disabled" or self.is_loading_models) else "normal")
+        self.combo_model.configure(state=state)
+        if state == "disabled" or not self._current_model_supports_thinking():
+            self.combo_thinking.configure(state="disabled")
+        else:
+            self.combo_thinking.configure(state="normal")
+        self.combo_threads.configure(state=state)
+
+    def _validate_api_key(self, api_key: str, action_label: str) -> bool:
+        if not api_key:
+            messagebox.showerror("Error", f"Please enter API Key before {action_label}.")
+            return False
+        return True
+
+    def _build_runtime_config(self):
+        return RuntimeBatchConfig(
+            api_key=self.entry_api.get().strip(),
+            model=self.combo_model.get().strip() or DEFAULT_MODEL,
+            thinking_level=self.combo_thinking.get(),
+            num_threads=normalize_num_threads(self.combo_threads.get()),
+            supports_thinking=self._current_model_supports_thinking(),
+            api_mode=normalize_api_mode(self.combo_api_mode.get()),
+        )
+
+    def toggle_pause(self):
+        if not self.is_running or self.batch_runner is None:
+            return
+        
+        if not self.is_paused:
+            self.batch_runner.pause()
+            self.is_paused = True
+            self.set_config_controls_state("normal")
+            self.btn_pause.configure(text="Resume", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER)
+            self.lbl_status_main.configure(text="Paused (có thể chỉnh cấu hình)", text_color="#ffcc00")
+            self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level hoặc Threads trước khi Resume.")
+        else:
+            api_key = self.entry_api.get().strip()
+            if not self._validate_api_key(api_key, "resuming"):
+                return
+            self.save_settings()
+            new_cfg = self._build_runtime_config()
+            self.set_config_controls_state("disabled")
+            self.is_paused = False
+            self.btn_pause.configure(text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
+            self.lbl_status_main.configure(text=f"Running ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
+            self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
+            self.batch_runner.resume(new_cfg)
+
+    def show_context_menu(self, event, entry):
+        menu = tk.Menu(self, tearoff=0, bg=BG_INPUT, fg=TEXT_MAIN, borderwidth=1, activebackground=BTN_HOVER, activeforeground=TEXT_MAIN)
+        menu.add_command(label="Copy", command=lambda: entry._entry.event_generate("<<Copy>>"))
+        menu.add_command(label="Cut", command=lambda: entry._entry.event_generate("<<Cut>>"))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    # ================================
+    # QUẢN LÝ CẤU HÌNH & LOG
+    # ================================
+    def _apply_loaded_models(self, models: list[ModelOption], manual: bool, provider: str = API_PROVIDER_AI_STUDIO):
+        self.is_loading_models = False
+        btn_state = "disabled" if (self.is_running and not self.is_paused) else "normal"
+        self.btn_refresh_models.configure(state=btn_state, text="↻ Tải Model")
+
+        effective_models = list(models) if models else list(DEFAULT_FALLBACK_MODELS)
+        current_model = self.combo_model.get().strip() or DEFAULT_MODEL
+        self.model_options = {m.name: m for m in effective_models}
+        values = [m.name for m in effective_models]
+        if current_model and current_model not in self.model_options:
+            values.append(current_model)
+            self.model_options[current_model] = ModelOption(current_model, True)
+
+        self.combo_model.configure(values=values)
+        selected = current_model if current_model in self.model_options else values[0]
+        self.combo_model.set(selected)
+        self.sync_thinking_menu_for_model(selected)
+        if manual and models:
+            self.log(f"✓ Đã tải {len(models)} model từ {provider}.")
+
+    def _current_model_supports_thinking(self) -> bool:
+        opt = self.model_options.get(self.combo_model.get().strip())
+        return opt.supports_thinking if opt is not None else True
+
+    def sync_thinking_menu_for_model(self, model_name: str):
+        opt = self.model_options.get(model_name.strip())
+        supports = opt.supports_thinking if opt is not None else True
+        if supports:
+            self.combo_thinking.configure(values=list(THINKING_OPTIONS))
+            current = self.combo_thinking.get().strip().lower()
+            if current not in THINKING_OPTIONS:
+                self.combo_thinking.set(DEFAULT_THINKING)
+            target_state = "disabled" if (self.is_running and not self.is_paused) else "normal"
+            self.combo_thinking.configure(state=target_state)
+        else:
+            self.combo_thinking.configure(values=[THINKING_UNSUPPORTED_LABEL], state="disabled")
+            self.combo_thinking.set(THINKING_UNSUPPORTED_LABEL)
+
+    def on_model_selected(self, selected_model: str):
+        self.sync_thinking_menu_for_model(selected_model)
+
+    def refresh_models_async(self, manual: bool = False):
+        if self.is_loading_models:
+            return
+        api_key = self.entry_api.get().strip()
+        if manual:
+            if not self._validate_api_key(api_key, "tải danh sách model"):
+                return
+        elif not api_key:
+            return
+
+        api_mode = normalize_api_mode(self.combo_api_mode.get())
+        self.is_loading_models = True
+        self.btn_refresh_models.configure(state="disabled", text="Đang tải...")
+
+        def _worker():
+            try:
+                loaded = fetch_available_models(api_key, api_mode=api_mode)
+                if not loaded:
+                    self.log(f"⚠️ Không tìm thấy model phù hợp từ {api_mode}, dùng danh sách mặc định.")
+                    self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+                    return
+                self.after(0, lambda m=loaded: self._apply_loaded_models(m, manual=manual, provider=api_mode))
+            except Exception as exc:
+                msg = _sanitize_error_message(exc, api_key)
+                self.log(f"⚠️ Không thể tải danh sách model từ {api_mode} ({msg}). Dùng danh sách mặc định.")
+                self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def load_settings(self):
+        cfg = load_config(CONFIG_FILE, on_error=self.log)
+        self.entry_api.delete(0, tk.END)
+        if cfg.api_key:
+            self.entry_api.insert(0, cfg.api_key)
+        self.combo_api_mode.set(cfg.api_mode)
+        saved_model = cfg.model or DEFAULT_MODEL
+        values = list(self.model_options.keys())
+        if saved_model not in self.model_options:
+            values.append(saved_model)
+            self.model_options[saved_model] = ModelOption(saved_model, True)
+            self.combo_model.configure(values=values)
+        self.combo_model.set(saved_model)
+        self.combo_thinking.set(cfg.thinking_level)
+        self.sync_thinking_menu_for_model(saved_model)
+        self.combo_threads.set(str(cfg.num_threads))
+        if cfg.api_key:
+            self.after(150, lambda: self.refresh_models_async(manual=False))
+
+    def save_settings(self):
+        cfg = AppConfig(
+            api_key=self.entry_api.get().strip(),
+            thinking_level=self.combo_thinking.get(),
+            num_threads=normalize_num_threads(self.combo_threads.get()),
+            model=self.combo_model.get().strip() or DEFAULT_MODEL,
+            api_mode=normalize_api_mode(self.combo_api_mode.get()),
+        )
+        save_config(CONFIG_FILE, cfg, on_error=self.log)
+
+    def _append_log(self, message, clear=False):
+        self.textbox.configure(state="normal")
+        if clear:
+            self.textbox.delete("1.0", tk.END)
+        self.textbox.insert(tk.END, message + "\n")
+        total_lines = int(self.textbox.index("end-1c").split(".")[0])
+        if total_lines > MAX_LOG_LINES:
+            excess = total_lines - MAX_LOG_LINES
+            self.textbox.delete("1.0", f"{excess + 1}.0")
+        self.textbox.see(tk.END)
+        self.textbox.configure(state="disabled")
+
+    def log(self, message, clear=False):
+        if threading.current_thread() is threading.main_thread():
+            self._append_log(message, clear=clear)
+        else:
+            self.after(0, lambda m=message, c=clear: self._append_log(m, clear=c))
+
+    # ================================
+    # XỬ LÝ ẢNH & ZOOM TỰ ĐỘNG KHỚP
+    # ================================
+    def zoom_in(self):
+        self.manual_zoom = True
+        if self.zoom_percent < 200:
+            self.zoom_percent += 10
+            self.update_zoom_buttons()
+            self.load_preview_image(self.current_img_index)
+
+    def zoom_out(self):
+        self.manual_zoom = True
+        if self.zoom_percent > 10:
+            self.zoom_percent -= 10
+            self.update_zoom_buttons()
+            self.load_preview_image(self.current_img_index)
+            
+    def update_zoom_buttons(self):
+        self.lbl_zoom.configure(text=f"{self.zoom_percent}%")
+        self.btn_zoom_in.configure(state="normal" if self.zoom_percent < 200 else "disabled")
+        self.btn_zoom_out.configure(state="normal" if self.zoom_percent > 10 else "disabled")
+
+    def load_preview_image(self, index):
+        if not self.image_files: return
+        img_path = self.image_files[index]
+        self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}")
+        
+        try:
+            with Image.open(img_path) as img:
+                orig_w, orig_h = img.size
+                
+                self.img_canvas.update_idletasks()
+                canvas_h = self.img_canvas.winfo_height()
+                
+                if not self.manual_zoom and canvas_h > 10 and orig_h > 0:
+                    self.zoom_percent = max(10, int((canvas_h - 20) / orig_h * 100))
+                    self.update_zoom_buttons()
+
+                new_w = max(10, int(orig_w * (self.zoom_percent / 100.0)))
+                new_h = max(10, int(orig_h * (self.zoom_percent / 100.0)))
+                
+                img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            
+            self.current_tk_img = ImageTk.PhotoImage(img_resized)
+            self.img_canvas.delete("all")
+            canvas_w = self.img_canvas.winfo_width()
+            
+            x_offset = (canvas_w - new_w) // 2 if canvas_w > new_w else 0
+            y_offset = (canvas_h - new_h) // 2 if canvas_h > new_h else 0
+                
+            self.img_canvas.create_image(x_offset, y_offset, anchor="nw", image=self.current_tk_img)
+            self.img_canvas.configure(scrollregion=self.img_canvas.bbox("all"))
+
+        except Exception:
+            self.img_canvas.delete("all")
+            self.img_canvas.create_text(220, 250, text="Error loading image", fill=TEXT_MUTED, font=("Segoe UI", 12))
+
+        self.btn_prev.configure(state="normal" if index > 0 else "disabled", fg_color=BTN_IDLE if index > 0 else BG_PANEL)
+        self.btn_next.configure(state="normal" if index < len(self.image_files) - 1 else "disabled", fg_color=BTN_IDLE if index < len(self.image_files) - 1 else BG_PANEL)
+
+        if self.is_edit_mode and not self.edit_rows:
+            self.populate_edit_table(index)
+
+    def prev_image(self):
+        if self.current_img_index > 0:
+            if self.is_edit_mode: self.save_current_edit_text()
+            self.current_img_index -= 1
+            self.manual_zoom = False 
+            self.load_preview_image(self.current_img_index)
+            if self.is_edit_mode: self.populate_edit_table(self.current_img_index)
+
+    def next_image(self):
+        if self.current_img_index < len(self.image_files) - 1:
+            if self.is_edit_mode: self.save_current_edit_text()
+            self.current_img_index += 1
+            self.manual_zoom = False 
+            self.load_preview_image(self.current_img_index)
+            if self.is_edit_mode: self.populate_edit_table(self.current_img_index)
+
+    # ================================
+    # LOGIC BẢNG CHỈNH SỬA TEXT
+    # ================================
+    def populate_edit_table(self, index):
+        for widget in self.scroll_list.winfo_children():
+            widget.destroy()
+        
+        self.edit_rows = []
+        self.selected_row_index = -1
+        self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
+        self.is_loading_models = False
+        
+        data_list = self.ocr_results.get(index, [])
+        for i, item in enumerate(data_list):
+            self.add_row_ui(i, item)
+
+        default_idx = get_default_selected_row(len(self.edit_rows))
+        if default_idx >= 0:
+            self.select_row(default_idx, cursor_to_start=True)
+
+    def add_row_ui(self, index, item):
+        row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
+        row_frame.pack(fill="x", pady=1)
+        row_frame.grid_columnconfigure(1, weight=1)
+
+        lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
+        lbl_num.grid(row=0, column=0, padx=(5, 5), pady=2, sticky="ns")
+
+        entry = ctk.CTkEntry(row_frame, font=FONT_JP, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=30)
+        entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
+        entry.insert(0, item["text"])
+
+        row_data = {"frame": row_frame, "lbl": lbl_num, "entry": entry}
+        self.edit_rows.append(row_data)
+
+        def on_click(e, r=row_data): 
+            try:
+                idx = self.edit_rows.index(r)
+                self.select_row(idx, cursor_to_start=True)
+            except ValueError:
+                pass
+                
+        def on_focus(e, r=row_data):
+            try:
+                idx = self.edit_rows.index(r)
+                if self.selected_row_index != idx:
+                    self.select_row(idx, cursor_to_start=False)
+                if r["entry"].get() == "Text mới...":
+                    r["entry"].delete(0, tk.END)
+            except ValueError:
+                pass
+
+        lbl_num.bind("<Button-1>", on_click)
+        entry.bind("<FocusIn>", on_focus)
+        entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
+        entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
+        entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
+        entry.bind("<Return>", lambda e, r=row_data: self.split_box_at_cursor(r))
+        entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
+        entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
+
+    def split_box_at_cursor(self, row_data):
+        try:
+            idx = self.edit_rows.index(row_data)
+        except ValueError:
+            return "break"
+
+        entry = row_data["entry"]
+        raw_text = entry.get()
+        cursor_pos = entry.index(tk.INSERT)
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        if idx >= len(data_list):
+            return "break"
+
+        data_list[idx]["text"] = raw_text
+        updated, new_idx = split_edit_item_at_cursor(data_list, idx, cursor_pos)
+        self.ocr_results[self.current_img_index] = updated
+        self.populate_edit_table(self.current_img_index)
+        if 0 <= new_idx < len(self.edit_rows):
+            self.select_row(new_idx, cursor_to_start=True)
+        return "break"
+
+    def handle_paste_single_line(self, row_data):
+        try:
+            pasted = self.clipboard_get()
+        except tk.TclError:
+            return "break"
+
+        cleaned = normalize_pasted_single_line(pasted)
+        entry = row_data["entry"]
+        inner = getattr(entry, "_entry", entry)
+        if inner.selection_present():
+            inner.delete(tk.SEL_FIRST, tk.SEL_LAST)
+        inner.insert(tk.INSERT, cleaned)
+        return "break"
+
+    def _focus_row_entry(self, entry, index: int, cursor_to_start: bool) -> None:
+        entry.focus_set()
+        if not cursor_to_start:
+            return
+
+        def _apply_cursor_start() -> None:
+            inner = getattr(entry, "_entry", entry)
+            try:
+                inner.selection_clear()
+                inner.icursor(0)
+                inner.xview_moveto(0.0)
+            except (tk.TclError, AttributeError):
+                pass
+
+        _apply_cursor_start()
+
+        def _deferred_apply() -> None:
+            if getattr(self, "selected_row_index", -1) != index:
+                return
+            try:
+                if hasattr(entry, "winfo_exists") and not entry.winfo_exists():
+                    return
+            except (tk.TclError, AttributeError):
+                return
+            _apply_cursor_start()
+
+        if hasattr(self, "after_idle"):
+            self.after_idle(_deferred_apply)
+
+    def _scroll_row_into_view(self, index: int) -> None:
+        if not (0 <= index < len(self.edit_rows)):
+            return
+        try:
+            canvas = getattr(self.scroll_list, "_parent_canvas", None)
+            if canvas is None:
+                return
+            self.scroll_list.update_idletasks()
+            bbox = canvas.bbox("all")
+            if not bbox:
+                return
+            total_height = bbox[3] - bbox[1]
+            viewport_height = canvas.winfo_height()
+            if total_height <= 0 or viewport_height <= 0 or total_height <= viewport_height:
+                return
+
+            row_frame = self.edit_rows[index]["frame"]
+            row_top = row_frame.winfo_y()
+            row_bottom = row_top + row_frame.winfo_height()
+            top_frac, bottom_frac = canvas.yview()
+            visible_top = top_frac * total_height
+            visible_bottom = bottom_frac * total_height
+
+            if row_top < visible_top:
+                canvas.yview_moveto(max(0.0, row_top / total_height))
+            elif row_bottom > visible_bottom:
+                canvas.yview_moveto(min(1.0, max(0.0, (row_bottom - viewport_height) / total_height)))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def select_row(self, index: int, cursor_to_start: bool = False):
+        if not (0 <= index < len(self.edit_rows)):
+            self.selected_row_index = -1
+            return
+
+        self.selected_row_index = index
+        target_entry = None
+        for i, row in enumerate(self.edit_rows):
+            if i == index:
+                row["frame"].configure(fg_color=BTN_PRIMARY)
+                target_entry = row["entry"]
+            else:
+                row["frame"].configure(fg_color="transparent")
+
+        if target_entry is not None:
+            self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start)
+        if cursor_to_start:
+            self._scroll_row_into_view(index)
+
+    def navigate_edit_row(self, delta: int) -> str:
+        next_idx = compute_next_selected_row(self.selected_row_index, len(self.edit_rows), delta)
+        if next_idx >= 0 and next_idx != self.selected_row_index:
+            self.select_row(next_idx, cursor_to_start=True)
+        return "break"
+
+    def save_current_edit_text(self):
+        if not self.is_edit_mode: return
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        for i, row in enumerate(self.edit_rows):
+            if i < len(data_list):
+                data_list[i]["text"] = row["entry"].get().strip()
+
+    def _move_selected_box(self, direction: int):
+        idx = self.selected_row_index
+        if idx < 0:
+            return
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        updated, new_idx = move_edit_item(data_list, idx, direction)
+        self.ocr_results[self.current_img_index] = updated
+        if new_idx == idx:
+            return
+
+        for pos in (idx, new_idx):
+            self.edit_rows[pos]["lbl"].configure(text=str(updated[pos]["id"]))
+            entry = self.edit_rows[pos]["entry"]
+            entry.delete(0, tk.END)
+            entry.insert(0, updated[pos]["text"])
+
+        self.select_row(new_idx, cursor_to_start=True)
+
+    def move_box_up(self):
+        self._move_selected_box(-1)
+
+    def move_box_down(self):
+        self._move_selected_box(1)
+
+    def add_box(self):
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        new_item = {"id": len(data_list) + 1, "text": "Text mới..."}
+        
+        insert_idx = len(data_list)
+        if self.selected_row_index >= 0:
+            insert_idx = self.selected_row_index + 1
+            
+        data_list.insert(insert_idx, new_item)
+        self.ocr_results[self.current_img_index] = renumber_edit_items(data_list)
+        self.populate_edit_table(self.current_img_index)
+        self.select_row(insert_idx, cursor_to_start=True)
+
+    def delete_box(self):
+        idx = self.selected_row_index
+        if 0 <= idx < len(self.edit_rows):
+            self.edit_rows[idx]["frame"].destroy()
+            self.edit_rows.pop(idx)
+            
+            data_list = self.ocr_results[self.current_img_index]
+            data_list.pop(idx)
+            self.save_current_edit_text()
+            data_list = renumber_edit_items(data_list)
+            self.ocr_results[self.current_img_index] = data_list
+            for i, row in enumerate(self.edit_rows):
+                if i < len(data_list):
+                    row["lbl"].configure(text=str(data_list[i]["id"]))
+            
+            if self.edit_rows:
+                new_idx = min(idx, len(self.edit_rows) - 1)
+                self.select_row(new_idx, cursor_to_start=True)
+            else:
+                self.selected_row_index = -1
+
+    def reset_page_text(self):
+        import copy
+        restored = copy.deepcopy(self.original_ocr_results.get(self.current_img_index, []))
+        self.ocr_results[self.current_img_index] = renumber_edit_items(restored)
+        self.populate_edit_table(self.current_img_index)
+
+    # ================================
+    # XỬ LÝ DỮ LIỆU ĐẦU VÀO
+    # ================================
+    def handle_drop(self, event):
+        if self.is_running or self.is_edit_mode: return
+        paths = self.tk.splitlist(event.data)
+        self.process_input_paths(paths)
+
+    def select_folder(self):
+        if self.is_running or self.is_edit_mode: return
+        folder_path = filedialog.askdirectory(title="Chọn thư mục")
+        if folder_path: self.process_input_paths([folder_path])
+
+    def select_images(self):
+        if self.is_running or self.is_edit_mode: return
+        file_paths = filedialog.askopenfilenames(title="Chọn ảnh", filetypes=[("Images", "*.png;*.jpg;*.jpeg;*.webp")])
+        if file_paths: self.process_input_paths(file_paths)
+
+    def process_input_paths(self, paths):
+        extracted_files = []
+        for p in paths:
+            path = Path(p)
+            if path.is_dir():
+                for ext in EXTENSIONS:
+                    extracted_files.extend(path.rglob(f"*{ext}"))
+                    extracted_files.extend(path.rglob(f"*{ext.upper()}"))
+            elif path.is_file() and path.suffix.lower() in EXTENSIONS:
+                extracted_files.append(path)
+
+        extracted_files = sorted(list(set(extracted_files)), key=natural_sort_key)
+        if not extracted_files: return
+
+        self.image_files = extracted_files
+        self.current_img_index = 0
+        self.ocr_results.clear()
+        self.original_ocr_results.clear()
+        self.output_file = self.image_files[0].parent / "chapter_ocr.txt"
+        self.manual_zoom = False 
+
+        self.lbl_file_count.configure(text=f"Files: {len(self.image_files)}", text_color=TEXT_MAIN)
+        self.progress_bar.set(0)
+        self.lbl_status_main.configure(text="Ready to Process", text_color=TEXT_MUTED)
+
+        self.log(f"📁 Loaded {len(self.image_files)} files.", clear=True)
+        self.load_preview_image(0)
+
+    # ================================
+    # LUỒNG XỬ LÝ OCR
+    # ================================
+    def start_ocr_thread(self):
+        api_key = self.entry_api.get().strip()
+        if not self._validate_api_key(api_key, "starting OCR"):
+            return
+        if not self.image_files: return messagebox.showerror("Error", "Please load images first.")
+
+        total_images = len(self.image_files)
+        if total_images > MAX_RECOMMENDED_BATCH_SIZE:
+            proceed = messagebox.askyesno(
+                "Cảnh báo lô lớn",
+                f"Bạn đang chọn {total_images} ảnh (khuyến nghị tối đa {MAX_RECOMMENDED_BATCH_SIZE} ảnh/lô). "
+                "Bạn có muốn tiếp tục chạy không?",
+            )
+            if not proceed:
+                return
+
+        checkpoint_file = self.output_file.parent / CHECKPOINT_FILENAME
+        initial_completed_pages = None
+        if checkpoint_file.exists():
+            cp = load_checkpoint(checkpoint_file, on_error=self.log)
+            matched_count = sum(1 for p in self.image_files if p.name in cp.pages)
+            if matched_count > 0:
+                choice = messagebox.askyesnocancel(
+                    "Phát hiện tiến trình cũ",
+                    f"Đã hoàn tất {matched_count}/{total_images} ảnh trước đó.\n\n"
+                    "- Yes: Tiếp tục từ chỗ dừng\n"
+                    "- No: Chạy lại từ đầu\n"
+                    "- Cancel: Hủy",
+                )
+                if choice is None:
+                    return
+                if choice is True:
+                    initial_completed_pages = {p.name: cp.pages[p.name] for p in self.image_files if p.name in cp.pages}
+                else:
+                    clear_checkpoint(checkpoint_file, on_error=self.log)
+
+        self.save_settings()
+        self.is_running = True
+        self.is_paused = False
+        self.batch_start_time = time.time()
+        self.ocr_results.clear()
+        self.original_ocr_results.clear()
+        
+        self.set_config_controls_state("disabled")
+        self.btn_start.configure(state="disabled", text="Processing...", fg_color=BTN_IDLE, text_color=TEXT_MUTED)
+        self.btn_pause.configure(state="normal", text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
+        
+        runtime_cfg = self._build_runtime_config()
+        effective_threads = min(runtime_cfg.num_threads, total_images)
+        self.canvas_frame.configure(border_color=BTN_PRIMARY)
+        self.progress_bar.set(0)
+        self.lbl_status_main.configure(
+            text=format_progress_status(0, total_images, effective_threads, None),
+            text_color=TEXT_MAIN,
+        )
+
+        try:
+            self.batch_runner = OcrBatchRunner(
+                image_files=self.image_files,
+                output_file=self.output_file,
+                initial_config=runtime_cfg,
+                ocr_page_fn=self._ocr_single_page,
+                on_log=self.log,
+                on_progress_snapshot=self._on_runner_progress_snapshot,
+                on_page_completed=self._on_runner_page_completed,
+                on_complete=self._on_runner_complete,
+                on_fatal_error=self._on_runner_fatal_error,
+                checkpoint_file=checkpoint_file,
+                initial_completed_pages=initial_completed_pages,
+                request_delay=REQUEST_DELAY,
+                max_retry_delay=MAX_RETRY_DELAY,
+            )
+            self.batch_runner.start()
+        except Exception as e:
+            self.log(f"FATAL ERROR: {e}")
+            self.reset_ui_after_ocr_fail()
+            messagebox.showerror("Error", str(e))
+
+    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
+        img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
+        image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+
+        config_kwargs = {
+            "temperature": 0.0,
+            "response_mime_type": "application/json",
+            "safety_settings": SAFETY_SETTINGS,
+        }
+        thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
+        if thinking_kwargs:
+            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+
+        try:
+            response = client.models.generate_content(
+                model=cfg.model,
+                contents=[image_part, PROMPT],
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+        except Exception as exc:
+            if is_fatal_api_error(exc):
+                raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
+            raise
+
+        raw_text = response.text.strip().replace("\x00", "")
+        try:
+            data = json.loads(raw_text)
+        except Exception:
+            clean_json = re.sub(r"^```json\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
+            data = json.loads(clean_json)
+
+        cleaned_lines = extract_all_texts(data)
+        parsed_data = []
+        for line in cleaned_lines:
+            clean_line = line.strip()
+            if clean_line:
+                parsed_data.append({"id": len(parsed_data) + 1, "text": clean_line})
+        return parsed_data
+
+    def _on_runner_page_completed(self, result: PageResult):
+        import copy
+        def _store():
+            self.ocr_results[result.page_index] = result.items
+            self.original_ocr_results[result.page_index] = copy.deepcopy(result.items)
+        self.after(0, _store)
+
+    def _on_runner_progress_snapshot(self, snap: ProgressSnapshot):
+        def _update():
+            if snap.total > 0:
+                self.progress_bar.set(snap.completed_total / snap.total)
+            if not self.is_paused and self.is_running:
+                self.lbl_status_main.configure(
+                    text=format_progress_status(
+                        snap.completed_total,
+                        snap.total,
+                        snap.active_threads,
+                        snap.eta_sec,
+                    ),
+                    text_color=TEXT_MAIN,
+                )
+        self.after(0, _update)
+
+    def _on_runner_complete(self, results: dict[int, PageResult]):
+        import copy
+        def _finish():
+            for idx, res in results.items():
+                self.ocr_results[idx] = res.items
+                self.original_ocr_results[idx] = copy.deepcopy(res.items)
+            self.enter_edit_mode()
+        self.after(0, _finish)
+
+    def _on_runner_fatal_error(self, _exc: Exception):
+        self.after(0, self.reset_ui_after_ocr_fail)
+
+    def reset_ui_after_ocr_fail(self):
+        self.is_running = False
+        self.is_paused = False
+        self.batch_runner = None
+        self.set_config_controls_state("normal")
+        self.canvas_frame.configure(border_color=BORDER)
+        self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
+        self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+
+    # ================================
+    # CHUYỂN ĐỔI GIAO DIỆN EDIT
+    # ================================
+    def enter_edit_mode(self):
+        self.is_running = False
+        self.is_paused = False
+        self.batch_runner = None
+        self.set_config_controls_state("normal")
+        self.is_edit_mode = True
+        self.canvas_frame.configure(border_color=BORDER)
+        
+        self.frame_top_loader.pack_forget()
+        self.frame_setup.pack_forget()
+        self.frame_edit.pack(expand=True, fill="both")
+        
+        self.current_img_index = 0
+        self.manual_zoom = False 
+        self.load_preview_image(0)
+        self.populate_edit_table(0)
+
+    def finish_editing(self):
+        self.save_current_edit_text()
+        confirm = messagebox.askyesno("Bạn chắc chứ?", "Hệ thống sẽ tiến hành xuất file .txt với các văn bản bạn đã duyệt.")
+        
+        if confirm:
+            try:
+                with open(self.output_file, "w", encoding="utf-8") as out:
+                    for i, img_path in enumerate(self.image_files):
+                        filename = img_path.name
+                        data_list = self.ocr_results.get(i, [])
+                        text = "\n".join(format_page_export_lines(data_list))
+                        out.write(f"/{filename}\n{text}\n\n")
+                
+                messagebox.showinfo("Thành công", f"File saved: {self.output_file}")
+                if self.output_file.parent.exists():
+                    os.startfile(self.output_file.parent)
+                
+                self.exit_edit_mode()
+            except Exception as e:
+                messagebox.showerror("Save Error", str(e))
+        else:
+            return
+
+    def exit_edit_mode(self):
+        self.is_edit_mode = False
+            
+        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0), before=self.frame_controls)
+        self.frame_edit.pack_forget()
+        self.frame_setup.pack(expand=True, fill="both")
+        
+        self.lbl_status_main.configure(text="Complete", text_color=TEXT_MAIN)
+        self.progress_bar.set(1.0)
+        self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
+        self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+        self.load_preview_image(self.current_img_index)
+
+if __name__ == "__main__":
+    app = MangaOCRApp()
+    app.mainloop()

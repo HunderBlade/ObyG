@@ -1,0 +1,293 @@
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from ocr_engine import (
+    AppConfig,
+    DEFAULT_THINKING,
+    DEFAULT_THREADS,
+    FatalOcrError,
+    OcrBatchRunner,
+    RuntimeBatchConfig,
+    load_config,
+    save_config,
+)
+
+
+class TestConfigPersistence(unittest.TestCase):
+    """T005: Unit tests for load_config and save_config."""
+
+    def test_save_and_load_all_three_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "Manga_OCR_Data" / "config.json"
+            errors: list[str] = []
+            saved = save_config(
+                cfg_path,
+                AppConfig(api_key="key-123", thinking_level="medium", num_threads=4),
+                on_error=errors.append,
+            )
+            self.assertTrue(saved)
+            self.assertEqual(errors, [])
+
+            loaded = load_config(cfg_path, on_error=errors.append)
+            self.assertEqual(loaded, AppConfig(api_key="key-123", thinking_level="medium", num_threads=4))
+            self.assertEqual(errors, [])
+
+    def test_legacy_api_key_only_config_falls_back_to_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps({"api_key": "legacy-key"}), encoding="utf-8")
+
+            errors: list[str] = []
+            loaded = load_config(cfg_path, on_error=errors.append)
+            self.assertEqual(
+                loaded,
+                AppConfig(api_key="legacy-key", thinking_level=DEFAULT_THINKING, num_threads=DEFAULT_THREADS),
+            )
+            self.assertEqual(errors, [])
+
+    def test_corrupted_json_reports_error_and_returns_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text("{not valid json", encoding="utf-8")
+
+            errors: list[str] = []
+            loaded = load_config(cfg_path, on_error=errors.append)
+            self.assertEqual(loaded, AppConfig())
+            self.assertEqual(len(errors), 1)
+            self.assertIn("config.json", errors[0])
+
+
+class TestOcrBatchRunner(unittest.TestCase):
+    """T006, T009, T012, T015: Concurrency, ordering, error handling, pause/resume, and UI callbacks."""
+
+    def _make_images(self, root: Path, count: int) -> list[Path]:
+        paths: list[Path] = []
+        for idx in range(1, count + 1):
+            p = root / f"page_{idx:03d}.png"
+            p.write_bytes(b"fake")
+            paths.append(p)
+        return paths
+
+    def test_two_stream_speedup_and_strict_page_order_with_reversed_delays(self) -> None:
+        """T006: 2-stream >= 35% faster than 1-stream; reversed delays still flush 1..N in order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = self._make_images(root, 6)
+            out_1 = root / "out_1.txt"
+            out_2 = root / "out_2.txt"
+
+            def uniform_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                time.sleep(0.08)
+                return [{"id": 1, "text": f"text-{path.stem}"}]
+
+            t0 = time.perf_counter()
+            r1 = OcrBatchRunner(
+                images,
+                out_1,
+                RuntimeBatchConfig(api_key="k1", model="m", thinking_level="high", num_threads=1),
+                ocr_page_fn=uniform_ocr,
+                request_delay=0.0,
+                sleep_slice=0.01,
+            )
+            r1.start()
+            self.assertTrue(r1.wait(timeout=10.0))
+            d1 = time.perf_counter() - t0
+
+            max_concurrent = 0
+            active_now = 0
+            lock = threading.Lock()
+
+            def reversed_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                nonlocal max_concurrent, active_now
+                with lock:
+                    active_now += 1
+                    max_concurrent = max(max_concurrent, active_now)
+                try:
+                    # Earlier pages take longer so later pages finish first
+                    idx = int(path.stem.split("_")[1])
+                    time.sleep(0.09 if idx <= 2 else 0.04)
+                    return [{"id": 1, "text": f"text-{path.stem}"}]
+                finally:
+                    with lock:
+                        active_now -= 1
+
+            t1 = time.perf_counter()
+            r2 = OcrBatchRunner(
+                images,
+                out_2,
+                RuntimeBatchConfig(api_key="k2", model="m", thinking_level="high", num_threads=2),
+                ocr_page_fn=reversed_ocr,
+                request_delay=0.0,
+                sleep_slice=0.01,
+            )
+            r2.start()
+            self.assertTrue(r2.wait(timeout=10.0))
+            d2 = time.perf_counter() - t1
+
+            self.assertLessEqual(max_concurrent, 2)
+            self.assertGreaterEqual(max_concurrent, 2)
+            self.assertLessEqual(d2, d1 * 0.65, f"Expected >=35% speedup: 1-thread={d1:.3f}s, 2-thread={d2:.3f}s")
+            self.assertEqual(out_2.read_text(encoding="utf-8"), out_1.read_text(encoding="utf-8"))
+
+    def test_isolated_transient_retry_and_fatal_error_recovery(self) -> None:
+        """T009: Transient failure on page 1 retries without blocking page 2; FatalOcrError aborts cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = self._make_images(root, 3)
+            out_file = root / "chapter_ocr.txt"
+            logs: list[str] = []
+            completed: dict[int, object] = {}
+            attempts_seen: dict[str, int] = {}
+            lock = threading.Lock()
+
+            def flaky_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                with lock:
+                    attempts_seen[path.name] = attempts_seen.get(path.name, 0) + 1
+                    cnt = attempts_seen[path.name]
+                if path.name == "page_001.png" and cnt == 1:
+                    raise RuntimeError(f"429 rate limit using {cfg.api_key}")
+                time.sleep(0.02)
+                return [{"id": 1, "text": f"ok-{path.stem}"}]
+
+            runner = OcrBatchRunner(
+                images,
+                out_file,
+                RuntimeBatchConfig(api_key="secret-xyz", model="m", thinking_level="high", num_threads=2),
+                ocr_page_fn=flaky_ocr,
+                on_log=logs.append,
+                on_complete=completed.update,
+                request_delay=0.0,
+                max_retry_delay=0.05,
+                sleep_slice=0.01,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(timeout=10.0))
+            self.assertEqual(len(completed), 3)
+            self.assertEqual(completed[0].attempts, 1)
+            self.assertGreaterEqual(completed[0].elapsed_sec, 0.0)
+            joined_logs = "\n".join(logs)
+            self.assertNotIn("secret-xyz", joined_logs)
+            self.assertIn("retry", joined_logs.lower())
+
+            # Fatal error triggers on_fatal_error
+            fatal_called: list[Exception] = []
+
+            def fatal_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                raise FatalOcrError("invalid key")
+
+            runner_fatal = OcrBatchRunner(
+                images,
+                root / "fatal.txt",
+                RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
+                ocr_page_fn=fatal_ocr,
+                on_fatal_error=fatal_called.append,
+                request_delay=0.0,
+                sleep_slice=0.01,
+            )
+            runner_fatal.start()
+            self.assertTrue(runner_fatal.wait(timeout=5.0))
+            self.assertEqual(len(fatal_called), 1)
+            self.assertIsInstance(fatal_called[0], FatalOcrError)
+
+    def test_pause_resume_with_live_config_and_dynamic_thread_scaling(self) -> None:
+        """T012: Pause -> update api_key, thinking_level, num_threads (2->4 and 4->1) -> 100% pages once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = self._make_images(root, 14)
+            out_file = root / "chapter_ocr.txt"
+            seen_configs: list[tuple[str, str, str, int]] = []
+            seen_pages: list[str] = []
+            first_two_done = threading.Event()
+            after_scale_up = threading.Event()
+            lock = threading.Lock()
+
+            def inspect_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                time.sleep(0.04)
+                with lock:
+                    seen_pages.append(path.name)
+                    seen_configs.append((path.name, cfg.api_key, cfg.thinking_level, cfg.num_threads))
+                    if len(seen_pages) >= 2:
+                        first_two_done.set()
+                    if cfg.num_threads == 4 and len(seen_pages) >= 6:
+                        after_scale_up.set()
+                return [{"id": 1, "text": f"{cfg.api_key}:{cfg.thinking_level}"}]
+
+            runner = OcrBatchRunner(
+                images,
+                out_file,
+                RuntimeBatchConfig(api_key="key-1", model="m", thinking_level="high", num_threads=2),
+                ocr_page_fn=inspect_ocr,
+                request_delay=0.0,
+                sleep_slice=0.01,
+            )
+            runner.start()
+            self.assertTrue(first_two_done.wait(timeout=5.0))
+            runner.pause()
+            time.sleep(0.06)
+
+            # Empty api_key must raise ValueError on resume
+            with self.assertRaises(ValueError):
+                runner.resume(RuntimeBatchConfig(api_key="   ", model="m", thinking_level="low", num_threads=4))
+
+            # Scale up 2 -> 4 with new key & thinking level
+            runner.resume(RuntimeBatchConfig(api_key="key-2", model="m", thinking_level="low", num_threads=4))
+            self.assertTrue(after_scale_up.wait(timeout=5.0))
+            runner.pause()
+            time.sleep(0.06)
+
+            # Scale down 4 -> 1 with new thinking level
+            runner.resume(RuntimeBatchConfig(api_key="key-3", model="m", thinking_level="none", num_threads=1))
+            self.assertTrue(runner.wait(timeout=10.0))
+
+            self.assertEqual(len(seen_pages), 14)
+            self.assertEqual(len(set(seen_pages)), 14)
+            self.assertTrue(any(k == "key-2" and t == "low" and n == 4 for _, k, t, n in seen_configs))
+            self.assertTrue(any(k == "key-3" and t == "none" and n == 1 for _, k, t, n in seen_configs))
+
+            content = out_file.read_text(encoding="utf-8")
+            for img in images:
+                self.assertIn(f"/{img.name}\n", content)
+
+    def test_monotonic_progress_and_intact_log_lines(self) -> None:
+        """T015: Progress callbacks increase monotonically 1..N and log lines are never interleaved."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = self._make_images(root, 6)
+            out_file = root / "chapter_ocr.txt"
+            progress_ratios: list[float] = []
+            logs: list[str] = []
+
+            def fast_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
+                time.sleep(0.02)
+                return [{"id": 1, "text": f"line-{path.stem}"}]
+
+            runner = OcrBatchRunner(
+                images,
+                out_file,
+                RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=3),
+                ocr_page_fn=fast_ocr,
+                on_log=logs.append,
+                on_progress=lambda done, total, _active: progress_ratios.append(done / total),
+                request_delay=0.0,
+                sleep_slice=0.01,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(timeout=10.0))
+
+            self.assertEqual(len(progress_ratios), 6)
+            self.assertEqual(progress_ratios, sorted(progress_ratios))
+            self.assertEqual(progress_ratios[-1], 1.0)
+            for msg in logs:
+                for line in msg.splitlines():
+                    self.assertTrue(
+                        line.startswith("[") or line.startswith("-"),
+                        f"Unexpected interleaved log line: {line!r}",
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()
