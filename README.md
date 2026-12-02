@@ -64,8 +64,13 @@ uv run ObyG
 | Click vào cột `No.` | Chọn dòng và đặt con trỏ về đầu dòng |
 | Click trực tiếp vào ô chữ | Chọn dòng và giữ con trỏ tại đúng vị trí nhấp chuột |
 | `Enter` | Tách nội dung từ vị trí con trỏ sang một dòng mới ngay bên dưới |
+| `Backspace` (đầu dòng) / `Delete` (cuối dòng) | Gộp dòng thông minh (Smart Merge) khi không bôi đen: nối liền CJK/rỗng/khoảng trắng, tự thêm dấu cách với Latin/số hoặc sau `, . ! ? : ;` |
 | `Ctrl+V` (dán nhiều dòng) | Tự động gộp các dòng thành một dòng duy nhất |
-| Nút `↑` / `↓` trên toolbar | Đổi thứ tự dòng đang chọn lên/xuống |
+| `Ctrl+Z` / nút `↶` | Hoàn tác (Undo) trên trang hiện tại (tối đa 50 bước/trang) |
+| `Ctrl+Y` / `Ctrl+Shift+Z` / nút `↷` | Làm lại (Redo) trên trang hiện tại |
+| `Alt+↑` / `Alt+↓` hoặc nút `↑` / `↓` | Đổi thứ tự dòng đang chọn lên/xuống |
+| Kéo-thả trên cột `No.` | Kéo (`>= 5px`) để di chuyển dòng tới vị trí bất kỳ (click `< 5px` giữ nguyên chọn dòng) |
+| `Ctrl+←` / `Ctrl+→` | Chuyển sang trang trước / trang sau (tự lưu văn bản & chốt lịch sử gõ) |
 | `+` / `🗑` / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
 
 ---

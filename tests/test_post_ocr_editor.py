@@ -250,9 +250,292 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
         self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
         self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)
-        self.assertIn("self.select_row(idx, cursor_to_start=True)", src)
+        self.assertIn("self.select_row(source_idx, cursor_to_start=True)", src)
         self.assertIn("self.select_row(idx, cursor_to_start=False)", src)
         self.assertIn("self._scroll_row_into_view(index)", src)
+
+
+class _FakeEditEntry(_FakeWidget):
+    def __init__(self, text: str = "", cursor: int = 0, has_selection: bool = False) -> None:
+        super().__init__()
+        self.text = text
+        self.cursor = cursor
+        self.has_selection = has_selection
+
+    def get(self) -> str:
+        return self.text
+
+    def index(self, what) -> int:
+        return self.cursor
+
+    def selection_present(self) -> bool:
+        return self.has_selection
+
+    def icursor(self, pos: int) -> None:
+        super().icursor(pos)
+        self.cursor = pos
+
+
+class _FakeButton:
+    def __init__(self) -> None:
+        self.state = None
+
+    def configure(self, **kwargs) -> None:
+        if "state" in kwargs:
+            self.state = kwargs["state"]
+
+
+class TestSmartMergeAndReorder(unittest.TestCase):
+    def test_smart_join_texts_rules(self) -> None:
+        # Empty cases
+        self.assertEqual(ocr_engine.smart_join_texts("", "Hello"), ("Hello", 0))
+        self.assertEqual(ocr_engine.smart_join_texts("Hello", ""), ("Hello", 5))
+
+        # CJK & CJK punctuation join directly
+        self.assertEqual(ocr_engine.smart_join_texts("こんにちは", "世界"), ("こんにちは世界", 5))
+        self.assertEqual(ocr_engine.smart_join_texts("おい、", "待て！"), ("おい、待て！", 3))
+        self.assertEqual(ocr_engine.smart_join_texts("カタカナ", "漢字"), ("カタカナ漢字", 4))
+
+        # Whitespace boundary joins directly
+        self.assertEqual(ocr_engine.smart_join_texts("Hello ", "world"), ("Hello world", 6))
+        self.assertEqual(ocr_engine.smart_join_texts("Hello", " world"), ("Hello world", 5))
+
+        # Latin / digits insert single space and place cursor right after space
+        self.assertEqual(ocr_engine.smart_join_texts("Hello", "world"), ("Hello world", 6))
+        self.assertEqual(ocr_engine.smart_join_texts("Page", "2"), ("Page 2", 5))
+        self.assertEqual(ocr_engine.smart_join_texts("Tiếng", "Việt"), ("Tiếng Việt", 6))
+
+        # Western clause-ending punctuation + Latin/digit (Option A) inserts space
+        self.assertEqual(ocr_engine.smart_join_texts("Wait,", "don't go!"), ("Wait, don't go!", 6))
+        self.assertEqual(ocr_engine.smart_join_texts("End.", "Next"), ("End. Next", 5))
+        self.assertEqual(ocr_engine.smart_join_texts("Why?", "Because"), ("Why? Because", 5))
+        self.assertEqual(ocr_engine.smart_join_texts("Note:", "123"), ("Note: 123", 6))
+
+    def test_merge_edit_items_merges_renumbers_and_validates_bounds(self) -> None:
+        items = [
+            {"id": 1, "text": "Hello"},
+            {"id": 2, "text": "world"},
+            {"id": 3, "text": "Next"},
+        ]
+        updated, target_idx, cursor_pos = ocr_engine.merge_edit_items(items, 0)
+        self.assertEqual(target_idx, 0)
+        self.assertEqual(cursor_pos, 6)
+        self.assertEqual(updated, [{"id": 1, "text": "Hello world"}, {"id": 2, "text": "Next"}])
+
+        with self.assertRaises(IndexError):
+            ocr_engine.merge_edit_items(items, -1)
+        with self.assertRaises(IndexError):
+            ocr_engine.merge_edit_items(items, 2)
+
+    def test_reorder_edit_item_arbitrary_and_noop(self) -> None:
+        items = [
+            {"id": 1, "text": "A"},
+            {"id": 2, "text": "B"},
+            {"id": 3, "text": "C"},
+            {"id": 4, "text": "D"},
+        ]
+        moved_down, new_idx = ocr_engine.reorder_edit_item(items, 0, 2)
+        self.assertEqual(new_idx, 2)
+        self.assertEqual(
+            moved_down,
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "C"}, {"id": 3, "text": "A"}, {"id": 4, "text": "D"}],
+        )
+
+        moved_up, new_idx2 = ocr_engine.reorder_edit_item(moved_down, 3, 1)
+        self.assertEqual(new_idx2, 1)
+        self.assertEqual(
+            moved_up,
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "D"}, {"id": 3, "text": "C"}, {"id": 4, "text": "A"}],
+        )
+
+        same, same_idx = ocr_engine.reorder_edit_item(items, 1, 1)
+        self.assertEqual(same_idx, 1)
+        self.assertEqual(same, items)
+
+
+class TestEditPageHistoryAndUndoRedo(unittest.TestCase):
+    def test_history_undo_redo_clears_redo_on_new_push_and_skips_item_noop(self) -> None:
+        history = ocr_engine.EditPageHistory(max_steps=50)
+        s0 = ocr_engine.EditSnapshot.from_items([{"id": 1, "text": "A"}], selected_row=0, cursor_pos=0)
+        s1 = ocr_engine.EditSnapshot.from_items([{"id": 1, "text": "AB"}], selected_row=0, cursor_pos=2)
+        s1_cursor_only = ocr_engine.EditSnapshot.from_items([{"id": 1, "text": "AB"}], selected_row=0, cursor_pos=1)
+        s2 = ocr_engine.EditSnapshot.from_items([{"id": 1, "text": "ABC"}], selected_row=0, cursor_pos=3)
+
+        history.reset(s0)
+        self.assertFalse(history.can_undo)
+        self.assertFalse(history.can_redo)
+
+        self.assertTrue(history.push(s1))
+        self.assertTrue(history.can_undo)
+        # Same items, different cursor -> no-op push (does not add undo step)
+        self.assertFalse(history.push(s1_cursor_only))
+
+        undone = history.undo()
+        self.assertEqual(undone, s0)
+        self.assertFalse(history.can_undo)
+        self.assertTrue(history.can_redo)
+
+        redone = history.redo()
+        self.assertEqual(redone, s1_cursor_only)
+        self.assertFalse(history.can_redo)
+
+        self.assertEqual(history.undo(), s0)
+        # New edit after undo clears redo stack
+        self.assertTrue(history.push(s2))
+        self.assertFalse(history.can_redo)
+
+    def test_history_enforces_50_step_cap(self) -> None:
+        history = ocr_engine.EditPageHistory(max_steps=50)
+        history.reset(ocr_engine.EditSnapshot.from_items([{"id": 1, "text": "0"}], 0, 1))
+        for i in range(1, 61):
+            history.push(ocr_engine.EditSnapshot.from_items([{"id": 1, "text": str(i)}], 0, 1))
+
+        undo_count = 0
+        last_snap = None
+        while history.can_undo:
+            last_snap = history.undo()
+            undo_count += 1
+
+        self.assertEqual(undo_count, 50)
+        self.assertIsNotNone(last_snap)
+        self.assertEqual(last_snap.to_items(), [{"id": 1, "text": "10"}])
+
+
+class TestEditorHandlersAndBindings(unittest.TestCase):
+    def _make_headless_editor(self, texts: list[str], page_idx: int = 0):
+        from ObyG import app as obyg_app
+
+        app = obyg_app.ObyGApp.__new__(obyg_app.ObyGApp)
+        app.is_edit_mode = True
+        app.current_img_index = page_idx
+        app.image_files = [Path(f"p{i}.png") for i in range(3)]
+        app.ocr_results = {page_idx: [{"id": i + 1, "text": t} for i, t in enumerate(texts)]}
+        app.edit_histories = {}
+        app._typing_debounce_id = None
+        app._restoring_snapshot = False
+        app._drag_state = None
+        app.btn_undo = _FakeButton()
+        app.btn_redo = _FakeButton()
+        app.scroll_list = None
+        app.after_idle_callbacks = []
+        app.after_idle = lambda fn: app.after_idle_callbacks.append(fn)
+        app.selected_row_index = 0 if texts else -1
+        app.edit_rows = [
+            {
+                "frame": _FakeWidget(),
+                "lbl": _FakeWidget(),
+                "entry": _FakeEditEntry(text=t, cursor=0),
+            }
+            for t in texts
+        ]
+
+        def fake_populate(idx: int, select_default: bool = True) -> None:
+            items = app.ocr_results.get(idx, [])
+            app.edit_rows = [
+                {
+                    "frame": _FakeWidget(),
+                    "lbl": _FakeWidget(),
+                    "entry": _FakeEditEntry(text=it["text"], cursor=0),
+                }
+                for it in items
+            ]
+            app._get_page_history(idx)
+            if select_default and app.edit_rows:
+                app.select_row(0, cursor_to_start=True)
+            app._update_undo_redo_buttons()
+
+        app.populate_edit_table = fake_populate
+        app._get_page_history(page_idx)
+        app._update_undo_redo_buttons()
+        return app, obyg_app
+
+    def test_select_row_supports_exact_cursor_pos_and_undo_redo_restores(self) -> None:
+        app, _ = self._make_headless_editor(["Hello", "World"])
+        app.select_row(1, cursor_pos=3)
+        self.assertEqual(app.selected_row_index, 1)
+        self.assertEqual(app.edit_rows[1]["entry"].icursor_calls, [3])
+
+        # Simulate mid-typing edit without waiting 500ms, then Undo flushes and reverts
+        app.edit_rows[1]["entry"].text = "World!"
+        app.edit_rows[1]["entry"].cursor = 6
+        app.undo_edit()
+        self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello"}, {"id": 2, "text": "World"}])
+        self.assertEqual(app.btn_redo.state, "normal")
+
+        app.redo_edit()
+        self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello"}, {"id": 2, "text": "World!"}])
+        self.assertEqual(app.selected_row_index, 1)
+        self.assertEqual(app.edit_rows[1]["entry"].icursor_calls, [6])
+
+    def test_smart_merge_backspace_delete_and_selection_guard(self) -> None:
+        app, _ = self._make_headless_editor(["Hello", "world"])
+        # Selection present -> returns None (normal delete, no merge)
+        app.edit_rows[1]["entry"].has_selection = True
+        self.assertIsNone(app.handle_smart_merge_backspace(app.edit_rows[1]))
+        self.assertEqual(len(app.edit_rows), 2)
+
+        # Backspace at cursor 0 on row 1 -> merges and returns "break"
+        app.edit_rows[1]["entry"].has_selection = False
+        app.edit_rows[1]["entry"].cursor = 0
+        self.assertEqual(app.handle_smart_merge_backspace(app.edit_rows[1]), "break")
+        self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello world"}])
+        self.assertEqual(app.edit_rows[0]["entry"].icursor_calls, [6])
+
+        # Undo restores both rows
+        app.undo_edit()
+        self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello"}, {"id": 2, "text": "world"}])
+
+        # Delete at end of row 0 -> merges row 1 into row 0
+        app.edit_rows[0]["entry"].cursor = len("Hello")
+        self.assertEqual(app.handle_smart_merge_delete(app.edit_rows[0]), "break")
+        self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello world"}])
+
+    def test_drag_threshold_click_vs_reorder_and_single_undo(self) -> None:
+        app, _ = self._make_headless_editor(["A", "B", "C"])
+
+        class _Ev:
+            def __init__(self, y_root: int) -> None:
+                self.y_root = y_root
+
+        # Click (< 5px) selects row 2 with cursor at start, no reorder
+        app._on_drag_start(_Ev(100), app.edit_rows[2])
+        app._on_drag_motion(_Ev(103), app.edit_rows[2])
+        app._on_drag_release(_Ev(103), app.edit_rows[2])
+        self.assertEqual(app.selected_row_index, 2)
+        self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
+        self.assertFalse(app._get_page_history(0).can_undo)
+
+        # Drag (>= 5px) commits reorder once and creates 1 undo step
+        app._compute_drag_target_index = lambda y: 0
+        app._on_drag_start(_Ev(100), app.edit_rows[2])
+        app._on_drag_motion(_Ev(120), app.edit_rows[2])
+        app._on_drag_release(_Ev(120), app.edit_rows[2])
+        self.assertEqual([r["entry"].text for r in app.edit_rows], ["C", "A", "B"])
+        self.assertTrue(app._get_page_history(0).can_undo)
+
+        app.undo_edit()
+        self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
+
+    def test_obyg_wires_undo_merge_shortcuts_and_no_merge_button(self) -> None:
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        for required in (
+            "btn_undo",
+            "btn_redo",
+            "UNDO_ICON",
+            "REDO_ICON",
+            "<Control-z>",
+            "<Control-y>",
+            "<Control-Shift-Z>",
+            "<Alt-Up>",
+            "<Alt-Down>",
+            "<Control-Left>",
+            "<Control-Right>",
+            "<BackSpace>",
+            "<Delete>",
+            "DRAG_THRESHOLD_PX",
+        ):
+            self.assertIn(required, src)
+        self.assertNotIn("btn_merge", src)
 
 
 if __name__ == "__main__":

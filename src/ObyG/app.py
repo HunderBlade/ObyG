@@ -27,6 +27,10 @@ from ObyG.engine import (
     DEFAULT_REQUEST_DELAY_SEC,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
+    DRAG_THRESHOLD_PX,
+    EDIT_TYPING_DEBOUNCE_MS,
+    EditPageHistory,
+    EditSnapshot,
     FatalOcrError,
     MAX_LOG_LINES,
     MAX_RECOMMENDED_BATCH_SIZE,
@@ -36,10 +40,12 @@ from ObyG.engine import (
     OcrBatchRunner,
     PageResult,
     ProgressSnapshot,
+    REDO_ICON,
     RuntimeBatchConfig,
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     THREAD_OPTIONS,
+    UNDO_ICON,
     _sanitize_error_message,
     build_thinking_config_kwargs,
     clear_checkpoint,
@@ -53,11 +59,13 @@ from ObyG.engine import (
     is_fatal_api_error,
     load_checkpoint,
     load_config,
+    merge_edit_items,
     move_edit_item,
     normalize_api_mode,
     normalize_num_threads,
     normalize_pasted_single_line,
     renumber_edit_items,
+    reorder_edit_item,
     save_config,
     split_edit_item_at_cursor,
 )
@@ -231,6 +239,10 @@ class ObyGApp(DnDCTk):
         
         self.edit_rows = []
         self.selected_row_index = -1
+        self.edit_histories: dict[int, EditPageHistory] = {}
+        self._typing_debounce_id: str | None = None
+        self._restoring_snapshot: bool = False
+        self._drag_state: dict[str, int | bool] | None = None
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.is_loading_models = False
 
@@ -243,6 +255,7 @@ class ObyGApp(DnDCTk):
 
         self.setup_left_panel()
         self.setup_right_panel()
+        self._setup_edit_shortcuts()
         self.load_settings()
 
     def get_elapsed_time(self):
@@ -440,6 +453,12 @@ class ObyGApp(DnDCTk):
         
         self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_down)
         self.btn_move_down.pack(side="left", padx=(0, 15))
+
+        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.undo_edit, state="disabled")
+        self.btn_undo.pack(side="left", padx=(0, 5))
+
+        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.redo_edit, state="disabled")
+        self.btn_redo.pack(side="left", padx=(0, 15))
 
         self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.add_box)
         self.btn_add_box.pack(side="left", padx=(0, 15))
@@ -711,7 +730,9 @@ class ObyGApp(DnDCTk):
 
     def prev_image(self):
         if self.current_img_index > 0:
-            if self.is_edit_mode: self.save_current_edit_text()
+            if self.is_edit_mode:
+                self._flush_typing_snapshot()
+                self.save_current_edit_text()
             self.current_img_index -= 1
             self.manual_zoom = False 
             self.load_preview_image(self.current_img_index)
@@ -719,21 +740,213 @@ class ObyGApp(DnDCTk):
 
     def next_image(self):
         if self.current_img_index < len(self.image_files) - 1:
-            if self.is_edit_mode: self.save_current_edit_text()
+            if self.is_edit_mode:
+                self._flush_typing_snapshot()
+                self.save_current_edit_text()
             self.current_img_index += 1
             self.manual_zoom = False 
             self.load_preview_image(self.current_img_index)
             if self.is_edit_mode: self.populate_edit_table(self.current_img_index)
 
     # ================================
+    # LOGIC LỊCH SỬ UNDO / REDO & PHÍM TẮT EDIT MODE
+    # ================================
+    def _setup_edit_shortcuts(self) -> None:
+        self._bind_edit_shortcuts_to_widget(self)
+
+    def _bind_edit_shortcuts_to_widget(self, widget) -> None:
+        widget.bind("<Control-z>", lambda e: self._on_shortcut_undo())
+        widget.bind("<Control-Z>", lambda e: self._on_shortcut_undo())
+        widget.bind("<Control-y>", lambda e: self._on_shortcut_redo())
+        widget.bind("<Control-Y>", lambda e: self._on_shortcut_redo())
+        widget.bind("<Control-Shift-Z>", lambda e: self._on_shortcut_redo())
+        widget.bind("<Control-Shift-z>", lambda e: self._on_shortcut_redo())
+        widget.bind("<Alt-Up>", lambda e: self._on_shortcut_move_up())
+        widget.bind("<Alt-Down>", lambda e: self._on_shortcut_move_down())
+        widget.bind("<Control-Left>", lambda e: self._on_shortcut_prev_page())
+        widget.bind("<Control-Right>", lambda e: self._on_shortcut_next_page())
+
+    def _on_shortcut_undo(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.undo_edit()
+        return "break"
+
+    def _on_shortcut_redo(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.redo_edit()
+        return "break"
+
+    def _on_shortcut_move_up(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.move_box_up()
+        return "break"
+
+    def _on_shortcut_move_down(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.move_box_down()
+        return "break"
+
+    def _on_shortcut_prev_page(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.prev_image()
+        return "break"
+
+    def _on_shortcut_next_page(self):
+        if not getattr(self, "is_edit_mode", False):
+            return None
+        self.next_image()
+        return "break"
+
+    def _get_live_edit_items(self) -> list[dict]:
+        return [{"id": i + 1, "text": row["entry"].get()} for i, row in enumerate(self.edit_rows)]
+
+    def _get_current_cursor_pos(self) -> int:
+        idx = getattr(self, "selected_row_index", -1)
+        if not (0 <= idx < len(self.edit_rows)):
+            return 0
+        entry = self.edit_rows[idx]["entry"]
+        inner = getattr(entry, "_entry", entry)
+        try:
+            return int(inner.index(tk.INSERT))
+        except (tk.TclError, AttributeError, ValueError, TypeError):
+            return 0
+
+    def _capture_current_snapshot(self) -> EditSnapshot:
+        return EditSnapshot.from_items(
+            self._get_live_edit_items(),
+            selected_row=getattr(self, "selected_row_index", -1),
+            cursor_pos=self._get_current_cursor_pos(),
+        )
+
+    def _get_page_history(self, page_index: int) -> EditPageHistory:
+        histories = getattr(self, "edit_histories", None)
+        if histories is None:
+            histories = {}
+            self.edit_histories = histories
+        history = histories.get(page_index)
+        if history is None:
+            history = EditPageHistory()
+            items = self.ocr_results.get(page_index, [])
+            default_row = get_default_selected_row(len(items))
+            history.reset(EditSnapshot.from_items(items, selected_row=default_row, cursor_pos=0))
+            histories[page_index] = history
+        return history
+
+    def _update_undo_redo_buttons(self) -> None:
+        histories = getattr(self, "edit_histories", {})
+        history = histories.get(getattr(self, "current_img_index", 0))
+        can_undo = bool(history and history.can_undo)
+        can_redo = bool(history and history.can_redo)
+        if hasattr(self, "btn_undo") and self.btn_undo is not None:
+            self.btn_undo.configure(state="normal" if can_undo else "disabled")
+        if hasattr(self, "btn_redo") and self.btn_redo is not None:
+            self.btn_redo.configure(state="normal" if can_redo else "disabled")
+
+    def _cancel_typing_debounce(self) -> None:
+        timer_id = getattr(self, "_typing_debounce_id", None)
+        if timer_id is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(timer_id)
+            except (tk.TclError, AttributeError):
+                pass
+        self._typing_debounce_id = None
+
+    def _schedule_typing_snapshot(self, event=None) -> None:
+        if getattr(self, "_restoring_snapshot", False) or not getattr(self, "is_edit_mode", False):
+            return
+        keysym = getattr(event, "keysym", "") if event is not None else ""
+        if keysym in {
+            "Up", "Down", "Left", "Right", "Home", "End", "Prior", "Next",
+            "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+            "Return", "KP_Enter", "Escape", "Tab",
+        }:
+            return
+        self._cancel_typing_debounce()
+        if hasattr(self, "after"):
+            self._typing_debounce_id = self.after(EDIT_TYPING_DEBOUNCE_MS, self._flush_typing_snapshot)
+
+    def _flush_typing_snapshot(self) -> None:
+        self._cancel_typing_debounce()
+        if getattr(self, "_restoring_snapshot", False) or not getattr(self, "is_edit_mode", False):
+            return
+        snapshot = self._capture_current_snapshot()
+        self.ocr_results[self.current_img_index] = snapshot.to_items()
+        history = self._get_page_history(self.current_img_index)
+        history.push(snapshot)
+        self._update_undo_redo_buttons()
+
+    def _record_structural_snapshot(self) -> None:
+        self._cancel_typing_debounce()
+        if getattr(self, "_restoring_snapshot", False) or not getattr(self, "is_edit_mode", False):
+            return
+        snapshot = self._capture_current_snapshot()
+        self.ocr_results[self.current_img_index] = snapshot.to_items()
+        history = self._get_page_history(self.current_img_index)
+        history.push(snapshot)
+        self._update_undo_redo_buttons()
+
+    def _apply_snapshot(self, snapshot: EditSnapshot) -> None:
+        self._cancel_typing_debounce()
+        self._restoring_snapshot = True
+        try:
+            self.ocr_results[self.current_img_index] = snapshot.to_items()
+            self.populate_edit_table(self.current_img_index, select_default=False)
+            if 0 <= snapshot.selected_row < len(self.edit_rows):
+                self.select_row(snapshot.selected_row, cursor_pos=snapshot.cursor_pos)
+            else:
+                default_idx = get_default_selected_row(len(self.edit_rows))
+                if default_idx >= 0:
+                    self.select_row(default_idx, cursor_to_start=True)
+        finally:
+            self._restoring_snapshot = False
+        self._update_undo_redo_buttons()
+
+    def undo_edit(self) -> None:
+        if not getattr(self, "is_edit_mode", False):
+            return
+        self._flush_typing_snapshot()
+        history = self._get_page_history(self.current_img_index)
+        snapshot = history.undo()
+        if snapshot is not None:
+            self._apply_snapshot(snapshot)
+        else:
+            self._update_undo_redo_buttons()
+
+    def redo_edit(self) -> None:
+        if not getattr(self, "is_edit_mode", False):
+            return
+        self._cancel_typing_debounce()
+        history = self._get_page_history(self.current_img_index)
+        snapshot = history.redo()
+        if snapshot is not None:
+            self._apply_snapshot(snapshot)
+        else:
+            self._update_undo_redo_buttons()
+
+    def _clear_edit_histories(self) -> None:
+        self._cancel_typing_debounce()
+        if hasattr(self, "edit_histories"):
+            self.edit_histories.clear()
+        else:
+            self.edit_histories = {}
+        self._drag_state = None
+        self._update_undo_redo_buttons()
+
+    # ================================
     # LOGIC BẢNG CHỈNH SỬA TEXT
     # ================================
-    def populate_edit_table(self, index):
+    def populate_edit_table(self, index, select_default: bool = True):
         for widget in self.scroll_list.winfo_children():
             widget.destroy()
         
         self.edit_rows = []
         self.selected_row_index = -1
+        self._drag_state = None
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.is_loading_models = False
         
@@ -741,9 +954,12 @@ class ObyGApp(DnDCTk):
         for i, item in enumerate(data_list):
             self.add_row_ui(i, item)
 
-        default_idx = get_default_selected_row(len(self.edit_rows))
-        if default_idx >= 0:
-            self.select_row(default_idx, cursor_to_start=True)
+        self._get_page_history(index)
+        if select_default:
+            default_idx = get_default_selected_row(len(self.edit_rows))
+            if default_idx >= 0:
+                self.select_row(default_idx, cursor_to_start=True)
+        self._update_undo_redo_buttons()
 
     def add_row_ui(self, index, item):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
@@ -760,13 +976,6 @@ class ObyGApp(DnDCTk):
         row_data = {"frame": row_frame, "lbl": lbl_num, "entry": entry}
         self.edit_rows.append(row_data)
 
-        def on_click(e, r=row_data): 
-            try:
-                idx = self.edit_rows.index(r)
-                self.select_row(idx, cursor_to_start=True)
-            except ValueError:
-                pass
-                
         def on_focus(e, r=row_data):
             try:
                 idx = self.edit_rows.index(r)
@@ -777,14 +986,174 @@ class ObyGApp(DnDCTk):
             except ValueError:
                 pass
 
-        lbl_num.bind("<Button-1>", on_click)
+        def on_lbl_enter(e, lbl=lbl_num):
+            try:
+                lbl.configure(cursor="hand2", fg_color=BTN_HOVER)
+            except (tk.TclError, AttributeError):
+                pass
+
+        def on_lbl_leave(e, lbl=lbl_num):
+            try:
+                lbl.configure(cursor="", fg_color="transparent")
+            except (tk.TclError, AttributeError):
+                pass
+
+        lbl_num.bind("<Enter>", on_lbl_enter)
+        lbl_num.bind("<Leave>", on_lbl_leave)
+        lbl_num.bind("<ButtonPress-1>", lambda e, r=row_data: self._on_drag_start(e, r))
+        lbl_num.bind("<B1-Motion>", lambda e, r=row_data: self._on_drag_motion(e, r))
+        lbl_num.bind("<ButtonRelease-1>", lambda e, r=row_data: self._on_drag_release(e, r))
+
         entry.bind("<FocusIn>", on_focus)
+        entry.bind("<FocusOut>", lambda e: self._flush_typing_snapshot())
+        entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
         entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
         entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
         entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
         entry.bind("<Return>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
+        entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r))
+        entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r))
+        self._bind_edit_shortcuts_to_widget(entry)
+
+    def _compute_drag_target_index(self, pointer_y_root: int) -> int:
+        if not self.edit_rows:
+            return -1
+        for idx, row in enumerate(self.edit_rows):
+            frame = row["frame"]
+            try:
+                top = frame.winfo_rooty()
+                height = max(1, frame.winfo_height())
+            except (tk.TclError, AttributeError):
+                continue
+            if pointer_y_root < top + height // 2:
+                return idx
+        return len(self.edit_rows) - 1
+
+    def _highlight_drag_target(self, target_idx: int) -> None:
+        for i, row in enumerate(self.edit_rows):
+            try:
+                if i == target_idx:
+                    row["frame"].configure(border_width=2, border_color=BTN_PRIMARY)
+                else:
+                    row["frame"].configure(border_width=0)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _clear_drag_highlight(self) -> None:
+        for row in self.edit_rows:
+            try:
+                row["frame"].configure(border_width=0)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _on_drag_start(self, event, row_data) -> None:
+        try:
+            idx = self.edit_rows.index(row_data)
+        except ValueError:
+            self._drag_state = None
+            return
+        self._drag_state = {
+            "source_idx": idx,
+            "start_y": int(getattr(event, "y_root", 0)),
+            "active": False,
+            "target_idx": idx,
+        }
+
+    def _on_drag_motion(self, event, row_data) -> None:
+        state = getattr(self, "_drag_state", None)
+        if not state or not self.edit_rows:
+            return
+        cur_y = int(getattr(event, "y_root", state["start_y"]))
+        if not state["active"]:
+            if abs(cur_y - int(state["start_y"])) < DRAG_THRESHOLD_PX:
+                return
+            state["active"] = True
+        target_idx = self._compute_drag_target_index(cur_y)
+        if target_idx >= 0:
+            state["target_idx"] = target_idx
+            self._highlight_drag_target(target_idx)
+
+    def _on_drag_release(self, event, row_data) -> None:
+        state = getattr(self, "_drag_state", None)
+        self._drag_state = None
+        self._clear_drag_highlight()
+        if not state:
+            return
+        source_idx = int(state["source_idx"])
+        if not state["active"]:
+            self.select_row(source_idx, cursor_to_start=True)
+            return
+        target_idx = int(state["target_idx"])
+        if 0 <= source_idx < len(self.edit_rows) and 0 <= target_idx < len(self.edit_rows) and target_idx != source_idx:
+            self.reorder_row_to(source_idx, target_idx)
+        else:
+            self.select_row(source_idx, cursor_to_start=True)
+
+    def reorder_row_to(self, from_index: int, to_index: int) -> None:
+        self._flush_typing_snapshot()
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        updated, new_idx = reorder_edit_item(data_list, from_index, to_index)
+        if new_idx == from_index:
+            return
+        self.ocr_results[self.current_img_index] = updated
+        self.populate_edit_table(self.current_img_index, select_default=False)
+        self.select_row(new_idx, cursor_to_start=True)
+        self._record_structural_snapshot()
+
+    def _perform_smart_merge(self, target_index: int) -> None:
+        self._flush_typing_snapshot()
+        live_items = self._get_live_edit_items()
+        if target_index < 0 or target_index + 1 >= len(live_items):
+            return
+        updated, merged_idx, cursor_pos = merge_edit_items(live_items, target_index)
+        self.ocr_results[self.current_img_index] = updated
+        self.populate_edit_table(self.current_img_index, select_default=False)
+        self.select_row(merged_idx, cursor_pos=cursor_pos)
+        self._record_structural_snapshot()
+
+    def handle_smart_merge_backspace(self, row_data):
+        try:
+            idx = self.edit_rows.index(row_data)
+        except ValueError:
+            return None
+        if idx <= 0:
+            return None
+        entry = row_data["entry"]
+        inner = getattr(entry, "_entry", entry)
+        try:
+            if inner.selection_present():
+                return None
+            cursor_pos = int(inner.index(tk.INSERT))
+        except (tk.TclError, AttributeError, ValueError, TypeError):
+            return None
+        if cursor_pos != 0:
+            return None
+        self._perform_smart_merge(idx - 1)
+        return "break"
+
+    def handle_smart_merge_delete(self, row_data):
+        try:
+            idx = self.edit_rows.index(row_data)
+        except ValueError:
+            return None
+        if idx >= len(self.edit_rows) - 1:
+            return None
+        entry = row_data["entry"]
+        inner = getattr(entry, "_entry", entry)
+        try:
+            if inner.selection_present():
+                return None
+            cursor_pos = int(inner.index(tk.INSERT))
+            text_len = len(entry.get())
+        except (tk.TclError, AttributeError, ValueError, TypeError):
+            return None
+        if cursor_pos != text_len:
+            return None
+        self._perform_smart_merge(idx)
+        return "break"
 
     def split_box_at_cursor(self, row_data):
         try:
@@ -792,6 +1161,7 @@ class ObyGApp(DnDCTk):
         except ValueError:
             return "break"
 
+        self._flush_typing_snapshot()
         entry = row_data["entry"]
         raw_text = entry.get()
         cursor_pos = entry.index(tk.INSERT)
@@ -803,9 +1173,10 @@ class ObyGApp(DnDCTk):
         data_list[idx]["text"] = raw_text
         updated, new_idx = split_edit_item_at_cursor(data_list, idx, cursor_pos)
         self.ocr_results[self.current_img_index] = updated
-        self.populate_edit_table(self.current_img_index)
+        self.populate_edit_table(self.current_img_index, select_default=False)
         if 0 <= new_idx < len(self.edit_rows):
             self.select_row(new_idx, cursor_to_start=True)
+        self._record_structural_snapshot()
         return "break"
 
     def handle_paste_single_line(self, row_data):
@@ -814,29 +1185,42 @@ class ObyGApp(DnDCTk):
         except tk.TclError:
             return "break"
 
+        self._flush_typing_snapshot()
         cleaned = normalize_pasted_single_line(pasted)
         entry = row_data["entry"]
         inner = getattr(entry, "_entry", entry)
         if inner.selection_present():
             inner.delete(tk.SEL_FIRST, tk.SEL_LAST)
         inner.insert(tk.INSERT, cleaned)
+        self._record_structural_snapshot()
         return "break"
 
-    def _focus_row_entry(self, entry, index: int, cursor_to_start: bool) -> None:
+    def _focus_row_entry(self, entry, index: int, cursor_to_start: bool, cursor_pos: int | None = None) -> None:
         entry.focus_set()
-        if not cursor_to_start:
+        if cursor_pos is None and not cursor_to_start:
             return
 
-        def _apply_cursor_start() -> None:
+        def _resolve_target_pos() -> int:
+            if cursor_pos is None:
+                return 0
+            try:
+                text_len = len(entry.get()) if hasattr(entry, "get") else cursor_pos
+            except (tk.TclError, AttributeError):
+                text_len = cursor_pos
+            return max(0, min(int(cursor_pos), max(0, text_len)))
+
+        def _apply_cursor_pos() -> None:
             inner = getattr(entry, "_entry", entry)
+            target_pos = _resolve_target_pos()
             try:
                 inner.selection_clear()
-                inner.icursor(0)
-                inner.xview_moveto(0.0)
+                inner.icursor(target_pos)
+                if target_pos == 0:
+                    inner.xview_moveto(0.0)
             except (tk.TclError, AttributeError):
                 pass
 
-        _apply_cursor_start()
+        _apply_cursor_pos()
 
         def _deferred_apply() -> None:
             if getattr(self, "selected_row_index", -1) != index:
@@ -846,7 +1230,7 @@ class ObyGApp(DnDCTk):
                     return
             except (tk.TclError, AttributeError):
                 return
-            _apply_cursor_start()
+            _apply_cursor_pos()
 
         if hasattr(self, "after_idle"):
             self.after_idle(_deferred_apply)
@@ -881,7 +1265,7 @@ class ObyGApp(DnDCTk):
         except (tk.TclError, AttributeError):
             pass
 
-    def select_row(self, index: int, cursor_to_start: bool = False):
+    def select_row(self, index: int, cursor_to_start: bool = False, cursor_pos: int | None = None):
         if not (0 <= index < len(self.edit_rows)):
             self.selected_row_index = -1
             return
@@ -896,8 +1280,8 @@ class ObyGApp(DnDCTk):
                 row["frame"].configure(fg_color="transparent")
 
         if target_entry is not None:
-            self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start)
-        if cursor_to_start:
+            self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
+        if cursor_to_start or cursor_pos is not None:
             self._scroll_row_into_view(index)
 
     def navigate_edit_row(self, delta: int) -> str:
@@ -917,6 +1301,7 @@ class ObyGApp(DnDCTk):
         idx = self.selected_row_index
         if idx < 0:
             return
+        self._flush_typing_snapshot()
         self.save_current_edit_text()
         data_list = self.ocr_results.get(self.current_img_index, [])
         updated, new_idx = move_edit_item(data_list, idx, direction)
@@ -931,6 +1316,7 @@ class ObyGApp(DnDCTk):
             entry.insert(0, updated[pos]["text"])
 
         self.select_row(new_idx, cursor_to_start=True)
+        self._record_structural_snapshot()
 
     def move_box_up(self):
         self._move_selected_box(-1)
@@ -939,6 +1325,7 @@ class ObyGApp(DnDCTk):
         self._move_selected_box(1)
 
     def add_box(self):
+        self._flush_typing_snapshot()
         self.save_current_edit_text()
         data_list = self.ocr_results.get(self.current_img_index, [])
         new_item = {"id": len(data_list) + 1, "text": "Text mới..."}
@@ -949,12 +1336,14 @@ class ObyGApp(DnDCTk):
             
         data_list.insert(insert_idx, new_item)
         self.ocr_results[self.current_img_index] = renumber_edit_items(data_list)
-        self.populate_edit_table(self.current_img_index)
+        self.populate_edit_table(self.current_img_index, select_default=False)
         self.select_row(insert_idx, cursor_to_start=True)
+        self._record_structural_snapshot()
 
     def delete_box(self):
         idx = self.selected_row_index
         if 0 <= idx < len(self.edit_rows):
+            self._flush_typing_snapshot()
             self.edit_rows[idx]["frame"].destroy()
             self.edit_rows.pop(idx)
             
@@ -972,12 +1361,15 @@ class ObyGApp(DnDCTk):
                 self.select_row(new_idx, cursor_to_start=True)
             else:
                 self.selected_row_index = -1
+            self._record_structural_snapshot()
 
     def reset_page_text(self):
         import copy
+        self._flush_typing_snapshot()
         restored = copy.deepcopy(self.original_ocr_results.get(self.current_img_index, []))
         self.ocr_results[self.current_img_index] = renumber_edit_items(restored)
         self.populate_edit_table(self.current_img_index)
+        self._record_structural_snapshot()
 
     # ================================
     # XỬ LÝ DỮ LIỆU ĐẦU VÀO
@@ -1044,6 +1436,7 @@ class ObyGApp(DnDCTk):
             if not proceed:
                 return
 
+        self._clear_edit_histories()
         checkpoint_file = self.output_file.parent / CHECKPOINT_FILENAME
         initial_completed_pages = None
         if checkpoint_file.exists():
@@ -1211,6 +1604,7 @@ class ObyGApp(DnDCTk):
         self.populate_edit_table(0)
 
     def finish_editing(self):
+        self._flush_typing_snapshot()
         self.save_current_edit_text()
         confirm = messagebox.askyesno("Bạn chắc chứ?", "Hệ thống sẽ tiến hành xuất file .txt với các văn bản bạn đã duyệt.")
         
@@ -1235,6 +1629,7 @@ class ObyGApp(DnDCTk):
 
     def exit_edit_mode(self):
         self.is_edit_mode = False
+        self._clear_edit_histories()
             
         self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0), before=self.frame_controls)
         self.frame_edit.pack_forget()

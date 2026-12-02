@@ -32,6 +32,12 @@ CHECKPOINT_FILENAME = ".ObyG_checkpoint.json"
 CHECKPOINT_VERSION = 1
 MOVE_UP_ICON = "↑"
 MOVE_DOWN_ICON = "↓"
+UNDO_ICON = "↶"
+REDO_ICON = "↷"
+MAX_EDIT_HISTORY_STEPS = 50
+EDIT_TYPING_DEBOUNCE_MS = 500
+DRAG_THRESHOLD_PX = 5
+WESTERN_JOIN_PUNCT = frozenset({",", ".", "!", "?", ":", ";"})
 
 
 class FatalOcrError(Exception):
@@ -371,6 +377,184 @@ def move_edit_item(
 
     updated[index], updated[target] = updated[target], updated[index]
     return renumber_edit_items(updated), target
+
+
+def reorder_edit_item(
+    items: list[dict[str, Any]],
+    from_index: int,
+    to_index: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Move an edit item from from_index to to_index and renumber 1..N."""
+    updated = renumber_edit_items(items)
+    if not updated or not (0 <= from_index < len(updated)):
+        return updated, from_index
+
+    clamped_to = max(0, min(to_index, len(updated) - 1))
+    if from_index == clamped_to:
+        return updated, from_index
+
+    moved = updated.pop(from_index)
+    updated.insert(clamped_to, moved)
+    return renumber_edit_items(updated), clamped_to
+
+
+def _is_cjk_or_cjk_punct(ch: str) -> bool:
+    """Return True if ch is a CJK character, Kana, Hangul, or CJK/fullwidth punctuation."""
+    if not ch:
+        return False
+    code = ord(ch)
+    return (
+        0x3000 <= code <= 0x303F  # CJK Symbols and Punctuation
+        or 0x3040 <= code <= 0x309F  # Hiragana
+        or 0x30A0 <= code <= 0x30FF  # Katakana
+        or 0x31F0 <= code <= 0x31FF  # Katakana Phonetic Extensions
+        or 0x3400 <= code <= 0x4DBF  # CJK Unified Ideographs Extension A
+        or 0x4E00 <= code <= 0x9FFF  # CJK Unified Ideographs
+        or 0xF900 <= code <= 0xFAFF  # CJK Compatibility Ideographs
+        or 0xFF01 <= code <= 0xFF60  # Fullwidth ASCII variants
+        or 0xFF65 <= code <= 0xFF9F  # Halfwidth Katakana
+        or 0xFFE0 <= code <= 0xFFE6  # Fullwidth symbol variants
+        or 0x1100 <= code <= 0x11FF  # Hangul Jamo
+        or 0x3130 <= code <= 0x318F  # Hangul Compatibility Jamo
+        or 0xAC00 <= code <= 0xD7AF  # Hangul Syllables
+    )
+
+
+def _is_latin_or_digit(ch: str) -> bool:
+    """Return True if ch is a non-CJK alphanumeric character."""
+    return bool(ch) and ch.isalnum() and not _is_cjk_or_cjk_punct(ch)
+
+
+def smart_join_texts(upper: str, lower: str) -> tuple[str, int]:
+    """Join two adjacent lines with context-aware spacing and return (merged, cursor_pos)."""
+    if not upper:
+        return lower, 0
+    if not lower:
+        return upper, len(upper)
+
+    last_ch = upper[-1]
+    first_ch = lower[0]
+
+    if (
+        last_ch.isspace()
+        or first_ch.isspace()
+        or _is_cjk_or_cjk_punct(last_ch)
+        or _is_cjk_or_cjk_punct(first_ch)
+    ):
+        return upper + lower, len(upper)
+
+    if (_is_latin_or_digit(last_ch) or last_ch in WESTERN_JOIN_PUNCT) and _is_latin_or_digit(first_ch):
+        return f"{upper} {lower}", len(upper) + 1
+
+    return upper + lower, len(upper)
+
+
+def merge_edit_items(
+    items: list[dict[str, Any]],
+    target_index: int,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Merge items[target_index + 1] into items[target_index] and return (items, index, cursor_pos)."""
+    if target_index < 0 or target_index + 1 >= len(items):
+        raise IndexError(f"Merge target index out of range: {target_index}")
+
+    updated = renumber_edit_items(items)
+    merged_text, cursor_pos = smart_join_texts(
+        updated[target_index]["text"],
+        updated[target_index + 1]["text"],
+    )
+    updated[target_index]["text"] = merged_text
+    updated.pop(target_index + 1)
+    return renumber_edit_items(updated), target_index, cursor_pos
+
+
+@dataclass(frozen=True)
+class EditSnapshot:
+    """Immutable per-page editor state snapshot for Undo/Redo."""
+
+    items: tuple[tuple[int, str], ...]
+    selected_row: int = -1
+    cursor_pos: int = 0
+
+    @classmethod
+    def from_items(
+        cls,
+        items: list[dict[str, Any]],
+        selected_row: int = -1,
+        cursor_pos: int = 0,
+    ) -> "EditSnapshot":
+        normalized = renumber_edit_items(items)
+        if not normalized:
+            return cls(items=(), selected_row=-1, cursor_pos=0)
+        clamped_row = max(0, min(int(selected_row), len(normalized) - 1)) if selected_row >= 0 else -1
+        if clamped_row >= 0:
+            max_cursor = len(normalized[clamped_row]["text"])
+            clamped_cursor = max(0, min(int(cursor_pos), max_cursor))
+        else:
+            clamped_cursor = 0
+        frozen_items = tuple((item["id"], item["text"]) for item in normalized)
+        return cls(items=frozen_items, selected_row=clamped_row, cursor_pos=clamped_cursor)
+
+    def to_items(self) -> list[dict[str, Any]]:
+        return [{"id": item_id, "text": text} for item_id, text in self.items]
+
+
+class EditPageHistory:
+    """Bounded per-page Undo/Redo stack."""
+
+    def __init__(self, max_steps: int = MAX_EDIT_HISTORY_STEPS) -> None:
+        if max_steps < 1:
+            raise ValueError(f"max_steps must be >= 1, got {max_steps}")
+        self.max_steps = max_steps
+        self._undo_stack: list[EditSnapshot] = []
+        self._redo_stack: list[EditSnapshot] = []
+        self._current: EditSnapshot | None = None
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    @property
+    def current(self) -> EditSnapshot | None:
+        return self._current
+
+    def reset(self, snapshot: EditSnapshot) -> None:
+        self._current = snapshot
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+    def push(self, snapshot: EditSnapshot) -> bool:
+        if self._current is None:
+            self._current = snapshot
+            return True
+        if snapshot.items == self._current.items:
+            self._current = snapshot
+            return False
+        self._undo_stack.append(self._current)
+        while len(self._undo_stack) > self.max_steps:
+            self._undo_stack.pop(0)
+        self._current = snapshot
+        self._redo_stack.clear()
+        return True
+
+    def undo(self) -> EditSnapshot | None:
+        if not self._undo_stack:
+            return None
+        if self._current is not None:
+            self._redo_stack.append(self._current)
+        self._current = self._undo_stack.pop()
+        return self._current
+
+    def redo(self) -> EditSnapshot | None:
+        if not self._redo_stack:
+            return None
+        if self._current is not None:
+            self._undo_stack.append(self._current)
+        self._current = self._redo_stack.pop()
+        return self._current
 
 
 def get_default_selected_row(row_count: int) -> int:
