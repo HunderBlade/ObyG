@@ -90,43 +90,42 @@ EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".heic"
 OCR_TARGET_SIZE = 900
 
 PROMPT = r"""
-Nhiệm vụ: Trích xuất 100% văn bản từ trang manga theo đúng thứ tự đọc manga Nhật Bản.
+Task: Extract 100% of readable story text from this manga page in strict Japanese manga reading order.
 
-ĐỊNH DẠNG:
-1. 1 TEXT BLOCK ĐỘC LẬP = 1 DÒNG. Xóa mọi line break bên trong cùng một block.
-2. Không gộp hai text block độc lập thành một dòng.
-3. Giữ chính xác Hiragana, Katakana, Kanji, Latin, số, dấu câu và ký hiệu.
-4. Không tự thêm khoảng trắng, sửa chính tả, sửa cách viết hoặc thêm dấu câu.
-5. Tiếng Anh ALL CAPS → dạng câu dễ đọc; viết hoa chữ cái đầu dòng, giữ nguyên “I”, tên riêng và chữ viết tắt.
-6. Giữ nguyên ..., ?, !, gạch nối, ngoặc, dấu nháy và ký hiệu có trong ảnh.
-7. Không thêm tên nhân vật, mô tả, giải thích, nhãn hoặc nội dung không có trong ảnh.
+READING ORDER:
+1. Identify panels first: read panels Right-to-Left, Top-to-Bottom. Finish all text inside a panel before moving to the next.
+2. Within each panel, follow visual reading flow: Right-to-Left columns/streams, Top-to-Bottom within each stream. Do not sort naively by Y-coordinate alone.
 
-XÁC ĐỊNH TEXT BLOCK:
-1. Xác định từng KHOANG THOẠI/TEXT BLOCK độc lập, không chỉ dựa vào vùng trắng.
-2. Nếu hai bóng chạm, nối, chung viền hoặc trông như một bóng lớn nhưng có hai khoang/cụm chữ độc lập → bắt buộc tách thành HAI BLOCK riêng.
-3. Phân biệt bóng ghép bằng vị trí cụm chữ, khoảng cách, đường viền, đuôi bóng và bố cục.
-4. Nhiều dòng chữ trong cùng một bóng = MỘT block; nối thành một dòng.
-5. Không nhầm nhiều dòng trong một bóng với hai bóng ghép sát nhau.
+TEXT BLOCKS & SPLITTING:
+1. Output 1 independent text block = 1 array item. Remove all internal line breaks within the same block (join wrapped lines into one line).
+2. Joined/connected bubbles: if two bubbles touch, share a border, or form a peanut/compound shape with two distinct text clusters, split them into TWO separate items in reading order.
+3. Never merge separate blocks; never split a single continuous bubble into multiple items.
 
-THỨ TỰ ĐỌC:
-1. Xác định các KHUNG TRUYỆN nếu có.
-2. Đọc khung PHẢI → TRÁI; trong cùng tầng đọc TRÊN → DƯỚI.
-3. Phải đọc hết khung bên phải trước khi sang khung bên trái.
-4. Trong mỗi khung, xác định LUỒNG/CỘT ĐỌC: luồng PHẢI → luồng TRÁI; trong mỗi luồng TRÊN → DƯỚI.
-5. Không sắp xếp chỉ bằng tọa độ Y. Nếu hai block gần cùng hàng → bên phải trước. Nếu chéo nhau → ưu tiên luồng thị giác PHẢI → TRÁI.
-6. Áp dụng quy tắc trên cho cả bóng ghép sau khi đã tách.
+WHAT TO EXTRACT:
+- Dialogue, thoughts, narration boxes, captions, small handwritten/margin story notes, and readable in-world signs.
+- Preserve exact characters (Hiragana, Katakana, Kanji, Latin, digits, punctuation like ..., ?, !, dashes, quotes, symbols). Do not fix typos, translate, or add extra spaces.
+- For ALL CAPS English text only: convert to natural sentence case (capitalize sentence starts, "I", proper nouns, and acronyms).
 
-TEXT NGOÀI BÓNG:
-Trích xuất văn bản đọc được: narration, caption, suy nghĩ, chữ nhỏ, biển hiệu
-Mỗi text block độc lập = 1 dòng và đặt đúng vị trí trong thứ tự đọc.
-KHÔNG OCR SFX:
+WHAT TO EXCLUDE:
+- Furigana (small phonetic ruby text beside Kanji) — extract only the main text.
+- SFX / onomatopoeia sound effects drawn as artwork.
+- Page numbers, watermarks, scanlation credits, and magazine margin headers/footers.
 
-Không trích xuất SFX/hiệu ứng âm thanh, tiếng động hoặc chữ tượng thanh được dùng để thể hiện âm thanh/hành động trong tranh.
+OUTPUT FORMAT:
+Return ONLY a JSON array of strings in reading order (e.g. ["line 1", "line 2"]). If the page has no readable story text, return []. No explanations, labels, or numbering.
+"""
 
-KIỂM TRA:
-Xác định khung → xác định toàn bộ text block → kiểm tra bóng ghép → sắp xếp thứ tự đọc → OCR nguyên văn → xóa line break trong từng block → kiểm tra không thiếu, không gộp, không sai thứ tự, không thêm ký tự/khoảng trắng.
+REGION_OCR_PROMPT = r"""
+Task: This image is a user-cropped region from a manga page. Extract 100% of readable text visible inside this crop, including small, handwritten, or stylized text.
 
-Đầu ra: Chỉ văn bản. Mỗi text block đúng 1 dòng. Không giải thích, không bình luận, không đánh số.
+RULES:
+1. 1 independent text block = 1 array item; remove internal line breaks within the same block. Follow Japanese manga reading order (Right-to-Left, Top-to-Bottom) if multiple blocks appear.
+2. Preserve exact characters and punctuation; do not translate, explain, or correct spelling.
+3. Ignore furigana (small phonetic ruby text beside Kanji) — keep only the main text.
+4. For ALL CAPS English text only: convert to natural sentence case (keep "I", proper nouns, and acronyms).
+
+OUTPUT FORMAT:
+Return ONLY a JSON array of strings (e.g. ["text"]). Return [] if no readable text exists.
 """
 
 SAFETY_SETTINGS = [
@@ -1644,6 +1643,7 @@ class ObyGApp(DnDCTk):
         config_kwargs = {
             "temperature": 0.0,
             "response_mime_type": "application/json",
+            "response_schema": list[str],
             "safety_settings": SAFETY_SETTINGS,
         }
         thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
