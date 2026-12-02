@@ -398,6 +398,29 @@ def reorder_edit_item(
     return renumber_edit_items(updated), clamped_to
 
 
+def compute_drop_slot_from_y(pointer_y: float, row_bounds: list[tuple[float, float]]) -> int:
+    """Return insertion slot 0..N based on pointer_y and cached (top_y, height) row bounds."""
+    row_count = len(row_bounds)
+    if row_count < 2:
+        return -1
+    for idx, (top_y, height) in enumerate(row_bounds):
+        midpoint = top_y + max(1.0, height) / 2.0
+        if pointer_y < midpoint:
+            return idx
+    return row_count
+
+
+def map_drop_slot_to_target_index(from_index: int, slot_index: int, row_count: int) -> int:
+    """Map an insertion slot 0..N to the final 0-based row index after removing from_index."""
+    if row_count < 2 or not (0 <= from_index < row_count) or not (0 <= slot_index <= row_count):
+        return from_index
+    if slot_index == from_index or slot_index == from_index + 1:
+        return from_index
+    if slot_index < from_index:
+        return slot_index
+    return slot_index - 1
+
+
 def _is_cjk_or_cjk_punct(ch: str) -> bool:
     """Return True if ch is a CJK character, Kana, Hangul, or CJK/fullwidth punctuation."""
     if not ch:

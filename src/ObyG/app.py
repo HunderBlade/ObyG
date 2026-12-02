@@ -49,6 +49,7 @@ from ObyG.engine import (
     _sanitize_error_message,
     build_thinking_config_kwargs,
     clear_checkpoint,
+    compute_drop_slot_from_y,
     compute_next_selected_row,
     create_genai_client,
     fetch_available_models,
@@ -59,6 +60,7 @@ from ObyG.engine import (
     is_fatal_api_error,
     load_checkpoint,
     load_config,
+    map_drop_slot_to_target_index,
     merge_edit_items,
     move_edit_item,
     normalize_api_mode,
@@ -242,7 +244,8 @@ class ObyGApp(DnDCTk):
         self.edit_histories: dict[int, EditPageHistory] = {}
         self._typing_debounce_id: str | None = None
         self._restoring_snapshot: bool = False
-        self._drag_state: dict[str, int | bool] | None = None
+        self._drag_state: dict | None = None
+        self._drag_indicator = None
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.is_loading_models = False
 
@@ -941,6 +944,7 @@ class ObyGApp(DnDCTk):
     # LOGIC BẢNG CHỈNH SỬA TEXT
     # ================================
     def populate_edit_table(self, index, select_default: bool = True):
+        self._drag_indicator = None
         for widget in self.scroll_list.winfo_children():
             widget.destroy()
         
@@ -987,12 +991,16 @@ class ObyGApp(DnDCTk):
                 pass
 
         def on_lbl_enter(e, lbl=lbl_num):
+            if getattr(self, "_drag_state", None) and self._drag_state.get("active"):
+                return
             try:
                 lbl.configure(cursor="hand2", fg_color=BTN_HOVER)
             except (tk.TclError, AttributeError):
                 pass
 
         def on_lbl_leave(e, lbl=lbl_num):
+            if getattr(self, "_drag_state", None) and self._drag_state.get("active"):
+                return
             try:
                 lbl.configure(cursor="", fg_color="transparent")
             except (tk.TclError, AttributeError):
@@ -1017,36 +1025,67 @@ class ObyGApp(DnDCTk):
         entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r))
         self._bind_edit_shortcuts_to_widget(entry)
 
-    def _compute_drag_target_index(self, pointer_y_root: int) -> int:
-        if not self.edit_rows:
-            return -1
-        for idx, row in enumerate(self.edit_rows):
+    def _ensure_drag_indicator(self):
+        indicator = getattr(self, "_drag_indicator", None)
+        if indicator is not None:
+            try:
+                if not hasattr(indicator, "winfo_exists") or indicator.winfo_exists():
+                    return indicator
+            except (tk.TclError, AttributeError):
+                pass
+        scroll_list = getattr(self, "scroll_list", None)
+        if scroll_list is None:
+            return None
+        try:
+            indicator = tk.Frame(scroll_list, bg=BTN_PRIMARY, height=3, bd=0, highlightthickness=0)
+            self._drag_indicator = indicator
+            return indicator
+        except (tk.TclError, AttributeError):
+            return None
+
+    def _compute_indicator_y(self, slot_index: int, local_bounds: list[tuple[int, int]]) -> int:
+        if not local_bounds:
+            return 0
+        if slot_index <= 0:
+            return max(0, local_bounds[0][0] - 1)
+        if slot_index >= len(local_bounds):
+            last_y, last_h = local_bounds[-1]
+            return max(0, last_y + last_h - 1)
+        prev_y, prev_h = local_bounds[slot_index - 1]
+        next_y, _ = local_bounds[slot_index]
+        return max(0, ((prev_y + prev_h) + next_y) // 2 - 1)
+
+    def _show_drag_indicator(self, slot_index: int, local_bounds: list[tuple[int, int]]) -> None:
+        indicator = self._ensure_drag_indicator()
+        if indicator is None:
+            return
+        y_pos = self._compute_indicator_y(slot_index, local_bounds)
+        try:
+            indicator.place(x=0, y=y_pos, relwidth=1.0, height=3)
+            indicator.lift()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _hide_drag_indicator(self) -> None:
+        indicator = getattr(self, "_drag_indicator", None)
+        if indicator is None:
+            return
+        try:
+            indicator.place_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _collect_drag_bounds(self) -> tuple[list[tuple[float, float]], list[tuple[int, int]]]:
+        root_bounds: list[tuple[float, float]] = []
+        local_bounds: list[tuple[int, int]] = []
+        for row in self.edit_rows:
             frame = row["frame"]
             try:
-                top = frame.winfo_rooty()
-                height = max(1, frame.winfo_height())
-            except (tk.TclError, AttributeError):
-                continue
-            if pointer_y_root < top + height // 2:
-                return idx
-        return len(self.edit_rows) - 1
-
-    def _highlight_drag_target(self, target_idx: int) -> None:
-        for i, row in enumerate(self.edit_rows):
-            try:
-                if i == target_idx:
-                    row["frame"].configure(border_width=2, border_color=BTN_PRIMARY)
-                else:
-                    row["frame"].configure(border_width=0)
+                root_bounds.append((float(frame.winfo_rooty()), float(max(1, frame.winfo_height()))))
+                local_bounds.append((int(frame.winfo_y()), int(max(1, frame.winfo_height()))))
             except (tk.TclError, AttributeError):
                 pass
-
-    def _clear_drag_highlight(self) -> None:
-        for row in self.edit_rows:
-            try:
-                row["frame"].configure(border_width=0)
-            except (tk.TclError, AttributeError):
-                pass
+        return root_bounds, local_bounds
 
     def _on_drag_start(self, event, row_data) -> None:
         try:
@@ -1054,40 +1093,51 @@ class ObyGApp(DnDCTk):
         except ValueError:
             self._drag_state = None
             return
+        root_bounds, local_bounds = self._collect_drag_bounds()
         self._drag_state = {
             "source_idx": idx,
             "start_y": int(getattr(event, "y_root", 0)),
             "active": False,
-            "target_idx": idx,
+            "target_slot": -1,
+            "root_bounds": root_bounds,
+            "local_bounds": local_bounds,
         }
 
     def _on_drag_motion(self, event, row_data) -> None:
         state = getattr(self, "_drag_state", None)
-        if not state or not self.edit_rows:
+        if not state or len(self.edit_rows) < 2:
             return
         cur_y = int(getattr(event, "y_root", state["start_y"]))
         if not state["active"]:
             if abs(cur_y - int(state["start_y"])) < DRAG_THRESHOLD_PX:
                 return
             state["active"] = True
-        target_idx = self._compute_drag_target_index(cur_y)
-        if target_idx >= 0:
-            state["target_idx"] = target_idx
-            self._highlight_drag_target(target_idx)
+        root_bounds = state.get("root_bounds") or []
+        local_bounds = state.get("local_bounds") or []
+        slot = compute_drop_slot_from_y(cur_y, root_bounds)
+        if slot == state["target_slot"]:
+            return
+        state["target_slot"] = slot
+        source_idx = int(state["source_idx"])
+        if slot < 0 or slot == source_idx or slot == source_idx + 1:
+            self._hide_drag_indicator()
+        else:
+            self._show_drag_indicator(slot, local_bounds)
 
     def _on_drag_release(self, event, row_data) -> None:
         state = getattr(self, "_drag_state", None)
         self._drag_state = None
-        self._clear_drag_highlight()
+        self._hide_drag_indicator()
         if not state:
             return
         source_idx = int(state["source_idx"])
         if not state["active"]:
             self.select_row(source_idx, cursor_to_start=True)
             return
-        target_idx = int(state["target_idx"])
-        if 0 <= source_idx < len(self.edit_rows) and 0 <= target_idx < len(self.edit_rows) and target_idx != source_idx:
-            self.reorder_row_to(source_idx, target_idx)
+        target_slot = int(state.get("target_slot", -1))
+        to_index = map_drop_slot_to_target_index(source_idx, target_slot, len(self.edit_rows))
+        if 0 <= source_idx < len(self.edit_rows) and to_index != source_idx:
+            self.reorder_row_to(source_idx, to_index)
         else:
             self.select_row(source_idx, cursor_to_start=True)
 
@@ -1099,7 +1149,16 @@ class ObyGApp(DnDCTk):
         if new_idx == from_index:
             return
         self.ocr_results[self.current_img_index] = updated
-        self.populate_edit_table(self.current_img_index, select_default=False)
+        if len(self.edit_rows) == len(updated):
+            for i, row in enumerate(self.edit_rows):
+                row["lbl"].configure(text=str(updated[i]["id"]))
+                entry = row["entry"]
+                new_text = updated[i]["text"]
+                if entry.get() != new_text:
+                    entry.delete(0, tk.END)
+                    entry.insert(0, new_text)
+        else:
+            self.populate_edit_table(self.current_img_index, select_default=False)
         self.select_row(new_idx, cursor_to_start=True)
         self._record_structural_snapshot()
 

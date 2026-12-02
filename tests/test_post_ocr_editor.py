@@ -275,6 +275,18 @@ class _FakeEditEntry(_FakeWidget):
         super().icursor(pos)
         self.cursor = pos
 
+    def delete(self, start, end=None) -> None:
+        if start == 0 and end is not None:
+            self.text = ""
+        elif isinstance(start, int):
+            self.text = self.text[:start]
+
+    def insert(self, pos, text: str) -> None:
+        if pos == 0:
+            self.text = text + self.text
+        else:
+            self.text = self.text + text
+
 
 class _FakeButton:
     def __init__(self) -> None:
@@ -352,6 +364,22 @@ class TestSmartMergeAndReorder(unittest.TestCase):
         self.assertEqual(same_idx, 1)
         self.assertEqual(same, items)
 
+    def test_compute_drop_slot_from_y_and_slot_to_index_mapping(self) -> None:
+        bounds = [(100.0, 30.0), (132.0, 30.0), (164.0, 30.0)]  # midpoints: 115, 147, 179
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(90.0, bounds), 0)
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(114.0, bounds), 0)
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(120.0, bounds), 1)
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(148.0, bounds), 2)
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(185.0, bounds), 3)
+        self.assertEqual(ocr_engine.compute_drop_slot_from_y(100.0, [(100.0, 30.0)]), -1)
+
+        # Mapping from_index=1 across 4 rows (slots 0..4)
+        self.assertEqual(ocr_engine.map_drop_slot_to_target_index(1, 0, 4), 0)
+        self.assertEqual(ocr_engine.map_drop_slot_to_target_index(1, 1, 4), 1)  # adjacent no-op
+        self.assertEqual(ocr_engine.map_drop_slot_to_target_index(1, 2, 4), 1)  # adjacent no-op
+        self.assertEqual(ocr_engine.map_drop_slot_to_target_index(1, 3, 4), 2)
+        self.assertEqual(ocr_engine.map_drop_slot_to_target_index(1, 4, 4), 3)
+
 
 class TestEditPageHistoryAndUndoRedo(unittest.TestCase):
     def test_history_undo_redo_clears_redo_on_new_push_and_skips_item_noop(self) -> None:
@@ -414,6 +442,7 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         app._typing_debounce_id = None
         app._restoring_snapshot = False
         app._drag_state = None
+        app._drag_indicator = None
         app.btn_undo = _FakeButton()
         app.btn_redo = _FakeButton()
         app.scroll_list = None
@@ -498,6 +527,7 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
                 self.y_root = y_root
 
         # Click (< 5px) selects row 2 with cursor at start, no reorder
+        app._collect_drag_bounds = lambda: ([(100.0, 30.0), (132.0, 30.0), (164.0, 30.0)], [(0, 30), (32, 30), (64, 30)])
         app._on_drag_start(_Ev(100), app.edit_rows[2])
         app._on_drag_motion(_Ev(103), app.edit_rows[2])
         app._on_drag_release(_Ev(103), app.edit_rows[2])
@@ -505,13 +535,28 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
         self.assertFalse(app._get_page_history(0).can_undo)
 
-        # Drag (>= 5px) commits reorder once and creates 1 undo step
-        app._compute_drag_target_index = lambda y: 0
-        app._on_drag_start(_Ev(100), app.edit_rows[2])
-        app._on_drag_motion(_Ev(120), app.edit_rows[2])
-        app._on_drag_release(_Ev(120), app.edit_rows[2])
+        # Drag (>= 5px) updates indicator between rows and updates in-place on release (no populate_edit_table)
+        shown_slots: list[int] = []
+        hide_calls: list[bool] = []
+        populate_calls: list[int] = []
+        app._show_drag_indicator = lambda slot, bounds: shown_slots.append(slot)
+        app._hide_drag_indicator = lambda: hide_calls.append(True)
+        orig_populate = app.populate_edit_table
+        app.populate_edit_table = lambda *a, **kw: (populate_calls.append(1), orig_populate(*a, **kw))
+
+        app._on_drag_start(_Ev(170), app.edit_rows[2])
+        # Hovering over adjacent no-op slot (slot 2 or 3 for source 2) hides indicator
+        app._on_drag_motion(_Ev(155), app.edit_rows[2])
+        self.assertEqual(shown_slots, [])
+        # Dragging to slot 0 (above row 0) shows indicator at slot 0
+        app._on_drag_motion(_Ev(95), app.edit_rows[2])
+        self.assertEqual(shown_slots, [0])
+        app._on_drag_release(_Ev(95), app.edit_rows[2])
+
+        self.assertEqual(populate_calls, [])
         self.assertEqual([r["entry"].text for r in app.edit_rows], ["C", "A", "B"])
         self.assertTrue(app._get_page_history(0).can_undo)
+        self.assertGreaterEqual(len(hide_calls), 1)
 
         app.undo_edit()
         self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
@@ -533,9 +578,14 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             "<BackSpace>",
             "<Delete>",
             "DRAG_THRESHOLD_PX",
+            "_drag_indicator",
+            "place_forget",
+            "compute_drop_slot_from_y",
+            "map_drop_slot_to_target_index",
         ):
             self.assertIn(required, src)
         self.assertNotIn("btn_merge", src)
+        self.assertNotIn("border_width=2", src)
 
 
 if __name__ == "__main__":
