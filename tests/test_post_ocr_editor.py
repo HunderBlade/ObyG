@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import tempfile
 import unittest
 
 from ObyG import engine as ocr_engine
@@ -586,6 +587,91 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             self.assertIn(required, src)
         self.assertNotIn("btn_merge", src)
         self.assertNotIn("border_width=2", src)
+
+
+class TestExportAndRegionOcrHelpers(unittest.TestCase):
+    def test_build_default_export_path_and_format_chapter_export_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chap_dir = Path(tmp) / "Chap 15"
+            chap_dir.mkdir()
+            imgs = [chap_dir / "001.png", chap_dir / "002.png", chap_dir / "003.png"]
+            default_path = ocr_engine.build_default_export_path(imgs)
+            self.assertEqual(default_path, chap_dir / "Chap 15.txt")
+
+            root_drive_imgs = [Path("D:/001.png")]
+            self.assertEqual(ocr_engine.build_default_export_path(root_drive_imgs), Path("D:/chapter_ocr.txt"))
+
+            exported = ocr_engine.format_chapter_export_text(
+                imgs,
+                {
+                    0: [{"id": 1, "text": "  Line 1  "}, {"id": 2, "text": ""}],
+                    1: [],
+                    2: [{"id": 1, "text": "Page 3"}],
+                },
+            )
+            self.assertEqual(exported, "/001.png\nLine 1\n\n\n/002.png\n\n\n/003.png\nPage 3\n")
+
+    def test_append_edit_items_filters_empty_and_returns_first_new_index(self) -> None:
+        base = [{"id": 1, "text": "Existing"}]
+        updated, first_idx = ocr_engine.append_edit_items(base, ["  ", "New A", "New B\n"])
+        self.assertEqual(first_idx, 1)
+        self.assertEqual(
+            updated,
+            [{"id": 1, "text": "Existing"}, {"id": 2, "text": "New A"}, {"id": 3, "text": "New B"}],
+        )
+        same, empty_idx = ocr_engine.append_edit_items(base, ["", "   "])
+        self.assertEqual(empty_idx, -1)
+        self.assertEqual(same, base)
+
+    def test_map_canvas_rect_to_image_box_across_zoom_offset_and_bounds(self) -> None:
+        # 50% zoom: displayed 500x400 for orig 1000x800, offset (20, 10)
+        box = ocr_engine.map_canvas_rect_to_image_box((120, 110, 220, 210), (20, 10), (500, 400), (1000, 800))
+        self.assertEqual(box, (200, 200, 400, 400))
+
+        # 150% zoom with reverse drag & out-of-bounds clamp
+        box_rev = ocr_engine.map_canvas_rect_to_image_box((900, 700, -10, -5), (0, 0), (1500, 1200), (1000, 800))
+        self.assertEqual(box_rev, (0, 0, 600, 467))
+
+        # Tiny < 4px selection returns None
+        self.assertIsNone(ocr_engine.map_canvas_rect_to_image_box((10, 10, 11, 11), (0, 0), (500, 400), (1000, 800)))
+
+    def test_prepare_cropped_image_bytes_preserves_full_resolution(self) -> None:
+        import io
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "hi_res.png"
+            Image.new("RGB", (2000, 1500), color="white").save(img_path, format="PNG")
+            raw_bytes, mime = ocr_engine.prepare_cropped_image_bytes(img_path, (100, 200, 700, 600))
+            self.assertEqual(mime, "image/png")
+            with Image.open(io.BytesIO(raw_bytes)) as cropped:
+                self.assertEqual(cropped.size, (600, 400))
+
+    def test_app_wires_checkpoints_export_reocr_and_region_ocr(self) -> None:
+        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        for required in (
+            "CHECKPOINTS_DIR",
+            "build_checkpoint_path",
+            "clear_on_complete=False",
+            "build_default_export_path",
+            "format_chapter_export_text",
+            "btn_save_draft",
+            "btn_cancel_edit",
+            "btn_reocr",
+            "btn_reocr_menu",
+            "btn_crop_ocr",
+            "frame_crop_confirm",
+            "canvasx",
+            "canvasy",
+            "\"Đang OCR...\"",
+            "<Control-s>",
+            "<Control-Shift-S>",
+        ):
+            self.assertIn(required, src)
+
+        populate_section = src.split("def populate_edit_table", 1)[1].split("def add_row_ui", 1)[0]
+        self.assertNotIn("self.model_options =", populate_section)
+        self.assertNotIn("self.is_loading_models =", populate_section)
 
 
 if __name__ == "__main__":

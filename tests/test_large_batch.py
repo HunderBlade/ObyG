@@ -13,6 +13,7 @@ from ObyG.engine import (
     OcrBatchRunner,
     ProgressSnapshot,
     RuntimeBatchConfig,
+    build_checkpoint_path,
     clear_checkpoint,
     estimate_remaining_seconds,
     format_progress_status,
@@ -288,6 +289,39 @@ class TestEtaAndLogLimits(unittest.TestCase):
         self.assertEqual(len(trimmed), MAX_LOG_LINES)
         self.assertEqual(trimmed[0], "line-200")
         self.assertEqual(trimmed[-1], "line-699")
+
+
+class TestProjectScopedCheckpoints(unittest.TestCase):
+    def test_build_checkpoint_path_handles_vietnamese_special_chars_and_collisions(self) -> None:
+        cp_dir = Path("D:/Repo/ObyG/ObyG_Data/checkpoints")
+        p1 = build_checkpoint_path(cp_dir, Path("D:/Manga/A/Chap 1: Mở đầu?"))
+        p2 = build_checkpoint_path(cp_dir, Path("D:/Manga/B/Chap 1: Mở đầu?"))
+        self.assertEqual(p1.parent, cp_dir)
+        self.assertTrue(p1.name.endswith(".json"))
+        self.assertNotIn(":", p1.name)
+        self.assertNotIn("?", p1.name)
+        self.assertNotEqual(p1.name, p2.name)
+
+    def test_runner_with_clear_on_complete_false_preserves_checkpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = [root / "p1.png", root / "p2.png"]
+            for p in images:
+                p.write_bytes(b"img")
+            cp_file = root / "checkpoints" / "chap_12345678.json"
+            runner = OcrBatchRunner(
+                images,
+                root / "out.txt",
+                RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1),
+                ocr_page_fn=lambda p, _c: [{"id": 1, "text": p.stem}],
+                checkpoint_file=cp_file,
+                request_delay=0.0,
+                sleep_slice=0.005,
+                clear_on_complete=False,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(timeout=5.0))
+            self.assertTrue(cp_file.exists())
 
 
 if __name__ == "__main__":

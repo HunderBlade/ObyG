@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -604,6 +606,120 @@ def format_page_export_lines(items: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def append_edit_items(
+    items: list[dict[str, Any]],
+    new_texts: Iterable[str],
+) -> tuple[list[dict[str, Any]], int]:
+    """Append non-empty text lines to items, renumber 1..N, and return (updated, first_new_idx)."""
+    clean_lines = [str(t).strip() for t in new_texts if str(t).strip()]
+    base = renumber_edit_items(items)
+    if not clean_lines:
+        return base, -1
+    first_new_idx = len(base)
+    for line in clean_lines:
+        base.append({"id": 0, "text": line})
+    return renumber_edit_items(base), first_new_idx
+
+
+def map_canvas_rect_to_image_box(
+    canvas_rect: tuple[float, float, float, float],
+    img_offset: tuple[float, float],
+    displayed_size: tuple[int, int],
+    orig_size: tuple[int, int],
+) -> tuple[int, int, int, int] | None:
+    """Map canvas rectangle to clamped full-resolution pixel box (or None if < 4px)."""
+    disp_w, disp_h = displayed_size
+    orig_w, orig_h = orig_size
+    if disp_w <= 0 or disp_h <= 0 or orig_w <= 0 or orig_h <= 0:
+        return None
+
+    x1, y1, x2, y2 = canvas_rect
+    left = min(float(x1), float(x2)) - float(img_offset[0])
+    right = max(float(x1), float(x2)) - float(img_offset[0])
+    top = min(float(y1), float(y2)) - float(img_offset[1])
+    bottom = max(float(y1), float(y2)) - float(img_offset[1])
+
+    left = max(0.0, min(left, float(disp_w)))
+    right = max(0.0, min(right, float(disp_w)))
+    top = max(0.0, min(top, float(disp_h)))
+    bottom = max(0.0, min(bottom, float(disp_h)))
+
+    scale_x = float(orig_w) / float(disp_w)
+    scale_y = float(orig_h) / float(disp_h)
+    img_left = max(0, min(orig_w, int(round(left * scale_x))))
+    img_right = max(0, min(orig_w, int(round(right * scale_x))))
+    img_top = max(0, min(orig_h, int(round(top * scale_y))))
+    img_bottom = max(0, min(orig_h, int(round(bottom * scale_y))))
+
+    if (img_right - img_left) < 4 or (img_bottom - img_top) < 4:
+        return None
+    return (img_left, img_top, img_right, img_bottom)
+
+
+def prepare_cropped_image_bytes(
+    image_path: Path,
+    crop_box: tuple[int, int, int, int],
+) -> tuple[bytes, str]:
+    """Crop image at full original resolution without downscaling and encode as PNG bytes."""
+    from PIL import Image, ImageOps
+
+    with Image.open(image_path) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
+        orig_w, orig_h = img.size
+        left = max(0, min(int(crop_box[0]), orig_w))
+        top = max(0, min(int(crop_box[1]), orig_h))
+        right = max(0, min(int(crop_box[2]), orig_w))
+        bottom = max(0, min(int(crop_box[3]), orig_h))
+        if right <= left or bottom <= top:
+            raise ValueError(f"Invalid crop box {crop_box} for image size {(orig_w, orig_h)}")
+        cropped = img.crop((left, top, right, bottom))
+        if cropped.mode not in ("RGB", "RGBA", "L"):
+            cropped = cropped.convert("RGB")
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG")
+        return buf.getvalue(), "image/png"
+
+
+def build_default_export_path(image_files: list[Path]) -> Path:
+    """Return default <folder_name>.txt inside the chapter folder (fallback chapter_ocr.txt)."""
+    if not image_files:
+        return Path("chapter_ocr.txt")
+    parent = Path(image_files[0]).parent
+    folder_name = parent.name.strip()
+    if folder_name:
+        return parent / f"{folder_name}.txt"
+    return parent / "chapter_ocr.txt"
+
+
+def format_chapter_export_text(
+    image_files: list[Path],
+    ocr_results: dict[int, list[dict[str, Any]]],
+) -> str:
+    """Format full chapter export text with 2 blank lines (\\n\\n\\n) separating pages."""
+    if not image_files:
+        return ""
+    blocks: list[str] = []
+    for i, img_path in enumerate(image_files):
+        filename = Path(img_path).name
+        lines = format_page_export_lines(ocr_results.get(i, []))
+        if lines:
+            blocks.append(f"/{filename}\n" + "\n".join(lines))
+        else:
+            blocks.append(f"/{filename}")
+    return "\n\n\n".join(blocks) + "\n"
+
+
+def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:
+    """Build project-scoped checkpoint path <slug>_<hash8>.json from chapter_dir."""
+    resolved = os.path.normcase(str(Path(chapter_dir).resolve()))
+    hash8 = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+    raw_name = Path(chapter_dir).name.strip()
+    slug = re.sub(r'[<>:"/\\|?*\s]+', "_", raw_name).strip("._")[:40]
+    if not slug:
+        slug = "root"
+    return Path(checkpoints_dir) / f"{slug}_{hash8}.json"
+
+
 def filter_and_sort_models(raw_models: Iterable[Any]) -> list[ModelOption]:
     """Filter Gemini generateContent models suitable for OCR and sort with defaults first."""
     seen: dict[str, ModelOption] = {}
@@ -730,6 +846,7 @@ class OcrBatchRunner:
         request_delay: float = DEFAULT_REQUEST_DELAY_SEC,
         max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY_SEC,
         sleep_slice: float = SLEEP_SLICE_SEC,
+        clear_on_complete: bool = True,
     ) -> None:
         self._image_files = list(image_files)
         self._output_file = Path(output_file)
@@ -747,6 +864,7 @@ class OcrBatchRunner:
         self._request_delay = max(0.0, float(request_delay))
         self._max_retry_delay = max(0.1, float(max_retry_delay))
         self._sleep_slice = max(0.005, float(sleep_slice))
+        self._clear_on_complete = bool(clear_on_complete)
 
         self._lock = threading.Lock()
         self._pause_event = threading.Event()
@@ -854,7 +972,7 @@ class OcrBatchRunner:
                 )
 
         if pending_count == 0:
-            if self._checkpoint_file is not None:
+            if self._checkpoint_file is not None and self._clear_on_complete:
                 clear_checkpoint(self._checkpoint_file, on_error=self._log)
             self._done_event.set()
             if self._on_complete is not None:
@@ -1045,7 +1163,7 @@ class OcrBatchRunner:
                 )
 
                 if is_batch_done:
-                    if self._checkpoint_file is not None:
+                    if self._checkpoint_file is not None and self._clear_on_complete:
                         clear_checkpoint(self._checkpoint_file, on_error=self._log)
                     if complete_cb is not None and results_snapshot is not None:
                         complete_cb(results_snapshot)

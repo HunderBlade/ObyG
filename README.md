@@ -17,7 +17,9 @@
   - Hỗ trợ cả **Google AI Studio** (`AIza...`, mặc định) và **Vertex AI Express** (`AQ.`) qua dropdown chọn chế độ.
   - Nút **↻ Tải Model** nạp động danh sách model Gemini hỗ trợ tạo nội dung ở luồng nền (có danh sách mặc định dự phòng khi ngoại tuyến hoặc không liệt kê được).
   - **Thinking Level**: Tự động đồng bộ theo năng lực model — đủ 5 mức `minimal`, `low`, `medium`, `high`, `xhigh` (mặc định `high`) cho model hỗ trợ suy luận, hoặc tự khóa ở `none` cho model không hỗ trợ.
-- **Checkpoint Resume (`.ObyG_checkpoint.json`)**: Tự động lưu tiến trình từng trang hoàn tất (không chứa API key). Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; tự động xóa checkpoint khi hoàn tất `100%`.
+- **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang vào thư mục project (không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
+- **Re-OCR & Khoanh vùng OCR (Region OCR)**: Nút **Re-OCR** chạy lại 1 click cho trang hiện tại (kèm menu `▾`/chuột phải chọn tạm Model & Thinking Level); nút **✂** (hoặc `Shift + kéo` trên ảnh) cho phép khoanh vùng cắt ảnh gốc full-res, xác nhận rồi nối kết quả vào cuối danh sách `No.`.
+- **Xuất file linh hoạt (`Save`, `Save As`, `Done`, `Hủy`)**: Mặc định gợi ý `<tên_thư_mục>.txt` trong thư mục chương (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu nháp `Save` (`Ctrl+S` / `Ctrl+Shift+S`) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
 - **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
@@ -71,6 +73,10 @@ uv run ObyG
 | `Alt+↑` / `Alt+↓` hoặc nút `↑` / `↓` | Đổi thứ tự dòng đang chọn lên/xuống |
 | Kéo-thả trên cột `No.` | Kéo (`>= 5px`) để di chuyển dòng tới vị trí bất kỳ (click `< 5px` giữ nguyên chọn dòng) |
 | `Ctrl+←` / `Ctrl+→` | Chuyển sang trang trước / trang sau (tự lưu văn bản & chốt lịch sử gõ) |
+| `Re-OCR` / `▾` | OCR lại trang hiện tại (mũi tên `▾` hoặc chuột phải để đổi tạm Model/Thinking) |
+| `✂` hoặc `Shift + kéo` trên ảnh | Khoanh vùng ảnh gốc full-res để OCR bổ sung và nối vào cuối danh sách `No.` |
+| `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
+| `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
 | `+` / `🗑` / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
 
 ---
