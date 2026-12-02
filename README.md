@@ -45,8 +45,10 @@ uv sync
 ## Chạy ứng dụng & Quy trình sử dụng
 
 ```powershell
-uv run python manga_ocr.py
+uv run manga-ocr
 ```
+
+*(Hoặc chạy tương đương bằng `uv run python -m manga_ocr`)*
 
 1. Nhập **API Key** (`AIza...` hoặc `AQ.`), chọn **Chế độ API** (`Google AI Studio` hoặc `Vertex AI Express`), nhấn **↻ Tải Model** nếu muốn làm mới danh sách model, rồi chọn **Model**, **Thinking Level** và **Threads**.
 2. Kéo-thả thư mục chứa ảnh chương truyện (hoặc chọn **Chọn thư mục** / **Chọn ảnh**).
@@ -85,8 +87,12 @@ Tệp thực thi sau khi build sẽ nằm tại `dist/manga_ocr.exe`.
 
 ```text
 OCR_by_G/
-├── manga_ocr.py        # Giao diện desktop (CustomTkinter + tkinterdnd2) & điều phối luồng UI
-├── ocr_engine.py       # Engine xử lý lô đa luồng, checkpoint, config, client Gemini & helper
+├── src/
+│   └── manga_ocr/
+│       ├── __init__.py # Khai báo package manga_ocr
+│       ├── __main__.py # Entrypoint cho `python -m manga_ocr` & PyInstaller
+│       ├── app.py      # Giao diện desktop (CustomTkinter + tkinterdnd2) & điều phối luồng UI
+│       └── engine.py   # Engine xử lý lô đa luồng, checkpoint, config, client Gemini & helper
 ├── manga_ocr.spec      # Cấu hình đóng gói PyInstaller cho Windows
 ├── pyproject.toml      # Khai báo metadata & dependencies (uv)
 ├── uv.lock             # Lockfile phiên bản thư viện

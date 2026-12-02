@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "manga-ocr"
 version = "0.1.0"
@@ -15,5 +19,8 @@ build = [
     "pyinstaller>=6.0.0",
 ]
 
-[tool.uv]
-package = false
+[project.scripts]
+manga-ocr = "manga_ocr.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

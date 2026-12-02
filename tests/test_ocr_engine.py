@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 
-from ocr_engine import (
+from manga_ocr.engine import (
     AppConfig,
     DEFAULT_THINKING,
     DEFAULT_THREADS,

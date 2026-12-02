@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import unittest
 
-import ocr_engine
+from manga_ocr import engine as ocr_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,7 +74,7 @@ class TestSplitAndPaste(unittest.TestCase):
 
 class TestMoveArrowsRegression(unittest.TestCase):
     def test_move_buttons_use_standard_arrow_icons_not_broken_carets(self) -> None:
-        src = (ROOT / "manga_ocr.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
         self.assertEqual(ocr_engine.MOVE_UP_ICON, "↑")
         self.assertEqual(ocr_engine.MOVE_DOWN_ICON, "↓")
         self.assertIn("text=MOVE_UP_ICON", src)
@@ -113,7 +113,7 @@ class TestMoveArrowsRegression(unittest.TestCase):
 
 class TestToolbarAndExport(unittest.TestCase):
     def test_draw_box_removed_and_core_toolbar_buttons_kept(self) -> None:
-        src = (ROOT / "manga_ocr.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
         for removed in ("btn_draw_box", "toggle_draw_mode", "run_single_box_ocr", "<ButtonPress-3>"):
             self.assertNotIn(removed, src)
 
@@ -135,7 +135,7 @@ class TestToolbarAndExport(unittest.TestCase):
             ocr_engine.format_page_export_lines([{"id": 1, "text": ""}, {"id": 2, "text": "   "}]),
             [],
         )
-        src = (ROOT / "manga_ocr.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
         self.assertIn("format_page_export_lines", src)
 
 
@@ -170,7 +170,7 @@ class _FakeWidget:
 
 class TestEditorKeyboardNavigation(unittest.TestCase):
     def _make_headless_app(self, row_count: int):
-        import manga_ocr
+        from manga_ocr import app as manga_ocr
 
         app = manga_ocr.MangaOCRApp.__new__(manga_ocr.MangaOCRApp)
         app.edit_rows = [
@@ -246,7 +246,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertEqual(app.selected_row_index, 2)
 
     def test_manga_ocr_wires_default_select_and_arrow_bindings(self) -> None:
-        src = (ROOT / "manga_ocr.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "manga_ocr" / "app.py").read_text(encoding="utf-8")
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
         self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
         self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)

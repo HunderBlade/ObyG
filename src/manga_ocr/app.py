@@ -14,7 +14,7 @@ from tkinterdnd2 import TkinterDnD, DND_FILES
 from google import genai
 from google.genai import types
 
-from ocr_engine import (
+from manga_ocr.engine import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
     API_PROVIDER_VERTEX_EXPRESS,
@@ -1246,6 +1246,10 @@ class MangaOCRApp(DnDCTk):
         self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
         self.load_preview_image(self.current_img_index)
 
-if __name__ == "__main__":
+def main():
     app = MangaOCRApp()
     app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

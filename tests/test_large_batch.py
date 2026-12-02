@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-from ocr_engine import (
+from manga_ocr.engine import (
     BatchCheckpoint,
     CHECKPOINT_FILENAME,
     FatalOcrError,
