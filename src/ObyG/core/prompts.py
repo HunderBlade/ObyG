@@ -13,10 +13,10 @@ from ObyG.core.config import PROMPT_MODE_MANGA_VI, normalize_prompt_mode
 
 
 class OcrBoxItem(BaseModel):
-    """Structured OCR item with normalized [ymin, xmin, ymax, xmax] box_2d (0..1000)."""
+    """Structured OCR item with normalized [ymin, xmin, ymax, xmax] box_2d (0..1000) before text."""
 
-    text: str
     box_2d: list[int]
+    text: str
 
 PROMPT = r"""
 Task: Extract 100% of readable story text from this manga page in strict Japanese manga reading order.
@@ -40,8 +40,14 @@ WHAT TO EXCLUDE:
 - SFX / onomatopoeia sound effects drawn as artwork.
 - Page numbers, watermarks, scanlation credits, and magazine margin headers/footers.
 
+BOUNDING BOX (box_2d) RULES:
+- Each item MUST localize "box_2d" BEFORE "text".
+- "box_2d" is [ymin, xmin, ymax, xmax] = [top, left, bottom, right] in integer coordinates normalized to 0..1000 (0 = top/left edge, 1000 = bottom/right edge).
+- For multi-column vertical manga text (Right-to-Left columns) or multi-line blocks, "box_2d" MUST enclose ALL columns/lines of that text block (from rightmost column to leftmost column, topmost character to bottommost character) — never box only a single column.
+- Tightly enclose the readable text of that block; exclude empty bubble tails and surrounding artwork.
+
 OUTPUT FORMAT:
-Return ONLY a JSON array of objects in reading order, each with "text" and "box_2d" ([ymin, xmin, ymax, xmax] normalized to 0..1000 integer coordinates tightly enclosing that text block), e.g. [{"text": "line 1", "box_2d": [120, 640, 250, 780]}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
+Return ONLY a JSON array of objects in reading order, each with "box_2d" first and "text" second, e.g. [{"box_2d": [120, 640, 250, 780], "text": "line 1"}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
 """
 
 REGION_OCR_PROMPT = r"""
@@ -78,8 +84,14 @@ WHAT TO EXCLUDE:
 - Vietnamese SFX / sound effects drawn as artwork (e.g. "BÙM", "XOẸT", "RẦM", "CẠCH").
 - Page numbers, watermarks, scanlation group credits/recruitment notices, and margin headers/footers.
 
+BOUNDING BOX (box_2d) RULES:
+- Each item MUST localize "box_2d" BEFORE "text".
+- "box_2d" is [ymin, xmin, ymax, xmax] = [top, left, bottom, right] in integer coordinates normalized to 0..1000 (0 = top/left edge, 1000 = bottom/right edge).
+- For multi-line or multi-column text blocks, "box_2d" MUST enclose ALL lines/columns of that text block (from rightmost column to leftmost column, topmost character to bottommost character) — never box only part of the block.
+- Tightly enclose the readable text of that block; exclude empty bubble tails and surrounding artwork.
+
 OUTPUT FORMAT:
-Return ONLY a JSON array of objects in reading order, each with "text" and "box_2d" ([ymin, xmin, ymax, xmax] normalized to 0..1000 integer coordinates tightly enclosing that text block), e.g. [{"text": "xin chào", "box_2d": [120, 640, 250, 780]}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
+Return ONLY a JSON array of objects in reading order, each with "box_2d" first and "text" second, e.g. [{"box_2d": [120, 640, 250, 780], "text": "xin chào"}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
 """
 
 REGION_OCR_PROMPT_VI = r"""

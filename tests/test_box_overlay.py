@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import ObyG.app as obyg_app
 import ObyG.engine as ocr_engine
+from ObyG.core.prompts import OcrBoxItem
 
 
 class TestBox2dSchemaAndParsing(unittest.TestCase):
@@ -100,6 +101,21 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(res_fb, [{"id": 1, "text": "Keep text"}])
 
+    def test_ocr_box_item_schema_and_prompts_put_box_2d_before_text(self) -> None:
+        self.assertEqual(list(OcrBoxItem.model_fields.keys()), ["box_2d", "text"])
+        schema_props = list(OcrBoxItem.model_json_schema()["properties"].keys())
+        self.assertEqual(schema_props, ["box_2d", "text"])
+
+        for prompt_text in (ocr_engine.PROMPT, ocr_engine.PROMPT_VI):
+            self.assertIn("[top, left, bottom, right]", prompt_text)
+            self.assertIn("bubble tails", prompt_text)
+            box_pos = prompt_text.find('"box_2d": [')
+            text_pos = prompt_text.find('"text": "')
+            self.assertGreater(box_pos, -1)
+            self.assertGreater(text_pos, box_pos)
+
+        self.assertEqual(ocr_engine.OCR_TARGET_SIZE, 900)
+
 
 class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
     def test_normalize_crop_box_and_display_rect(self) -> None:
@@ -138,6 +154,42 @@ class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
         # Box 1 interior (selected blue tint): B > R
         r1, g1, b1 = out.getpixel((135, 135))
         self.assertGreater(b1, r1)
+
+    def test_render_boxes_overlay_uses_outer_stroked_label_without_inner_solid_badge_and_zero_padding(self) -> None:
+        base = Image.new("RGB", (200, 200), (255, 255, 255))
+        items = [{"id": 7, "text": "Bubble", "box_2d": [200, 200, 600, 600]}]
+        out = ocr_engine.render_boxes_overlay(base, items, selected_index=-1)
+
+        # Exact box bounds: (40, 40, 120, 120). Interior top-left (45, 45) must stay light tint (no solid opaque badge)
+        r_in, g_in, b_in = out.getpixel((45, 45))
+        self.assertGreater(r_in, 180)
+        self.assertGreater(g_in, r_in)
+
+        # Outer top-left label sits above iy1=40
+        outer_has_label = any(
+            out.getpixel((x, y)) != (255, 255, 255)
+            for y in range(20, 40)
+            for x in range(40, 65)
+        )
+        self.assertTrue(outer_has_label)
+
+        # Zero render-time padding outside right (x=120) and bottom (y=120) borders
+        self.assertEqual(out.getpixel((122, 80)), (255, 255, 255))
+        self.assertEqual(out.getpixel((80, 122)), (255, 255, 255))
+
+    def test_render_boxes_overlay_clamps_outer_label_at_top_left_image_edge(self) -> None:
+        base = Image.new("RGB", (200, 200), (255, 255, 255))
+        items = [{"id": 12, "text": "Edge", "box_2d": [0, 0, 300, 300]}]
+        out = ocr_engine.render_boxes_overlay(base, items, selected_index=0)
+        self.assertEqual(out.size, (200, 200))
+        self.assertEqual(out.mode, "RGB")
+
+        edge_has_blue_label = any(
+            out.getpixel((x, y))[2] > out.getpixel((x, y))[0]
+            for y in range(0, 22)
+            for x in range(0, 32)
+        )
+        self.assertTrue(edge_has_blue_label)
 
 
 class TestEditorStateAndCheckpointBox2d(unittest.TestCase):

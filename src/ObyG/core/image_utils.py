@@ -199,8 +199,8 @@ def hit_test_box_2d(
     return best_idx
 
 
-def _load_overlay_font(size: int = 12) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    for font_name in ("segoeui.ttf", "arial.ttf"):
+def _load_overlay_font(size: int = 13) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for font_name in ("segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"):
         try:
             return ImageFont.truetype(font_name, size)
         except OSError:
@@ -213,7 +213,7 @@ def render_boxes_overlay(
     items: list[dict[str, Any]],
     selected_index: int = -1,
 ) -> Image.Image:
-    """Composite semi-transparent green/blue box_2d overlays with top-left sticky No. badges."""
+    """Composite semi-transparent green/blue box_2d overlays with outer white-stroked Sticky No. labels."""
     base_rgba = base_image.convert("RGBA")
     width, height = base_rgba.size
     if width <= 0 or height <= 0 or not items:
@@ -221,12 +221,16 @@ def render_boxes_overlay(
 
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay, "RGBA")
-    font = _load_overlay_font(12)
+    font = _load_overlay_font(13)
 
     normal_fill = (46, 204, 113, 45)
     normal_outline = (46, 170, 90, 220)
+    normal_label_color = (46, 170, 90, 245)
     selected_fill = (33, 150, 243, 68)
     selected_outline = (33, 150, 243, 240)
+    selected_label_color = (33, 150, 243, 255)
+    stroke_fill = (255, 255, 255, 245)
+    stroke_width = 2
 
     draw_order = [i for i in range(len(items)) if i != selected_index]
     if 0 <= selected_index < len(items):
@@ -249,18 +253,20 @@ def render_boxes_overlay(
         draw.rectangle([ix1, iy1, ix2, iy2], fill=fill_color, outline=border_color, width=2)
 
         label = str(item.get("id", idx + 1))
-        text_bbox = draw.textbbox((0, 0), label, font=font)
+        text_bbox = draw.textbbox((0, 0), label, font=font, stroke_width=stroke_width)
         tw = max(1, text_bbox[2] - text_bbox[0])
         th = max(1, text_bbox[3] - text_bbox[1])
-        pad_x, pad_y = 4, 2
-        badge_w = tw + pad_x * 2
-        badge_h = th + pad_y * 2
 
-        bx1 = max(0, min(ix1, max(0, width - badge_w)))
-        by1 = max(0, min(iy1, max(0, height - badge_h)))
-        bx2 = min(width, bx1 + badge_w)
-        by2 = min(height, by1 + badge_h)
-        draw.rectangle([bx1, by1, bx2, by2], fill=border_color)
-        draw.text((bx1 + pad_x - text_bbox[0], by1 + pad_y - text_bbox[1]), label, fill=(255, 255, 255, 255), font=font)
+        tx = max(0, min(ix1, max(0, width - tw)))
+        ty = max(0, min(iy1 - th + 1, max(0, height - th)))
+        label_color = selected_label_color if is_selected else normal_label_color
+        draw.text(
+            (tx - text_bbox[0], ty - text_bbox[1]),
+            label,
+            fill=label_color,
+            font=font,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_fill,
+        )
 
     return Image.alpha_composite(base_rgba, overlay).convert("RGB")
