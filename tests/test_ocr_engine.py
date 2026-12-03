@@ -302,6 +302,26 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)", src)
 
+    def test_parse_ocr_response_texts_decodes_json_and_fenced_json(self) -> None:
+        from ObyG import app as obyg_app
+
+        self.assertEqual(
+            obyg_app.parse_ocr_response_texts('["Xin chào", "  Tạm biệt  ", ""]'),
+            ["Xin chào", "Tạm biệt"],
+        )
+        self.assertEqual(
+            obyg_app.parse_ocr_response_texts('```json\n["Dòng 1", "Dòng 2"]\n```'),
+            ["Dòng 1", "Dòng 2"],
+        )
+        self.assertEqual(obyg_app.parse_ocr_response_texts("[]"), [])
+
+        worker_src = (
+            (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "app.py")
+            .read_text(encoding="utf-8")
+            .split("def _run_single_page_ocr_worker", 1)[1]
+        )
+        self.assertIn("parse_ocr_response_texts(response.text)", worker_src)
+
 
 if __name__ == "__main__":
     unittest.main()

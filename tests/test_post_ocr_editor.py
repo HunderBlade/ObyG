@@ -732,6 +732,41 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         self.assertNotIn("self.model_options =", populate_section)
         self.assertNotIn("self.is_loading_models =", populate_section)
 
+    def test_get_live_edit_items_preserves_sticky_row_ids(self) -> None:
+        from ObyG import app as obyg_app
+
+        class _FakeEntry:
+            def __init__(self, value: str) -> None:
+                self._value = value
+
+            def get(self) -> str:
+                return self._value
+
+        class _DummyApp:
+            current_img_index = 0
+            ocr_results = {
+                0: [
+                    {"id": 3, "text": "old-3"},
+                    {"id": 5, "text": "old-5"},
+                    {"id": 4, "text": "old-4"},
+                ]
+            }
+            edit_rows = [
+                {"id": 3, "entry": _FakeEntry("Line 3")},
+                {"entry": _FakeEntry("Line 5")},  # fallback to stored ocr_results id
+                {"id": 4, "entry": _FakeEntry("Line 4")},
+            ]
+
+        live = obyg_app.ObyGApp._get_live_edit_items(_DummyApp())
+        self.assertEqual(
+            live,
+            [
+                {"id": 3, "text": "Line 3"},
+                {"id": 5, "text": "Line 5"},
+                {"id": 4, "text": "Line 4"},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

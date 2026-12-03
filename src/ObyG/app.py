@@ -242,6 +242,19 @@ def extract_all_texts(data):
                 results.extend(extract_all_texts(v))
     return results
 
+
+def parse_ocr_response_texts(raw_text: str) -> list[str]:
+    """Parse Gemini OCR JSON response (with fenced-JSON fallback) into clean text lines."""
+    cleaned = (raw_text or "").strip().replace("\x00", "")
+    if not cleaned:
+        return []
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        clean_json = re.sub(r"^```json\s*|\s*```$", "", cleaned, flags=re.MULTILINE).strip()
+        data = json.loads(clean_json)
+    return [line.strip() for line in extract_all_texts(data) if line.strip()]
+
 # ================================
 # BẢNG MÀU & STYLE
 # ================================
@@ -947,7 +960,20 @@ class ObyGApp(DnDCTk):
         return "break"
 
     def _get_live_edit_items(self) -> list[dict]:
-        return [{"id": i + 1, "text": row["entry"].get()} for i, row in enumerate(self.edit_rows)]
+        stored_items = getattr(self, "ocr_results", {}).get(getattr(self, "current_img_index", 0), [])
+        live_items: list[dict] = []
+        for i, row in enumerate(self.edit_rows):
+            raw_id = row.get("id")
+            if raw_id is None and i < len(stored_items):
+                raw_id = stored_items[i].get("id")
+            try:
+                item_id = int(raw_id) if raw_id is not None else i + 1
+                if item_id <= 0:
+                    item_id = i + 1
+            except (TypeError, ValueError):
+                item_id = i + 1
+            live_items.append({"id": item_id, "text": row["entry"].get()})
+        return live_items
 
     def _get_current_cursor_pos(self) -> int:
         idx = getattr(self, "selected_row_index", -1)
@@ -1116,7 +1142,7 @@ class ObyGApp(DnDCTk):
         entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
         entry.insert(0, item["text"])
 
-        row_data = {"frame": row_frame, "lbl": lbl_num, "entry": entry}
+        row_data = {"id": int(item["id"]), "frame": row_frame, "lbl": lbl_num, "entry": entry}
         self.edit_rows.append(row_data)
 
         def on_focus(e, r=row_data):
@@ -1508,6 +1534,7 @@ class ObyGApp(DnDCTk):
             return
 
         for pos in (idx, new_idx):
+            self.edit_rows[pos]["id"] = int(updated[pos]["id"])
             self.edit_rows[pos]["lbl"].configure(text=str(updated[pos]["id"]))
             entry = self.edit_rows[pos]["entry"]
             entry.delete(0, tk.END)
@@ -1724,20 +1751,8 @@ class ObyGApp(DnDCTk):
                 raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
             raise
 
-        raw_text = response.text.strip().replace("\x00", "")
-        try:
-            data = json.loads(raw_text)
-        except Exception:
-            clean_json = re.sub(r"^```json\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
-            data = json.loads(clean_json)
-
-        cleaned_lines = extract_all_texts(data)
-        parsed_data = []
-        for line in cleaned_lines:
-            clean_line = line.strip()
-            if clean_line:
-                parsed_data.append({"id": len(parsed_data) + 1, "text": clean_line})
-        return parsed_data
+        cleaned_lines = parse_ocr_response_texts(response.text)
+        return [{"id": i + 1, "text": line} for i, line in enumerate(cleaned_lines)]
 
     def _on_runner_page_completed(self, result: PageResult):
         import copy
@@ -2083,7 +2098,7 @@ class ObyGApp(DnDCTk):
                             contents=[image_part, prompt_text],
                             config=types.GenerateContentConfig(**config_kwargs),
                         )
-                        raw_texts = extract_all_texts(response.text)
+                        raw_texts = parse_ocr_response_texts(response.text)
                         result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
                         last_exc = None
                         break
