@@ -207,6 +207,37 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
             self.assertFalse(seen_configs[0].supports_thinking)
             self.assertEqual(seen_configs[0].thinking_level, ocr_engine.THINKING_UNSUPPORTED_LABEL)
 
+    def test_normalize_prompt_mode_and_config_persistence_with_legacy_fallback(self) -> None:
+        self.assertEqual(ocr_engine.normalize_prompt_mode(None), ocr_engine.PROMPT_MODE_MANGA_JP_EN)
+        self.assertEqual(ocr_engine.normalize_prompt_mode("unknown"), ocr_engine.PROMPT_MODE_MANGA_JP_EN)
+        self.assertEqual(ocr_engine.normalize_prompt_mode("Manga (JP / EN)"), ocr_engine.PROMPT_MODE_MANGA_JP_EN)
+        self.assertEqual(ocr_engine.normalize_prompt_mode("manga_vi"), ocr_engine.PROMPT_MODE_MANGA_VI)
+        self.assertEqual(
+            ocr_engine.normalize_prompt_mode("Manga Tiếng Việt (VI)"),
+            ocr_engine.PROMPT_MODE_MANGA_VI,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "ObyG_Data" / "config.json"
+            cfg = ocr_engine.AppConfig(
+                api_key="AIzaKey123",
+                thinking_level="high",
+                num_threads=2,
+                model="gemini-3.5-flash-lite",
+                prompt_mode=ocr_engine.PROMPT_MODE_MANGA_VI,
+            )
+            self.assertTrue(ocr_engine.save_config(cfg_path, cfg))
+            loaded = ocr_engine.load_config(cfg_path)
+            self.assertEqual(loaded.prompt_mode, ocr_engine.PROMPT_MODE_MANGA_VI)
+
+            legacy_path = Path(tmp) / "legacy.json"
+            legacy_path.write_text(
+                json.dumps({"api_key": "AIzaOld", "model": "gemini-3.5-flash-lite"}),
+                encoding="utf-8",
+            )
+            legacy_loaded = ocr_engine.load_config(legacy_path)
+            self.assertEqual(legacy_loaded.prompt_mode, ocr_engine.DEFAULT_PROMPT_MODE)
+
 
 if __name__ == "__main__":
     unittest.main()

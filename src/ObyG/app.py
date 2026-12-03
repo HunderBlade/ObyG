@@ -24,6 +24,7 @@ from ObyG.engine import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
+    DEFAULT_PROMPT_MODE,
     DEFAULT_REQUEST_DELAY_SEC,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
@@ -38,6 +39,8 @@ from ObyG.engine import (
     MOVE_UP_ICON,
     ModelOption,
     OcrBatchRunner,
+    PROMPT_MODE_LABELS,
+    PROMPT_MODE_MANGA_VI,
     PageResult,
     ProgressSnapshot,
     REDO_ICON,
@@ -68,9 +71,11 @@ from ObyG.engine import (
     map_drop_slot_to_target_index,
     merge_edit_items,
     move_edit_item,
+    next_edit_item_id,
     normalize_api_mode,
     normalize_num_threads,
     normalize_pasted_single_line,
+    normalize_prompt_mode,
     prepare_cropped_image_bytes,
     renumber_edit_items,
     reorder_edit_item,
@@ -127,6 +132,50 @@ RULES:
 OUTPUT FORMAT:
 Return ONLY a JSON array of strings (e.g. ["text"]). Return [] if no readable text exists.
 """
+
+PROMPT_VI = r"""
+Task: Extract 100% of readable Vietnamese story text from this manga page in strict Japanese manga reading order.
+
+READING ORDER:
+1. Identify panels first: read panels Right-to-Left, Top-to-Bottom. Finish all text inside a panel before moving to the next.
+2. Within each panel, follow visual reading flow: Right-to-Left columns/streams, Top-to-Bottom within each stream. Do not sort naively by Y-coordinate alone.
+
+TEXT BLOCKS & SPLITTING:
+1. Output 1 independent text block = 1 array item. Remove all internal line breaks within the same block (join wrapped lines into one line).
+2. Joined/connected bubbles: if two bubbles touch, share a border, or form a peanut/compound shape with two distinct text clusters, split them into TWO separate items in reading order.
+3. Never merge separate blocks; never split a single continuous bubble into multiple items.
+
+VIETNAMESE TEXT & FORMATTING RULES:
+- Preserve exact Vietnamese diacritics and tone marks (ă, â, đ, ê, ô, ơ, ư and sắc/huyền/hỏi/ngã/nặng), digits, and punctuation (..., ?, !, dashes, quotes, symbols). Do not fix typos, rephrase, or add extra spaces.
+- For ALL CAPS Vietnamese text: convert to natural Vietnamese sentence case (capitalize the first letter of each sentence, proper names/places, and acronyms; e.g. "KHÔNG THỂ NÀO!" -> "Không thể nào!").
+- Extract dialogue, thoughts, narration boxes, captions, handwritten notes, and readable in-world signs.
+
+WHAT TO EXCLUDE:
+- Vietnamese SFX / sound effects drawn as artwork (e.g. "BÙM", "XOẸT", "RẦM", "CẠCH").
+- Page numbers, watermarks, scanlation group credits/recruitment notices, and margin headers/footers.
+
+OUTPUT FORMAT:
+Return ONLY a JSON array of strings in reading order (e.g. ["xin chào", "tạm biệt"]). If the page has no readable story text, return []. No explanations, labels, or numbering.
+"""
+
+REGION_OCR_PROMPT_VI = r"""
+Task: This image is a user-cropped region from a Vietnamese manga page. Extract 100% of readable Vietnamese text visible inside this crop, including small, handwritten, or stylized text.
+
+RULES:
+1. 1 independent text block = 1 array item; remove internal line breaks within the same block. Follow Japanese manga reading order (Right-to-Left, Top-to-Bottom) if multiple blocks appear.
+2. Preserve exact Vietnamese diacritics, tone marks, and punctuation; do not rephrase or correct spelling.
+3. For ALL CAPS Vietnamese text: convert to natural Vietnamese sentence case (capitalize sentence starts, proper nouns, and acronyms).
+
+OUTPUT FORMAT:
+Return ONLY a JSON array of strings (e.g. ["văn bản"]). Return [] if no readable text exists.
+"""
+
+
+def get_ocr_prompt(prompt_mode: str, is_region: bool = False) -> str:
+    mode = normalize_prompt_mode(prompt_mode)
+    if mode == PROMPT_MODE_MANGA_VI:
+        return REGION_OCR_PROMPT_VI if is_region else PROMPT_VI
+    return REGION_OCR_PROMPT if is_region else PROMPT
 
 SAFETY_SETTINGS = [
     types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
@@ -427,22 +476,35 @@ class ObyGApp(DnDCTk):
             corner_radius=CORNER,
             command=self.on_model_selected,
         )
-        self.combo_model.grid(row=1, column=0, padx=(15, 5), pady=(0, 15), sticky="ew")
+        self.combo_model.grid(row=1, column=0, padx=(15, 5), pady=(0, 8), sticky="ew")
         self.combo_model.set(DEFAULT_MODEL)
         
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=5, pady=(10, 2), sticky="w")
         self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS), 
                                                 fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
-        self.combo_thinking.grid(row=1, column=1, padx=5, pady=(0, 15), sticky="ew")
+        self.combo_thinking.grid(row=1, column=1, padx=5, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(5, 15), pady=(10, 2), sticky="w")
         self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
-        self.combo_threads.grid(row=1, column=2, padx=(5, 15), pady=(0, 15), sticky="ew")
+        self.combo_threads.grid(row=1, column=2, padx=(5, 15), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
+
+        self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=15, pady=(2, 2), sticky="w")
+        self.combo_prompt_mode = ctk.CTkOptionMenu(
+            self.frame_options,
+            values=list(PROMPT_MODE_LABELS.values()),
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            corner_radius=CORNER,
+        )
+        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=15, pady=(0, 15), sticky="ew")
+        self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
         self.frame_control.pack(fill="x", pady=(0, 15))
@@ -548,6 +610,7 @@ class ObyGApp(DnDCTk):
         else:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
+        self.combo_prompt_mode.configure(state=state)
 
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
@@ -563,6 +626,7 @@ class ObyGApp(DnDCTk):
             num_threads=normalize_num_threads(self.combo_threads.get()),
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
+            prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
         )
 
     def toggle_pause(self):
@@ -575,7 +639,7 @@ class ObyGApp(DnDCTk):
             self.set_config_controls_state("normal")
             self.btn_pause.configure(text="Resume", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER)
             self.lbl_status_main.configure(text="Paused (có thể chỉnh cấu hình)", text_color="#ffcc00")
-            self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level hoặc Threads trước khi Resume.")
+            self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level, Threads hoặc Prompt Mode trước khi Resume.")
         else:
             api_key = self.entry_api.get().strip()
             if not self._validate_api_key(api_key, "resuming"):
@@ -586,7 +650,7 @@ class ObyGApp(DnDCTk):
             self.is_paused = False
             self.btn_pause.configure(text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
             self.lbl_status_main.configure(text=f"Running ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
-            self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
+            self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | prompt={new_cfg.prompt_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
             self.batch_runner.resume(new_cfg)
 
     def show_context_menu(self, event, entry):
@@ -684,6 +748,7 @@ class ObyGApp(DnDCTk):
         self.combo_thinking.set(cfg.thinking_level)
         self.sync_thinking_menu_for_model(saved_model)
         self.combo_threads.set(str(cfg.num_threads))
+        self.combo_prompt_mode.set(PROMPT_MODE_LABELS[normalize_prompt_mode(cfg.prompt_mode)])
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 
@@ -694,6 +759,7 @@ class ObyGApp(DnDCTk):
             num_threads=normalize_num_threads(self.combo_threads.get()),
             model=self.combo_model.get().strip() or DEFAULT_MODEL,
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
+            prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 
@@ -1460,14 +1526,14 @@ class ObyGApp(DnDCTk):
         self._flush_typing_snapshot()
         self.save_current_edit_text()
         data_list = self.ocr_results.get(self.current_img_index, [])
-        new_item = {"id": len(data_list) + 1, "text": "Text mới..."}
+        new_item = {"id": next_edit_item_id(data_list), "text": "Text mới..."}
         
         insert_idx = len(data_list)
         if self.selected_row_index >= 0:
             insert_idx = self.selected_row_index + 1
             
         data_list.insert(insert_idx, new_item)
-        self.ocr_results[self.current_img_index] = renumber_edit_items(data_list)
+        self.ocr_results[self.current_img_index] = data_list
         self.populate_edit_table(self.current_img_index, select_default=False)
         self.select_row(insert_idx, cursor_to_start=True)
         self._record_structural_snapshot()
@@ -1482,11 +1548,7 @@ class ObyGApp(DnDCTk):
             data_list = self.ocr_results[self.current_img_index]
             data_list.pop(idx)
             self.save_current_edit_text()
-            data_list = renumber_edit_items(data_list)
             self.ocr_results[self.current_img_index] = data_list
-            for i, row in enumerate(self.edit_rows):
-                if i < len(data_list):
-                    row["lbl"].configure(text=str(data_list[i]["id"]))
             
             if self.edit_rows:
                 new_idx = min(idx, len(self.edit_rows) - 1)
@@ -1650,10 +1712,11 @@ class ObyGApp(DnDCTk):
         if thinking_kwargs:
             config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
+        prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=False)
         try:
             response = client.models.generate_content(
                 model=cfg.model,
-                contents=[image_part, PROMPT],
+                contents=[image_part, prompt_text],
                 config=types.GenerateContentConfig(**config_kwargs),
             )
         except Exception as exc:
@@ -1987,6 +2050,7 @@ class ObyGApp(DnDCTk):
             num_threads=1,
             supports_thinking=supports_thinking,
             api_mode=base_cfg.api_mode,
+            prompt_mode=base_cfg.prompt_mode,
         )
         img_path = self.image_files[page_idx]
         self._set_reocr_busy(True)
@@ -2004,17 +2068,19 @@ class ObyGApp(DnDCTk):
                 config_kwargs = {
                     "temperature": 0.0,
                     "response_mime_type": "application/json",
+                    "response_schema": list[str],
                     "safety_settings": SAFETY_SETTINGS,
                 }
                 thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
                 if thinking_kwargs:
                     config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
+                prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)
                 for attempt in range(3):
                     try:
                         response = client.models.generate_content(
                             model=cfg.model,
-                            contents=[image_part, PROMPT],
+                            contents=[image_part, prompt_text],
                             config=types.GenerateContentConfig(**config_kwargs),
                         )
                         raw_texts = extract_all_texts(response.text)

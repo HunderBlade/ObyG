@@ -24,6 +24,14 @@ API_PROVIDER_AI_STUDIO = "Google AI Studio"
 API_PROVIDER_VERTEX_EXPRESS = "Vertex AI Express"
 API_MODE_OPTIONS = (API_PROVIDER_AI_STUDIO, API_PROVIDER_VERTEX_EXPRESS)
 DEFAULT_API_MODE = API_PROVIDER_AI_STUDIO
+PROMPT_MODE_MANGA_JP_EN = "manga_jp_en"
+PROMPT_MODE_MANGA_VI = "manga_vi"
+DEFAULT_PROMPT_MODE = PROMPT_MODE_MANGA_JP_EN
+PROMPT_MODE_LABELS = {
+    PROMPT_MODE_MANGA_JP_EN: "Manga (JP / EN)",
+    PROMPT_MODE_MANGA_VI: "Manga Tiếng Việt (VI)",
+}
+PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
 THREAD_OPTIONS = ("1", "2", "3", "4")
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
@@ -69,6 +77,7 @@ class AppConfig:
     num_threads: int = DEFAULT_THREADS
     model: str = DEFAULT_MODEL
     api_mode: str = DEFAULT_API_MODE
+    prompt_mode: str = DEFAULT_PROMPT_MODE
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,7 @@ class RuntimeBatchConfig:
     num_threads: int
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
+    prompt_mode: str = DEFAULT_PROMPT_MODE
 
 
 @dataclass(frozen=True)
@@ -158,6 +168,23 @@ def normalize_api_mode(value: Any) -> str:
     return DEFAULT_API_MODE
 
 
+def normalize_prompt_mode(value: Any) -> str:
+    """Return a valid prompt mode key from either a key or display label."""
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in PROMPT_MODE_BY_LABEL:
+            return PROMPT_MODE_BY_LABEL[candidate]
+        if candidate.lower() in (
+            PROMPT_MODE_MANGA_VI,
+            "vi",
+            "vietnamese",
+            "manga tiếng việt (vi)",
+            "manga tieng viet (vi)",
+        ):
+            return PROMPT_MODE_MANGA_VI
+    return DEFAULT_PROMPT_MODE
+
+
 def normalize_num_threads(value: Any) -> int:
     """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
     if isinstance(value, bool):
@@ -202,12 +229,14 @@ def load_config(
     raw_model = data.get("model", "")
     model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else DEFAULT_MODEL
     api_mode = normalize_api_mode(data.get("api_mode"))
+    prompt_mode = normalize_prompt_mode(data.get("prompt_mode"))
     return AppConfig(
         api_key=api_key,
         thinking_level=thinking_level,
         num_threads=num_threads,
         model=model,
         api_mode=api_mode,
+        prompt_mode=prompt_mode,
     )
 
 
@@ -221,6 +250,7 @@ def save_config(
     payload = {
         "api_key": config.api_key.strip(),
         "api_mode": normalize_api_mode(config.api_mode),
+        "prompt_mode": normalize_prompt_mode(config.prompt_mode),
         "model": clean_model,
         "thinking_level": normalize_thinking_level(config.thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
@@ -333,6 +363,32 @@ def trim_log_lines(lines: list[str], max_lines: int = MAX_LOG_LINES) -> list[str
     return list(lines[-max_lines:])
 
 
+def next_edit_item_id(items: list[dict[str, Any]]) -> int:
+    """Return max existing edit item id + 1, or 1 when empty."""
+    max_id = 0
+    for item in items:
+        try:
+            max_id = max(max_id, int(item.get("id", 0)))
+        except (TypeError, ValueError):
+            continue
+    return max_id + 1
+
+
+def _copy_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy edit items while preserving positive sticky integer ids."""
+    copied: list[dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        raw_id = item.get("id")
+        try:
+            item_id = int(raw_id)
+            if item_id <= 0:
+                item_id = idx + 1
+        except (TypeError, ValueError):
+            item_id = idx + 1
+        copied.append({"id": item_id, "text": str(item.get("text", ""))})
+    return copied
+
+
 def renumber_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return edit items with sequential 1-based id values."""
     return [{"id": idx + 1, "text": str(item.get("text", ""))} for idx, item in enumerate(items)]
@@ -352,10 +408,11 @@ def split_edit_item_at_cursor(
     before = raw_text[:clamped].rstrip()
     after = raw_text[clamped:].lstrip()
 
-    updated = [{"id": item.get("id", 0), "text": str(item.get("text", ""))} for item in items]
+    updated = _copy_edit_items(items)
+    new_id = next_edit_item_id(updated)
     updated[index]["text"] = before
-    updated.insert(index + 1, {"id": 0, "text": after})
-    return renumber_edit_items(updated), index + 1
+    updated.insert(index + 1, {"id": new_id, "text": after})
+    return updated, index + 1
 
 
 def normalize_pasted_single_line(text: str) -> str:
@@ -368,17 +425,17 @@ def move_edit_item(
     index: int,
     direction: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Move an edit item up (-1) or down (+1) by one slot and renumber 1..N."""
+    """Move an edit item up (-1) or down (+1) by one slot while preserving sticky ids."""
     if direction not in (-1, 1):
         raise ValueError(f"direction must be -1 or 1, got {direction}")
 
-    updated = renumber_edit_items(items)
+    updated = _copy_edit_items(items)
     target = index + direction
     if not (0 <= index < len(updated)) or not (0 <= target < len(updated)):
         return updated, index
 
     updated[index], updated[target] = updated[target], updated[index]
-    return renumber_edit_items(updated), target
+    return updated, target
 
 
 def reorder_edit_item(
@@ -386,8 +443,8 @@ def reorder_edit_item(
     from_index: int,
     to_index: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Move an edit item from from_index to to_index and renumber 1..N."""
-    updated = renumber_edit_items(items)
+    """Move an edit item from from_index to to_index while preserving sticky ids."""
+    updated = _copy_edit_items(items)
     if not updated or not (0 <= from_index < len(updated)):
         return updated, from_index
 
@@ -397,7 +454,7 @@ def reorder_edit_item(
 
     moved = updated.pop(from_index)
     updated.insert(clamped_to, moved)
-    return renumber_edit_items(updated), clamped_to
+    return updated, clamped_to
 
 
 def compute_drop_slot_from_y(pointer_y: float, row_bounds: list[tuple[float, float]]) -> int:
@@ -478,18 +535,18 @@ def merge_edit_items(
     items: list[dict[str, Any]],
     target_index: int,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Merge items[target_index + 1] into items[target_index] and return (items, index, cursor_pos)."""
+    """Merge items[target_index + 1] into items[target_index] while preserving sticky ids."""
     if target_index < 0 or target_index + 1 >= len(items):
         raise IndexError(f"Merge target index out of range: {target_index}")
 
-    updated = renumber_edit_items(items)
+    updated = _copy_edit_items(items)
     merged_text, cursor_pos = smart_join_texts(
         updated[target_index]["text"],
         updated[target_index + 1]["text"],
     )
     updated[target_index]["text"] = merged_text
     updated.pop(target_index + 1)
-    return renumber_edit_items(updated), target_index, cursor_pos
+    return updated, target_index, cursor_pos
 
 
 @dataclass(frozen=True)
@@ -507,7 +564,7 @@ class EditSnapshot:
         selected_row: int = -1,
         cursor_pos: int = 0,
     ) -> "EditSnapshot":
-        normalized = renumber_edit_items(items)
+        normalized = _copy_edit_items(items)
         if not normalized:
             return cls(items=(), selected_row=-1, cursor_pos=0)
         clamped_row = max(0, min(int(selected_row), len(normalized) - 1)) if selected_row >= 0 else -1
@@ -610,15 +667,16 @@ def append_edit_items(
     items: list[dict[str, Any]],
     new_texts: Iterable[str],
 ) -> tuple[list[dict[str, Any]], int]:
-    """Append non-empty text lines to items, renumber 1..N, and return (updated, first_new_idx)."""
+    """Append non-empty text lines with sticky max(id)+1 ids and return (updated, first_new_idx)."""
     clean_lines = [str(t).strip() for t in new_texts if str(t).strip()]
-    base = renumber_edit_items(items)
+    base = _copy_edit_items(items)
     if not clean_lines:
         return base, -1
     first_new_idx = len(base)
-    for line in clean_lines:
-        base.append({"id": 0, "text": line})
-    return renumber_edit_items(base), first_new_idx
+    next_id = next_edit_item_id(base)
+    for offset, line in enumerate(clean_lines):
+        base.append({"id": next_id + offset, "text": line})
+    return base, first_new_idx
 
 
 def map_canvas_rect_to_image_box(

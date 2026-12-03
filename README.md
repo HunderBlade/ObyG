@@ -17,6 +17,7 @@
   - Hỗ trợ cả **Google AI Studio** (`AIza...`, mặc định) và **Vertex AI Express** (`AQ.`) qua dropdown chọn chế độ.
   - Nút **↻ Tải Model** nạp động danh sách model Gemini hỗ trợ tạo nội dung ở luồng nền (có danh sách mặc định dự phòng khi ngoại tuyến hoặc không liệt kê được).
   - **Thinking Level**: Tự động đồng bộ theo năng lực model — đủ 5 mức `minimal`, `low`, `medium`, `high`, `xhigh` (mặc định `high`) cho model hỗ trợ suy luận, hoặc tự khóa ở `none` cho model không hỗ trợ.
+- **Chế độ Prompt (`Prompt Mode`)**: Chọn giữa **Manga (JP / EN)** (mặc định) và **Manga Tiếng Việt (VI)** (đọc đúng trình tự Phải → Trái, Trên → Dưới, tách bóng ghép, giữ chính xác dấu tiếng Việt, chuẩn hóa `ALL CAPS` về sentence case, loại bỏ SFX tiếng Việt & credit nhóm dịch; tự động lưu vào `config.json`, đổi được khi `Pause` và đồng bộ cả Khoanh vùng OCR).
 - **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang vào thư mục project (không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
 - **Re-OCR & Khoanh vùng OCR (Region OCR)**: Nút **Re-OCR** chạy lại 1 click cho trang hiện tại (kèm menu `▾`/chuột phải chọn tạm Model & Thinking Level); nút **✂** (hoặc `Shift + kéo` trên ảnh) cho phép khoanh vùng cắt ảnh gốc full-res, xác nhận rồi nối kết quả vào cuối danh sách `No.`.
 - **Xuất file linh hoạt (`Save`, `Save As`, `Done`, `Hủy`)**: Mặc định gợi ý `<tên_thư_mục>.txt` trong thư mục chương (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu nháp `Save` (`Ctrl+S` / `Ctrl+Shift+S`) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
@@ -78,6 +79,7 @@ uv run ObyG
 | `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
 | `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
 | `+` / `🗑` / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
+| Số `No.` cố định (Sticky `No.`) | Số `No.` bám cố định theo từng dòng khi di chuyển, kéo-thả, xóa, tách hay gộp; dòng mới luôn nhận `max(No.) + 1` (xuất `.txt` theo thứ tự hiển thị từ trên xuống) |
 
 ---
 

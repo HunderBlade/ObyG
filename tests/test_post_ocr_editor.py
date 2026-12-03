@@ -29,8 +29,8 @@ class TestSplitAndPaste(unittest.TestCase):
             updated,
             [
                 {"id": 1, "text": "Xin chào"},
-                {"id": 2, "text": "thế giới"},
-                {"id": 3, "text": "Câu tiếp theo"},
+                {"id": 3, "text": "thế giới"},
+                {"id": 2, "text": "Câu tiếp theo"},
             ],
         )
 
@@ -90,14 +90,14 @@ class TestMoveArrowsRegression(unittest.TestCase):
         self.assertEqual(new_idx_up, 0)
         self.assertEqual(
             moved_up,
-            [{"id": 1, "text": "B"}, {"id": 2, "text": "A"}, {"id": 3, "text": "C"}],
+            [{"id": 2, "text": "B"}, {"id": 1, "text": "A"}, {"id": 3, "text": "C"}],
         )
 
         moved_down, new_idx_down = ocr_engine.move_edit_item(moved_up, 1, 1)
         self.assertEqual(new_idx_down, 2)
         self.assertEqual(
             moved_down,
-            [{"id": 1, "text": "B"}, {"id": 2, "text": "C"}, {"id": 3, "text": "A"}],
+            [{"id": 2, "text": "B"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}],
         )
 
         at_top, idx_top = ocr_engine.move_edit_item(items, 0, -1)
@@ -333,7 +333,7 @@ class TestSmartMergeAndReorder(unittest.TestCase):
         updated, target_idx, cursor_pos = ocr_engine.merge_edit_items(items, 0)
         self.assertEqual(target_idx, 0)
         self.assertEqual(cursor_pos, 6)
-        self.assertEqual(updated, [{"id": 1, "text": "Hello world"}, {"id": 2, "text": "Next"}])
+        self.assertEqual(updated, [{"id": 1, "text": "Hello world"}, {"id": 3, "text": "Next"}])
 
         with self.assertRaises(IndexError):
             ocr_engine.merge_edit_items(items, -1)
@@ -351,14 +351,14 @@ class TestSmartMergeAndReorder(unittest.TestCase):
         self.assertEqual(new_idx, 2)
         self.assertEqual(
             moved_down,
-            [{"id": 1, "text": "B"}, {"id": 2, "text": "C"}, {"id": 3, "text": "A"}, {"id": 4, "text": "D"}],
+            [{"id": 2, "text": "B"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}, {"id": 4, "text": "D"}],
         )
 
         moved_up, new_idx2 = ocr_engine.reorder_edit_item(moved_down, 3, 1)
         self.assertEqual(new_idx2, 1)
         self.assertEqual(
             moved_up,
-            [{"id": 1, "text": "B"}, {"id": 2, "text": "D"}, {"id": 3, "text": "C"}, {"id": 4, "text": "A"}],
+            [{"id": 2, "text": "B"}, {"id": 4, "text": "D"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}],
         )
 
         same, same_idx = ocr_engine.reorder_edit_item(items, 1, 1)
@@ -622,6 +622,65 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         same, empty_idx = ocr_engine.append_edit_items(base, ["", "   "])
         self.assertEqual(empty_idx, -1)
         self.assertEqual(same, base)
+
+        gapped = [{"id": 1, "text": "One"}, {"id": 3, "text": "Three"}]
+        appended, gap_idx = ocr_engine.append_edit_items(gapped, ["Four", "Five"])
+        self.assertEqual(gap_idx, 2)
+        self.assertEqual(
+            appended,
+            [
+                {"id": 1, "text": "One"},
+                {"id": 3, "text": "Three"},
+                {"id": 4, "text": "Four"},
+                {"id": 5, "text": "Five"},
+            ],
+        )
+
+    def test_next_edit_item_id_and_sticky_no_end_to_end_sequence(self) -> None:
+        self.assertEqual(ocr_engine.next_edit_item_id([]), 1)
+        self.assertEqual(ocr_engine.next_edit_item_id([{"id": 1, "text": "a"}, {"id": 3, "text": "c"}]), 4)
+
+        items = [
+            {"id": 1, "text": "Line 1"},
+            {"id": 2, "text": "Line 2"},
+            {"id": 3, "text": "Line 3A Line 3B"},
+        ]
+        history = ocr_engine.EditPageHistory(max_steps=50)
+
+        # Move 3 up to front: [3, 1, 2]
+        history.push(ocr_engine.EditSnapshot.from_items(items, selected_row=2, cursor_pos=0))
+        items, _ = ocr_engine.reorder_edit_item(items, 2, 0)
+        self.assertEqual([x["id"] for x in items], [3, 1, 2])
+
+        # Delete 1: [3, 2]
+        items.pop(1)
+        self.assertEqual([x["id"] for x in items], [3, 2])
+
+        # Add new line: [3, 2, 4]
+        items.append({"id": ocr_engine.next_edit_item_id(items), "text": "Line 4"})
+        self.assertEqual([x["id"] for x in items], [3, 2, 4])
+
+        # Split line 3: [3, 5, 2, 4]
+        items, _ = ocr_engine.split_edit_item_at_cursor(items, 0, len("Line 3A "))
+        self.assertEqual([x["id"] for x in items], [3, 5, 2, 4])
+        history.push(ocr_engine.EditSnapshot.from_items(items, selected_row=1, cursor_pos=0))
+
+        # Merge 2 into 5: [3, 5, 4]
+        items, _, _ = ocr_engine.merge_edit_items(items, 1)
+        self.assertEqual([x["id"] for x in items], [3, 5, 4])
+        history.push(ocr_engine.EditSnapshot.from_items(items, selected_row=1, cursor_pos=0))
+
+        # Undo/Redo preserves sticky IDs
+        prev = history.undo()
+        self.assertIsNotNone(prev)
+        self.assertEqual([x["id"] for x in prev.to_items()], [3, 5, 2, 4])
+        redone = history.redo()
+        self.assertIsNotNone(redone)
+        self.assertEqual([x["id"] for x in redone.to_items()], [3, 5, 4])
+
+        # Export writes strictly in display order without No. prefixes
+        exported = ocr_engine.format_chapter_export_text([Path("001.png")], {0: items})
+        self.assertEqual(exported, "/001.png\nLine 3A\nLine 3B Line 2\nLine 4\n")
 
     def test_map_canvas_rect_to_image_box_across_zoom_offset_and_bounds(self) -> None:
         # 50% zoom: displayed 500x400 for orig 1000x800, offset (20, 10)

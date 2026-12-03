@@ -288,6 +288,20 @@ class TestOcrBatchRunner(unittest.TestCase):
                         f"Unexpected interleaved log line: {line!r}",
                     )
 
+    def test_get_ocr_prompt_routes_jp_en_and_vi_for_page_and_region(self) -> None:
+        from ObyG import app as obyg_app
+
+        self.assertIs(obyg_app.get_ocr_prompt("manga_jp_en", is_region=False), obyg_app.PROMPT)
+        self.assertIs(obyg_app.get_ocr_prompt("manga_jp_en", is_region=True), obyg_app.REGION_OCR_PROMPT)
+        self.assertIs(obyg_app.get_ocr_prompt("manga_vi", is_region=False), obyg_app.PROMPT_VI)
+        self.assertIs(obyg_app.get_ocr_prompt("manga_vi", is_region=True), obyg_app.REGION_OCR_PROMPT_VI)
+        self.assertIs(obyg_app.get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), obyg_app.PROMPT_VI)
+        self.assertIs(obyg_app.get_ocr_prompt("invalid", is_region=False), obyg_app.PROMPT)
+
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
+        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)", src)
+
 
 if __name__ == "__main__":
     unittest.main()
