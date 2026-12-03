@@ -11,7 +11,7 @@
 
 ## Tính năng chính
 
-- **Xử lý đa luồng (`Threads: 1–4`, mặc định `2`)**: Chạy song song nhiều trang ảnh trong một chương nhưng luôn đảm bảo tệp xuất `chapter_ocr.txt` và màn hình chỉnh sửa giữ đúng thứ tự tự nhiên `1 → N` (natural sort).
+- **Xử lý đa luồng (`Threads: 1–4`, mặc định `2`)**: Chạy song song nhiều trang ảnh trong một chương nhưng luôn đảm bảo tệp xuất `<tên_thư_mục>.txt` (mặc định theo tên thư mục chương, dự phòng `chapter_ocr.txt`) và màn hình chỉnh sửa giữ đúng thứ tự tự nhiên `1 → N` (natural sort).
 - **Hỗ trợ lô lớn `<= 200` ảnh**: Vận hành ổn định tới 200 ảnh/lô (hiển thị hộp thoại xác nhận nếu nạp `> 200` ảnh). Tắt tự động nạp lại ảnh xem trước trong lúc đang OCR (vẫn chuyển trang thủ công bằng `<` / `>` và mở đầy đủ khi vào Edit Mode), đồng thời giới hạn vùng nhật ký tối đa `500` dòng để giữ giao diện mượt.
 - **Hỗ trợ hai chế độ API & tải model động**:
   - Hỗ trợ cả **Google AI Studio** (`AIza...`, mặc định) và **Vertex AI Express** (`AQ.`) qua dropdown chọn chế độ.
@@ -21,13 +21,13 @@
 - **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang vào thư mục project (không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
 - **Re-OCR & Khoanh vùng OCR (Region OCR)**: Nút **Re-OCR** chạy lại 1 click cho trang hiện tại (kèm menu `▾`/chuột phải chọn tạm Model & Thinking Level); nút **✂** (hoặc `Shift + kéo` trên ảnh) cho phép khoanh vùng cắt ảnh gốc full-res, xác nhận rồi nối kết quả vào cuối danh sách `No.`.
 - **Xuất file linh hoạt (`Save`, `Save As`, `Done`, `Hủy`)**: Mặc định gợi ý `<tên_thư_mục>.txt` trong thư mục chương (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu nháp `Save` (`Ctrl+S` / `Ctrl+Shift+S`) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
-- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`.
+- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
   - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`), phóng to/thu nhỏ ảnh xem trước.
   - Tự động chọn dòng đầu tiên (`No. 1`), hỗ trợ điều hướng phím `↑` / `↓` với con trỏ ở đầu dòng (giữ nguyên vị trí nhấp chuột khi click trực tiếp vào văn bản).
   - Nhấn `Enter` tại bất kỳ vị trí con trỏ nào để tách thành ô mới ngay bên dưới; dán văn bản nhiều dòng tự gộp thành một dòng.
-  - Sắp xếp thứ tự dòng (`↑` / `↓`), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất `chapter_ocr.txt`.
+  - Sắp xếp thứ tự dòng (kéo-thả trên cột `No.`, `↑` / `↓`), giữ số `No.` cố định (Sticky `No.`), Undo/Redo, gộp dòng thông minh (Smart Merge), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất tệp `.txt`.
 - **Định dạng ảnh hỗ trợ**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`, `.heic`.
 
 ---
@@ -53,11 +53,11 @@ uv run ObyG
 
 *(Hoặc chạy tương đương bằng `uv run python -m ObyG`)*
 
-1. Nhập **API Key** (`AIza...` hoặc `AQ.`), chọn **Chế độ API** (`Google AI Studio` hoặc `Vertex AI Express`), nhấn **↻ Tải Model** nếu muốn làm mới danh sách model, rồi chọn **Model**, **Thinking Level** và **Threads**.
-2. Kéo-thả thư mục chứa ảnh chương truyện (hoặc chọn **Chọn thư mục** / **Chọn ảnh**).
+1. Nhập **API Key** (`AIza...` hoặc `AQ.`), chọn **Chế độ API** (`Google AI Studio` hoặc `Vertex AI Express`), nhấn **↻ Tải Model** nếu muốn làm mới danh sách model, rồi chọn **Model**, **Thinking Level**, **Prompt Mode** và **Threads**.
+2. Kéo-thả thư mục chứa ảnh chương truyện (hoặc chọn **Chọn Thư Mục** / **Chọn File Ảnh**).
 3. Nhấn **Start OCR** để chạy; có thể **Pause**, điều chỉnh cấu hình và **Resume** bất kỳ lúc nào.
 4. Sau khi hoàn tất, ứng dụng tự mở màn hình **Edit Mode** để rà soát từng dòng văn bản bên cạnh ảnh gốc.
-5. Nhấn **Hoàn tất & Lưu** để xuất kết quả sạch ra tệp `chapter_ocr.txt` trong thư mục chương truyện.
+5. Nhấn **Done** để xuất kết quả sạch ra tệp `<tên_thư_mục>.txt` trong thư mục chương truyện (hoặc dùng **Save** / `Ctrl+S` để lưu nháp mà không thoát Edit Mode).
 
 ### Thao tác nhanh trong màn hình chỉnh sửa
 
@@ -89,10 +89,10 @@ Cài đặt dependency nhóm `build` và đóng gói bằng PyInstaller:
 
 ```powershell
 uv sync --extra build
-uv run pyinstaller ObyG.spec
+uv run pyinstaller ObyG.spec --clean --noconfirm
 ```
 
-Tệp thực thi sau khi build sẽ nằm tại `dist/ObyG.exe`.
+Tệp thực thi độc lập sau khi build sẽ nằm tại `dist/ObyG.exe` (đã được loại trừ khỏi Git qua `.gitignore`, phù hợp để đính kèm vào **GitHub Releases**). Khi chạy, ứng dụng lưu cấu hình và checkpoint tại thư mục `ObyG_Data/` ngay cạnh thư mục làm việc hiện tại.
 
 ---
 

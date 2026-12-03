@@ -18,6 +18,8 @@ dist/
 # Runtime user data & secrets (API keys)
 ObyG_Data/
 **/ObyG_Data/
+Manga_OCR_Data/
+**/Manga_OCR_Data/
 .ObyG_checkpoint.json
 **/.ObyG_checkpoint.json
 *.ObyG_checkpoint.tmp
@@ -27,6 +29,8 @@ chapter_ocr.txt
 
 # Internal specs & agent artifacts
 specs/
+.specs
+.specs/
 .archify/
 .specify/
 docs/superpowers/
