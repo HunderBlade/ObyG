@@ -141,8 +141,9 @@ class TestToolbarAndExport(unittest.TestCase):
 
 
 class _FakeWidget:
-    def __init__(self) -> None:
+    def __init__(self, text: str | None = None) -> None:
         self.fg_color = None
+        self.text = text
         self.focus_count = 0
         self.selection_cleared = 0
         self.icursor_calls: list[int] = []
@@ -152,6 +153,8 @@ class _FakeWidget:
     def configure(self, **kwargs) -> None:
         if "fg_color" in kwargs:
             self.fg_color = kwargs["fg_color"]
+        if "text" in kwargs:
+            self.text = kwargs["text"]
 
     def focus_set(self) -> None:
         self.focus_count += 1
@@ -452,19 +455,21 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         app.selected_row_index = 0 if texts else -1
         app.edit_rows = [
             {
+                "id": i + 1,
                 "frame": _FakeWidget(),
-                "lbl": _FakeWidget(),
+                "lbl": _FakeWidget(text=str(i + 1)),
                 "entry": _FakeEditEntry(text=t, cursor=0),
             }
-            for t in texts
+            for i, t in enumerate(texts)
         ]
 
         def fake_populate(idx: int, select_default: bool = True) -> None:
             items = app.ocr_results.get(idx, [])
             app.edit_rows = [
                 {
+                    "id": int(it["id"]),
                     "frame": _FakeWidget(),
-                    "lbl": _FakeWidget(),
+                    "lbl": _FakeWidget(text=str(it["id"])),
                     "entry": _FakeEditEntry(text=it["text"], cursor=0),
                 }
                 for it in items
@@ -561,6 +566,49 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
 
         app.undo_edit()
         self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
+
+    def test_multiple_drag_reorders_preserve_sticky_ids_and_undo_redo(self) -> None:
+        app, _ = self._make_headless_editor(["A", "B", "C", "D", "E"])
+
+        # Drag #1: move row 4 (id=5, "E") to index 0 -> [5, 1, 2, 3, 4]
+        app.reorder_row_to(4, 0)
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 2, 3, 4])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "B", "C", "D"])
+        self.assertEqual([r["id"] for r in app.edit_rows], [5, 1, 2, 3, 4])
+        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "1", "2", "3", "4"])
+
+        # Drag #2: move row 2 (id=2, "B") to index 4 -> [5, 1, 3, 4, 2]
+        app.reorder_row_to(2, 4)
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 3, 4, 2])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "C", "D", "B"])
+        self.assertEqual([r["id"] for r in app.edit_rows], [5, 1, 3, 4, 2])
+        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "1", "3", "4", "2"])
+
+        # Drag #3: move row 3 (id=4, "D") to index 1 -> [5, 4, 1, 3, 2]
+        app.reorder_row_to(3, 1)
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 4, 1, 3, 2])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
+        self.assertEqual([r["id"] for r in app.edit_rows], [5, 4, 1, 3, 2])
+        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "4", "1", "3", "2"])
+
+        # Undo 3 times restores each intermediate sticky ID order
+        app.undo_edit()
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 3, 4, 2])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "C", "D", "B"])
+
+        app.undo_edit()
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 2, 3, 4])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "B", "C", "D"])
+
+        app.undo_edit()
+        self.assertEqual([x["id"] for x in app.ocr_results[0]], [1, 2, 3, 4, 5])
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["A", "B", "C", "D", "E"])
+
+        # Redo 3 times restores back to [5, 4, 1, 3, 2]
+        for expected_ids in ([5, 1, 2, 3, 4], [5, 1, 3, 4, 2], [5, 4, 1, 3, 2]):
+            app.redo_edit()
+            self.assertEqual([x["id"] for x in app.ocr_results[0]], expected_ids)
+        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
 
     def test_obyg_wires_undo_merge_shortcuts_and_no_merge_button(self) -> None:
         src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")

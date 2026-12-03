@@ -1316,6 +1316,7 @@ class ObyGApp(DnDCTk):
         self.ocr_results[self.current_img_index] = updated
         if len(self.edit_rows) == len(updated):
             for i, row in enumerate(self.edit_rows):
+                row["id"] = int(updated[i]["id"])
                 row["lbl"].configure(text=str(updated[i]["id"]))
                 entry = row["entry"]
                 new_text = updated[i]["text"]
