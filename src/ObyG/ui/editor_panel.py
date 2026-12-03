@@ -47,6 +47,7 @@ class EditorPanelMixin:
         widget.bind("<Control-Down>", lambda e: self._on_shortcut_move_down())
         widget.bind("<Control-Delete>", lambda e: self._on_shortcut_delete_box(e))
         widget.bind("<Control-KP_Delete>", lambda e: self._on_shortcut_delete_box(e))
+        widget.bind("<Control-BackSpace>", lambda e: self._on_shortcut_delete_box(e))
         widget.bind("<Control-Left>", lambda e: self._on_shortcut_prev_page())
         widget.bind("<Control-Right>", lambda e: self._on_shortcut_next_page())
         widget.bind("<Control-s>", lambda e: self._on_shortcut_save_draft())
@@ -419,7 +420,7 @@ class EditorPanelMixin:
         entry.bind("<Return>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
-        entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r))
+        entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r, e))
         entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r, e))
         self._bind_edit_shortcuts_to_widget(entry)
 
@@ -592,7 +593,14 @@ class EditorPanelMixin:
         self.select_row(merged_idx, cursor_pos=cursor_pos)
         self._record_structural_snapshot()
 
-    def handle_smart_merge_backspace(self, row_data):
+    def handle_smart_merge_backspace(self, row_data, event=None):
+        if event is not None:
+            try:
+                event_state = int(getattr(event, "state", 0))
+            except (TypeError, ValueError):
+                event_state = 0
+            if event_state & 0x0004:
+                return self._on_shortcut_delete_box(event, fallback_row=row_data)
         try:
             idx = self.edit_rows.index(row_data)
         except ValueError:

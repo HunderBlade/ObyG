@@ -675,6 +675,7 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             "<Control-Up>",
             "<Control-Down>",
             "<Control-Delete>",
+            "<Control-BackSpace>",
             "<Control-Left>",
             "<Control-Right>",
             "<BackSpace>",
@@ -895,6 +896,7 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         self.assertIn("<Control-Down>", bind_src)
         self.assertIn("<Control-Delete>", bind_src)
         self.assertIn("<Control-KP_Delete>", bind_src)
+        self.assertIn("<Control-BackSpace>", bind_src)
         self.assertNotIn("<Alt-Up>", bind_src)
         self.assertNotIn("<Alt-Down>", bind_src)
         self.assertNotIn("<Alt-Delete>", bind_src)
@@ -1111,6 +1113,68 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         )
         self.assertEqual(host.ocr_results[0], [])
         self.assertEqual(host.selected_row_index, -1)
+
+    def test_ctrl_backspace_deletes_row_and_plain_backspace_smart_merges(self) -> None:
+        from types import SimpleNamespace
+        from ObyG.ui import editor_panel
+
+        class _FakeInner:
+            def __init__(self, cursor_pos: int) -> None:
+                self._cursor_pos = cursor_pos
+
+            def selection_present(self) -> bool:
+                return False
+
+            def index(self, _where) -> int:
+                return self._cursor_pos
+
+        class _FakeEntry:
+            def __init__(self, text: str, cursor_pos: int) -> None:
+                self._entry = _FakeInner(cursor_pos)
+                self._text = text
+
+            def get(self) -> str:
+                return self._text
+
+        class _Host:
+            is_edit_mode = True
+            is_reocr_running = False
+            selected_row_index = 0
+
+            def __init__(self) -> None:
+                self.edit_rows = [
+                    {"entry": _FakeEntry("first", 0)},
+                    {"entry": _FakeEntry("second", 0)},
+                ]
+                self.deleted_indices: list[int] = []
+                self.merged_indices: list[int] = []
+
+            def _on_shortcut_delete_box(self, event=None, fallback_row=None):
+                return editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+                    self, event=event, fallback_row=fallback_row
+                )
+
+            def delete_box(self) -> None:
+                self.deleted_indices.append(self.selected_row_index)
+
+            def _perform_smart_merge(self, target_index: int) -> None:
+                self.merged_indices.append(target_index)
+
+        host = _Host()
+        # Ctrl+Backspace at cursor 0 on row 1 deletes row 1 instead of smart-merging into row 0
+        res_ctrl_bs = editor_panel.EditorPanelMixin.handle_smart_merge_backspace(
+            host, host.edit_rows[1], event=SimpleNamespace(widget=host.edit_rows[1]["entry"]._entry, state=0x0004)
+        )
+        self.assertEqual(res_ctrl_bs, "break")
+        self.assertEqual(host.deleted_indices, [1])
+        self.assertEqual(host.merged_indices, [])
+
+        # Plain Backspace (state=0) at cursor 0 on row 1 preserves Smart Merge into row 0
+        res_plain_bs = editor_panel.EditorPanelMixin.handle_smart_merge_backspace(
+            host, host.edit_rows[1], event=SimpleNamespace(widget=host.edit_rows[1]["entry"]._entry, state=0)
+        )
+        self.assertEqual(res_plain_bs, "break")
+        self.assertEqual(host.merged_indices, [0])
 
 
 if __name__ == "__main__":
