@@ -53,6 +53,7 @@ from ObyG.core.config import (
     normalize_num_threads,
     normalize_prompt_mode,
     normalize_thinking_level,
+    resolve_data_dir,
     save_checkpoint,
     save_config,
 )
@@ -99,6 +100,7 @@ from ObyG.core.gemini_client import (
     detect_api_provider,
     fetch_available_models,
     filter_and_sort_models,
+    format_friendly_api_error,
     is_fatal_api_error,
     is_vertex_express_key,
 )
@@ -239,6 +241,7 @@ __all__ = [
     "filter_and_sort_models",
     "format_chapter_export_text",
     "format_duration",
+    "format_friendly_api_error",
     "format_page_export_lines",
     "format_progress_status",
     "get_default_selected_row",
@@ -275,6 +278,7 @@ __all__ = [
     "render_boxes_overlay",
     "renumber_edit_items",
     "reorder_edit_item",
+    "resolve_data_dir",
     "save_checkpoint",
     "save_config",
     "smart_join_texts",

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Callable
 
 MIN_THREADS = 1
@@ -41,7 +42,19 @@ MAX_LOG_LINES = 500
 CHECKPOINT_FILENAME = ".ObyG_checkpoint.json"
 CHECKPOINT_VERSION = 1
 
-BASE_DIR = Path(os.getcwd()) / "ObyG_Data"
+def resolve_data_dir(
+    is_frozen: bool | None = None,
+    local_appdata: str | None = None,
+) -> Path:
+    """Return %LOCALAPPDATA%\\ObyG\\ObyG_Data when frozen (.exe), else cwd/ObyG_Data."""
+    frozen = bool(getattr(sys, "frozen", False)) if is_frozen is None else bool(is_frozen)
+    if frozen:
+        base_local = local_appdata or os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base_local) / "ObyG" / "ObyG_Data"
+    return Path(os.getcwd()) / "ObyG_Data"
+
+
+BASE_DIR = resolve_data_dir()
 CONFIG_FILE = BASE_DIR / "config.json"
 CHECKPOINTS_DIR = BASE_DIR / "checkpoints"
 

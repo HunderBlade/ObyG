@@ -57,6 +57,26 @@ from ObyG.ui.theme import (
 )
 
 
+LOG_COLOR_SUCCESS = "#4ade80"
+LOG_COLOR_WARN = "#facc15"
+LOG_COLOR_ERROR = "#f87171"
+LOG_COLOR_MUTED = "#94a3b8"
+
+
+def classify_log_level(message: str) -> str:
+    """Classify a log line into 'error', 'warn', 'success', 'muted', or 'info'."""
+    text = str(message or "")
+    if "FATAL" in text or "❌" in text:
+        return "error"
+    if "⚠️" in text:
+        return "warn"
+    if "✓" in text or "✅" in text:
+        return "success"
+    if "⏳" in text:
+        return "muted"
+    return "info"
+
+
 class SettingsPanelMixin:
     """Mixin for main setup UI, API/model/prompt settings, logging, and file/folder loading."""
 
@@ -296,8 +316,40 @@ class SettingsPanelMixin:
         self.progress_bar.pack(fill="x")
         self.progress_bar.set(0)
 
+        self.frame_log_header = ctk.CTkFrame(self.frame_setup, fg_color="transparent")
+        self.frame_log_header.pack(fill="x", pady=(0, 4))
+        self.lbl_log_title = ctk.CTkLabel(self.frame_log_header, text="NHẬT KÝ XỬ LÝ", font=(FONT_FAMILY_UI, 11, "bold"), text_color=TEXT_MUTED)
+        self.lbl_log_title.pack(side="left")
+        self.btn_clear_log = ctk.CTkButton(
+            self.frame_log_header,
+            text="Xóa",
+            width=48,
+            height=22,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=(FONT_FAMILY_UI, 11),
+            command=self.clear_log,
+        )
+        self.btn_clear_log.pack(side="right")
+        self.btn_copy_log = ctk.CTkButton(
+            self.frame_log_header,
+            text="Copy log",
+            width=72,
+            height=22,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=(FONT_FAMILY_UI, 11),
+            command=self.copy_log_to_clipboard,
+        )
+        self.btn_copy_log.pack(side="right", padx=(0, 6))
+
         self.textbox = ctk.CTkTextbox(self.frame_setup, font=("Consolas", 12), fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, state="disabled")
         self.textbox.pack(expand=True, fill="both")
+        self._configure_log_tags()
 
         # === KHUNG 2: CHỈNH SỬA DẠNG DANH SÁCH ===
         self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
@@ -524,11 +576,46 @@ class SettingsPanelMixin:
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 
+    def _configure_log_tags(self) -> None:
+        inner = getattr(self.textbox, "_textbox", None)
+        if inner is None:
+            return
+        try:
+            inner.tag_configure("success", foreground=LOG_COLOR_SUCCESS)
+            inner.tag_configure("warn", foreground=LOG_COLOR_WARN)
+            inner.tag_configure("error", foreground=LOG_COLOR_ERROR)
+            inner.tag_configure("muted", foreground=LOG_COLOR_MUTED)
+            inner.tag_configure("info", foreground=TEXT_MAIN)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def copy_log_to_clipboard(self) -> None:
+        try:
+            content = self.textbox.get("1.0", "end-1c").strip()
+            self.clipboard_clear()
+            if content:
+                self.clipboard_append(content)
+            if hasattr(self, "btn_copy_log"):
+                self.btn_copy_log.configure(text="Đã copy ✓")
+                self.after(1500, lambda: self.btn_copy_log.configure(text="Copy log") if hasattr(self, "btn_copy_log") else None)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def clear_log(self) -> None:
+        self.textbox.configure(state="normal")
+        self.textbox.delete("1.0", tk.END)
+        self.textbox.configure(state="disabled")
+
     def _append_log(self, message, clear=False):
         self.textbox.configure(state="normal")
         if clear:
             self.textbox.delete("1.0", tk.END)
-        self.textbox.insert(tk.END, message + "\n")
+        tag = classify_log_level(message)
+        inner = getattr(self.textbox, "_textbox", None)
+        if inner is not None:
+            inner.insert(tk.END, message + "\n", (tag,))
+        else:
+            self.textbox.insert(tk.END, message + "\n")
         total_lines = int(self.textbox.index("end-1c").split(".")[0])
         if total_lines > MAX_LOG_LINES:
             excess = total_lines - MAX_LOG_LINES

@@ -24,7 +24,7 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
-from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message
+from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message, format_friendly_api_error
 
 
 @dataclass(frozen=True)
@@ -158,6 +158,7 @@ class OcrBatchRunner:
         self._batch_start_time = 0.0
         self._fatal_error: Exception | None = None
         self._finished_notified = False
+        self._last_checkpoint_error: str | None = None
         self._threads: list[threading.Thread] = []
 
     @staticmethod
@@ -187,6 +188,11 @@ class OcrBatchRunner:
     def _log(self, msg: str) -> None:
         if self._on_log is not None:
             self._on_log(msg)
+
+    def _log_checkpoint_error(self, msg: str) -> None:
+        if msg != self._last_checkpoint_error:
+            self._last_checkpoint_error = msg
+            self._log(msg)
 
     def _spawn_worker(self) -> None:
         self._live_workers += 1
@@ -315,8 +321,9 @@ class OcrBatchRunner:
                 self._pending.clear()
                 self._desired_workers = 0
                 notify_cb = self._on_fatal_error
+        friendly = format_friendly_api_error(exc, self._config.api_key)
         self._pause_event.set()
-        self._log(f"\nFATAL ERROR: {exc}")
+        self._log(f"\n❌ Lỗi nghiêm trọng (FATAL): {friendly}")
         if notify_cb is not None:
             notify_cb(exc)
         self._done_event.set()
@@ -364,10 +371,10 @@ class OcrBatchRunner:
                         attempt += 1
                         wait_time = min(2 ** attempt, self._max_retry_delay)
                         current_elapsed = time.time() - self._batch_start_time
-                        err_msg = _sanitize_error_message(exc, cfg_snapshot.api_key)
+                        err_msg = format_friendly_api_error(exc, cfg_snapshot.api_key)
                         self._log(
                             f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
-                            f"⚠️ Gặp lỗi OCR ảnh {task.filename}! Đang retry lại (lần {attempt}) sau {wait_time}s... [{err_msg}]"
+                            f"⚠️ Lỗi OCR ảnh {task.filename} — retry lần {attempt} sau {wait_time}s ({err_msg})"
                         )
                         self._interruptible_sleep(wait_time)
 
@@ -401,7 +408,7 @@ class OcrBatchRunner:
                     active_now = min(self._desired_workers, self._live_workers)
                     if self._checkpoint_file is not None:
                         cp_pages = {res.filename: res.items for res in self._results.values()}
-                        save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log)
+                        save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log_checkpoint_error)
                     if self._completed_count == self._total and not self._finished_notified:
                         self._finished_notified = True
                         is_batch_done = True
@@ -434,11 +441,21 @@ class OcrBatchRunner:
                 no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
                 self._log(
                     f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
-                    f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}\n"
-                    + ("-" * 60)
+                    f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}"
                 )
 
                 if is_batch_done:
+                    if results_snapshot is not None:
+                        total_retries = sum(r.attempts for r in results_snapshot.values())
+                        empty_pages = sum(
+                            1 for r in results_snapshot.values()
+                            if not any(str(it.get("text", "")).strip() for it in r.items)
+                        )
+                        self._log(
+                            f"[DONE | {format_duration(end_elapsed)}] ✅ Hoàn tất lô: "
+                            f"{len(results_snapshot)}/{self._total} trang "
+                            f"| Retry: {total_retries} | Trang trống: {empty_pages}"
+                        )
                     if self._checkpoint_file is not None and self._clear_on_complete:
                         clear_checkpoint(self._checkpoint_file, on_error=self._log)
                     if complete_cb is not None and results_snapshot is not None:

@@ -139,9 +139,46 @@ def is_fatal_api_error(exc: Exception) -> bool:
     return any(re.search(rf"\b{code}\b", upper_msg) for code in _FATAL_STATUS_CODES)
 
 
-def _sanitize_error_message(exc: Exception, api_key: str) -> str:
+def _sanitize_error_message(exc: Exception | str, api_key: str) -> str:
     """Redact API key from exception text and keep first line concise."""
     first_line = str(exc).split("\n")[0]
     if api_key:
         first_line = first_line.replace(api_key, "***")
     return first_line[:220]
+
+
+def format_friendly_api_error(exc: Exception | str, api_key: str = "") -> str:
+    """Format API or network exceptions into concise, redacted Vietnamese messages."""
+    sanitized = _sanitize_error_message(exc, api_key).strip()
+    lower = sanitized.lower()
+
+    if "503" in lower or "unavailable" in lower or "high demand" in lower or "overloaded" in lower:
+        return "503 Máy chủ Gemini đang quá tải tạm thời"
+    if "429" in lower or "resource_exhausted" in lower or "rate limit" in lower or "quota" in lower:
+        return "429 Vượt giới hạn tốc độ / hạn mức (Rate limit)"
+    if (
+        "401" in lower
+        or "403" in lower
+        or "api_key_invalid" in lower
+        or "permission_denied" in lower
+        or "unauthenticated" in lower
+    ):
+        return "401/403 API Key không hợp lệ hoặc bị từ chối quyền"
+    if "404" in lower or "not_found" in lower:
+        return "404 Model không tồn tại hoặc không khả dụng"
+    if "400" in lower or "invalid_argument" in lower:
+        return "400 Yêu cầu không hợp lệ (kiểm tra Model / Thinking Level / Chế độ API)"
+    if (
+        "timeout" in lower
+        or "timed out" in lower
+        or "connection" in lower
+        or "ssl" in lower
+        or "network" in lower
+        or "getaddrinfo" in lower
+    ):
+        return "Lỗi kết nối mạng / Timeout"
+
+    match = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", sanitized)
+    if match:
+        return match.group(1).strip()[:180]
+    return sanitized or "Lỗi không xác định"
