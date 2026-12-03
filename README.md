@@ -102,10 +102,24 @@ Tệp thực thi sau khi build sẽ nằm tại `dist/ObyG.exe`.
 ObyG/
 ├── src/
 │   └── ObyG/
-│       ├── __init__.py # Khai báo package ObyG
-│       ├── __main__.py # Entrypoint cho `python -m ObyG` & PyInstaller
-│       ├── app.py      # Giao diện desktop (CustomTkinter + tkinterdnd2) & điều phối luồng UI
-│       └── engine.py   # Engine xử lý lô đa luồng, checkpoint, config, client Gemini & helper
+│       ├── __init__.py       # Khai báo package ObyG
+│       ├── __main__.py       # Entrypoint cho `python -m ObyG` & PyInstaller
+│       ├── app.py            # Lớp vỏ ObyGApp (kế thừa Mixins) & facade re-export
+│       ├── engine.py         # Facade re-export public API từ ObyG.core.*
+│       ├── core/             # Tầng logic thuần (không phụ thuộc Tkinter)
+│       │   ├── config.py
+│       │   ├── gemini_client.py
+│       │   ├── prompts.py
+│       │   ├── image_utils.py
+│       │   ├── export.py
+│       │   ├── editor_state.py
+│       │   └── batch_runner.py
+│       └── ui/               # Tầng giao diện CustomTkinter / Tkinter (Theme & Mixins)
+│           ├── theme.py
+│           ├── settings_panel.py
+│           ├── preview_crop.py
+│           ├── editor_panel.py
+│           └── ocr_workflow.py
 ├── ObyG.spec           # Cấu hình đóng gói PyInstaller cho Windows
 ├── pyproject.toml      # Khai báo metadata & dependencies (uv)
 ├── uv.lock             # Lockfile phiên bản thư viện

@@ -1,0 +1,458 @@
+"""Multi-threaded batch OCR runner and progress/ETA formatting helpers."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+
+from ObyG.core.config import (
+    DEFAULT_MAX_RETRY_DELAY_SEC,
+    DEFAULT_MODEL,
+    DEFAULT_REQUEST_DELAY_SEC,
+    MAX_LOG_LINES,
+    RuntimeBatchConfig,
+    SLEEP_SLICE_SEC,
+    THINKING_UNSUPPORTED_LABEL,
+    clear_checkpoint,
+    normalize_api_mode,
+    normalize_num_threads,
+    normalize_prompt_mode,
+    normalize_thinking_level,
+    save_checkpoint,
+)
+from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message
+
+
+@dataclass(frozen=True)
+class PageTask:
+    """Single image OCR unit queued for processing."""
+
+    page_index: int
+    image_path: Path
+    filename: str
+
+
+@dataclass(frozen=True)
+class PageResult:
+    """Completed OCR output for a single page."""
+
+    page_index: int
+    filename: str
+    items: list[dict[str, Any]]
+    attempts: int
+    elapsed_sec: float
+
+
+@dataclass(frozen=True)
+class ProgressSnapshot:
+    """Real-time batch progress snapshot including session-based ETA."""
+
+    completed_total: int
+    total: int
+    completed_in_session: int
+    active_threads: int
+    elapsed_sec: float
+    eta_sec: float | None
+
+
+def format_duration(seconds: float) -> str:
+    """Format elapsed seconds as MMmSSs."""
+    total_secs = max(0, int(seconds))
+    mins = total_secs // 60
+    secs = total_secs % 60
+    return f"{mins:02d}m{secs:02d}s"
+
+
+def estimate_remaining_seconds(
+    completed_in_session: int,
+    remaining_pages: int,
+    elapsed_sec: float,
+) -> float | None:
+    """Estimate remaining seconds from current-session throughput."""
+    if completed_in_session <= 0 or remaining_pages <= 0:
+        return 0.0 if remaining_pages <= 0 and completed_in_session > 0 else None
+    avg_per_page = max(0.0, elapsed_sec) / completed_in_session
+    return avg_per_page * remaining_pages
+
+
+def format_progress_status(
+    completed: int,
+    total: int,
+    active_threads: int,
+    eta_sec: float | None,
+) -> str:
+    """Format progress bar status label with percentage and ETA."""
+    pct = int(round((completed / total) * 100)) if total > 0 else 100
+    eta_str = format_duration(eta_sec) if eta_sec is not None else "--"
+    return f"Processing {completed}/{total} ({active_threads} luồng) — {pct}% | ETA: {eta_str}"
+
+
+def trim_log_lines(lines: list[str], max_lines: int = MAX_LOG_LINES) -> list[str]:
+    """Keep at most the newest max_lines entries."""
+    if max_lines <= 0:
+        return []
+    if len(lines) <= max_lines:
+        return list(lines)
+    return list(lines[-max_lines:])
+
+
+class OcrBatchRunner:
+    """Dynamic multi-threaded batch OCR coordinator with strict page-order output."""
+
+    def __init__(
+        self,
+        image_files: list[Path],
+        output_file: Path,
+        initial_config: RuntimeBatchConfig,
+        ocr_page_fn: Callable[[Path, RuntimeBatchConfig], list[dict[str, Any]]],
+        on_log: Callable[[str], None] | None = None,
+        on_progress: Callable[[int, int, int], None] | None = None,
+        on_progress_snapshot: Callable[[ProgressSnapshot], None] | None = None,
+        on_page_started: Callable[[PageTask], None] | None = None,
+        on_page_completed: Callable[[PageResult], None] | None = None,
+        on_complete: Callable[[dict[int, PageResult]], None] | None = None,
+        on_fatal_error: Callable[[Exception], None] | None = None,
+        checkpoint_file: Path | None = None,
+        initial_completed_pages: dict[str, list[dict[str, Any]]] | None = None,
+        request_delay: float = DEFAULT_REQUEST_DELAY_SEC,
+        max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY_SEC,
+        sleep_slice: float = SLEEP_SLICE_SEC,
+        clear_on_complete: bool = True,
+    ) -> None:
+        self._image_files = list(image_files)
+        self._output_file = Path(output_file)
+        self._config = self._validate_config(initial_config)
+        self._ocr_page_fn = ocr_page_fn
+        self._on_log = on_log
+        self._on_progress = on_progress
+        self._on_progress_snapshot = on_progress_snapshot
+        self._on_page_started = on_page_started
+        self._on_page_completed = on_page_completed
+        self._on_complete = on_complete
+        self._on_fatal_error = on_fatal_error
+        self._checkpoint_file = Path(checkpoint_file) if checkpoint_file is not None else None
+        self._initial_completed_pages = dict(initial_completed_pages or {})
+        self._request_delay = max(0.0, float(request_delay))
+        self._max_retry_delay = max(0.1, float(max_retry_delay))
+        self._sleep_slice = max(0.005, float(sleep_slice))
+        self._clear_on_complete = bool(clear_on_complete)
+
+        self._lock = threading.Lock()
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+        self._done_event = threading.Event()
+
+        self._pending: deque[PageTask] = deque()
+        self._total = len(self._image_files)
+        self._results: dict[int, PageResult] = {}
+        self._next_flush_index = 0
+        self._completed_count = 0
+        self._completed_in_session = 0
+        self._in_flight_count = 0
+        self._live_workers = 0
+        self._desired_workers = 0
+        self._batch_start_time = 0.0
+        self._fatal_error: Exception | None = None
+        self._finished_notified = False
+        self._threads: list[threading.Thread] = []
+
+    @staticmethod
+    def _validate_config(cfg: RuntimeBatchConfig) -> RuntimeBatchConfig:
+        clean_key = cfg.api_key.strip()
+        if not clean_key:
+            raise ValueError("API key must not be empty.")
+        clean_model = cfg.model.strip() or DEFAULT_MODEL
+        threads = normalize_num_threads(cfg.num_threads)
+        supports_thinking = bool(cfg.supports_thinking)
+        raw_thinking = str(cfg.thinking_level).strip().lower() if isinstance(cfg.thinking_level, str) else ""
+        thinking = (
+            THINKING_UNSUPPORTED_LABEL
+            if (not supports_thinking or raw_thinking == THINKING_UNSUPPORTED_LABEL)
+            else normalize_thinking_level(cfg.thinking_level)
+        )
+        return RuntimeBatchConfig(
+            api_key=clean_key,
+            model=clean_model,
+            thinking_level=thinking,
+            num_threads=threads,
+            supports_thinking=supports_thinking,
+            api_mode=normalize_api_mode(cfg.api_mode),
+            prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
+        )
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+
+    def _spawn_worker(self) -> None:
+        self._live_workers += 1
+        worker = threading.Thread(target=self._worker_loop, daemon=True)
+        self._threads.append(worker)
+        worker.start()
+
+    def start(self) -> None:
+        """Start the batch run, pre-populating any resumed checkpoint pages."""
+        self._batch_start_time = time.time()
+        if self._output_file.exists():
+            self._output_file.unlink()
+
+        if self._total == 0:
+            self._done_event.set()
+            if self._on_complete is not None:
+                self._on_complete({})
+            return
+
+        restored_results: list[PageResult] = []
+        with self._lock:
+            for i, path in enumerate(self._image_files):
+                if path.name in self._initial_completed_pages:
+                    res = PageResult(
+                        page_index=i,
+                        filename=path.name,
+                        items=self._initial_completed_pages[path.name],
+                        attempts=0,
+                        elapsed_sec=0.0,
+                    )
+                    self._results[i] = res
+                    self._completed_count += 1
+                    restored_results.append(res)
+                else:
+                    self._pending.append(PageTask(page_index=i, image_path=path, filename=path.name))
+
+            self._flush_contiguous_locked()
+            completed_now = self._completed_count
+            pending_count = len(self._pending)
+
+        for res in restored_results:
+            if self._on_page_completed is not None:
+                self._on_page_completed(res)
+
+        if completed_now > 0:
+            active_now = min(self._config.num_threads, pending_count) if pending_count > 0 else 0
+            if self._on_progress is not None:
+                self._on_progress(completed_now, self._total, active_now)
+            if self._on_progress_snapshot is not None:
+                self._on_progress_snapshot(
+                    ProgressSnapshot(
+                        completed_total=completed_now,
+                        total=self._total,
+                        completed_in_session=0,
+                        active_threads=active_now,
+                        elapsed_sec=0.0,
+                        eta_sec=0.0 if pending_count == 0 else None,
+                    )
+                )
+
+        if pending_count == 0:
+            if self._checkpoint_file is not None and self._clear_on_complete:
+                clear_checkpoint(self._checkpoint_file, on_error=self._log)
+            self._done_event.set()
+            if self._on_complete is not None:
+                self._on_complete(dict(self._results))
+            return
+
+        with self._lock:
+            target = min(self._config.num_threads, pending_count)
+            self._desired_workers = target
+            for _ in range(target):
+                self._spawn_worker()
+
+    def pause(self) -> None:
+        """Pause all workers before next page, during request_delay, and during retry sleeps."""
+        self._pause_event.clear()
+
+    def resume(self, new_config: RuntimeBatchConfig) -> None:
+        """Apply updated config and resume all workers, scaling worker count dynamically."""
+        validated = self._validate_config(new_config)
+        with self._lock:
+            self._config = validated
+            remaining_work = len(self._pending) + self._in_flight_count
+            if remaining_work > 0 and self._fatal_error is None:
+                self._desired_workers = min(validated.num_threads, remaining_work)
+                while self._live_workers < self._desired_workers:
+                    self._spawn_worker()
+            else:
+                self._desired_workers = 0
+        self._pause_event.set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait until all pages finish or a fatal error terminates the batch."""
+        return self._done_event.wait(timeout=timeout)
+
+    def _interruptible_sleep(self, duration: float) -> None:
+        """Sleep in short slices while honoring pause state and fatal abort."""
+        slept = 0.0
+        while slept < duration:
+            with self._lock:
+                if self._fatal_error is not None:
+                    return
+            self._pause_event.wait()
+            with self._lock:
+                if self._fatal_error is not None:
+                    return
+            step = min(self._sleep_slice, duration - slept)
+            time.sleep(step)
+            slept += step
+
+    def _flush_contiguous_locked(self) -> None:
+        """Append contiguous completed pages starting at _next_flush_index (caller holds _lock)."""
+        while self._next_flush_index in self._results:
+            res = self._results[self._next_flush_index]
+            plain_text = "\n".join(item["text"] for item in res.items)
+            with open(self._output_file, "a", encoding="utf-8") as out:
+                out.write(f"/{res.filename}\n{plain_text}\n\n")
+            self._next_flush_index += 1
+
+    def _abort_fatal(self, exc: Exception) -> None:
+        notify_cb = None
+        with self._lock:
+            if self._fatal_error is None:
+                self._fatal_error = exc
+                self._pending.clear()
+                self._desired_workers = 0
+                notify_cb = self._on_fatal_error
+        self._pause_event.set()
+        self._log(f"\nFATAL ERROR: {exc}")
+        if notify_cb is not None:
+            notify_cb(exc)
+        self._done_event.set()
+
+    def _worker_loop(self) -> None:
+        try:
+            while True:
+                self._pause_event.wait()
+
+                with self._lock:
+                    if self._fatal_error is not None:
+                        return
+                    if self._live_workers > self._desired_workers:
+                        return
+                    if not self._pending:
+                        return
+                    task = self._pending.popleft()
+                    self._in_flight_count += 1
+                    cfg_snapshot = self._config
+
+                if self._on_page_started is not None:
+                    self._on_page_started(task)
+
+                start_elapsed = time.time() - self._batch_start_time
+                self._log(
+                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
+                    f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
+                )
+
+                attempt = 0
+                items: list[dict[str, Any]] = []
+                while True:
+                    self._pause_event.wait()
+                    with self._lock:
+                        if self._fatal_error is not None:
+                            return
+                        cfg_snapshot = self._config
+
+                    try:
+                        items = self._ocr_page_fn(task.image_path, cfg_snapshot)
+                        break
+                    except FatalOcrError:
+                        raise
+                    except Exception as exc:
+                        attempt += 1
+                        wait_time = min(2 ** attempt, self._max_retry_delay)
+                        current_elapsed = time.time() - self._batch_start_time
+                        err_msg = _sanitize_error_message(exc, cfg_snapshot.api_key)
+                        self._log(
+                            f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                            f"⚠️ Gặp lỗi OCR ảnh {task.filename}! Đang retry lại (lần {attempt}) sau {wait_time}s... [{err_msg}]"
+                        )
+                        self._interruptible_sleep(wait_time)
+
+                end_elapsed = time.time() - self._batch_start_time
+                result = PageResult(
+                    page_index=task.page_index,
+                    filename=task.filename,
+                    items=items,
+                    attempts=attempt,
+                    elapsed_sec=end_elapsed,
+                )
+
+                complete_cb = None
+                results_snapshot: dict[int, PageResult] | None = None
+                is_batch_done = False
+                completed_now = 0
+                active_now = 0
+                has_more_pending = False
+
+                with self._lock:
+                    self._in_flight_count -= 1
+                    if self._fatal_error is not None:
+                        return
+                    self._results[task.page_index] = result
+                    self._flush_contiguous_locked()
+                    self._completed_count += 1
+                    self._completed_in_session += 1
+                    completed_now = self._completed_count
+                    session_done = self._completed_in_session
+                    has_more_pending = len(self._pending) > 0
+                    active_now = min(self._desired_workers, self._live_workers)
+                    if self._checkpoint_file is not None:
+                        cp_pages = {res.filename: res.items for res in self._results.values()}
+                        save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log)
+                    if self._completed_count == self._total and not self._finished_notified:
+                        self._finished_notified = True
+                        is_batch_done = True
+                        complete_cb = self._on_complete
+                        results_snapshot = dict(self._results)
+
+                if self._on_page_completed is not None:
+                    self._on_page_completed(result)
+                if self._on_progress is not None:
+                    self._on_progress(completed_now, self._total, active_now)
+                if self._on_progress_snapshot is not None:
+                    eta_sec = estimate_remaining_seconds(
+                        completed_in_session=session_done,
+                        remaining_pages=self._total - completed_now,
+                        elapsed_sec=end_elapsed,
+                    )
+                    self._on_progress_snapshot(
+                        ProgressSnapshot(
+                            completed_total=completed_now,
+                            total=self._total,
+                            completed_in_session=session_done,
+                            active_threads=active_now,
+                            elapsed_sec=end_elapsed,
+                            eta_sec=eta_sec,
+                        )
+                    )
+
+                plain_text = "\n".join(item["text"] for item in items)
+                retry_note = f" (sau {attempt} lần retry)" if attempt > 0 else ""
+                no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
+                self._log(
+                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
+                    f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}\n"
+                    + ("-" * 60)
+                )
+
+                if is_batch_done:
+                    if self._checkpoint_file is not None and self._clear_on_complete:
+                        clear_checkpoint(self._checkpoint_file, on_error=self._log)
+                    if complete_cb is not None and results_snapshot is not None:
+                        complete_cb(results_snapshot)
+                    self._done_event.set()
+                    return
+
+                if has_more_pending and self._request_delay > 0:
+                    self._interruptible_sleep(self._request_delay)
+
+        except Exception as exc:
+            self._abort_fatal(exc)
+        finally:
+            with self._lock:
+                self._live_workers = max(0, self._live_workers - 1)
+                if self._in_flight_count > 0 and self._fatal_error is not None:
+                    self._in_flight_count = max(0, self._in_flight_count - 1)

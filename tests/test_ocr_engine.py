@@ -298,7 +298,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(obyg_app.get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), obyg_app.PROMPT_VI)
         self.assertIs(obyg_app.get_ocr_prompt("invalid", is_region=False), obyg_app.PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py").read_text(encoding="utf-8")
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)", src)
 
@@ -316,7 +316,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertEqual(obyg_app.parse_ocr_response_texts("[]"), [])
 
         worker_src = (
-            (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "app.py")
+            (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py")
             .read_text(encoding="utf-8")
             .split("def _run_single_page_ocr_worker", 1)[1]
         )

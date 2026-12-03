@@ -75,7 +75,7 @@ class TestSplitAndPaste(unittest.TestCase):
 
 class TestMoveArrowsRegression(unittest.TestCase):
     def test_move_buttons_use_standard_arrow_icons_not_broken_carets(self) -> None:
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "ui" / "settings_panel.py").read_text(encoding="utf-8")
         self.assertEqual(ocr_engine.MOVE_UP_ICON, "↑")
         self.assertEqual(ocr_engine.MOVE_DOWN_ICON, "↓")
         self.assertIn("text=MOVE_UP_ICON", src)
@@ -114,7 +114,10 @@ class TestMoveArrowsRegression(unittest.TestCase):
 
 class TestToolbarAndExport(unittest.TestCase):
     def test_draw_box_removed_and_core_toolbar_buttons_kept(self) -> None:
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = "\n".join(
+            (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
+            for rel in ("app.py", "ui/settings_panel.py", "ui/editor_panel.py", "ui/ocr_workflow.py")
+        )
         for removed in ("btn_draw_box", "toggle_draw_mode", "run_single_box_ocr", "<ButtonPress-3>"):
             self.assertNotIn(removed, src)
 
@@ -136,8 +139,8 @@ class TestToolbarAndExport(unittest.TestCase):
             ocr_engine.format_page_export_lines([{"id": 1, "text": ""}, {"id": 2, "text": "   "}]),
             [],
         )
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
-        self.assertIn("format_page_export_lines", src)
+        src = (ROOT / "src" / "ObyG" / "ui" / "ocr_workflow.py").read_text(encoding="utf-8")
+        self.assertIn("format_chapter_export_text", src)
 
 
 class _FakeWidget:
@@ -250,7 +253,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertEqual(app.selected_row_index, 2)
 
     def test_obyg_wires_default_select_and_arrow_bindings(self) -> None:
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = (ROOT / "src" / "ObyG" / "ui" / "editor_panel.py").read_text(encoding="utf-8")
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
         self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
         self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)
@@ -611,7 +614,10 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
 
     def test_obyg_wires_undo_merge_shortcuts_and_no_merge_button(self) -> None:
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = "\n".join(
+            (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
+            for rel in ("app.py", "ui/settings_panel.py", "ui/editor_panel.py")
+        )
         for required in (
             "btn_undo",
             "btn_redo",
@@ -755,7 +761,10 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
                 self.assertEqual(cropped.size, (600, 400))
 
     def test_app_wires_checkpoints_export_reocr_and_region_ocr(self) -> None:
-        src = (ROOT / "src" / "ObyG" / "app.py").read_text(encoding="utf-8")
+        src = "\n".join(
+            (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
+            for rel in ("app.py", "ui/settings_panel.py", "ui/preview_crop.py", "ui/editor_panel.py", "ui/ocr_workflow.py")
+        )
         for required in (
             "CHECKPOINTS_DIR",
             "build_checkpoint_path",
@@ -776,7 +785,8 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         ):
             self.assertIn(required, src)
 
-        populate_section = src.split("def populate_edit_table", 1)[1].split("def add_row_ui", 1)[0]
+        editor_src = (ROOT / "src" / "ObyG" / "ui" / "editor_panel.py").read_text(encoding="utf-8")
+        populate_section = editor_src.split("def populate_edit_table", 1)[1].split("def add_row_ui", 1)[0]
         self.assertNotIn("self.model_options =", populate_section)
         self.assertNotIn("self.is_loading_models =", populate_section)
 

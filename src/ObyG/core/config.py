@@ -1,0 +1,272 @@
+"""Configuration, checkpoint persistence, and normalization helpers for ObyG."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+MIN_THREADS = 1
+MAX_THREADS = 4
+DEFAULT_THREADS = 2
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_THINKING = "high"
+THINKING_OPTIONS = ("minimal", "low", "medium", "high", "xhigh")
+THINKING_UNSUPPORTED_LABEL = "none"
+EXCLUDED_MODEL_MARKERS = ("-tts", "-image", "embedding", "imagen", "veo")
+API_PROVIDER_AI_STUDIO = "Google AI Studio"
+API_PROVIDER_VERTEX_EXPRESS = "Vertex AI Express"
+API_MODE_OPTIONS = (API_PROVIDER_AI_STUDIO, API_PROVIDER_VERTEX_EXPRESS)
+DEFAULT_API_MODE = API_PROVIDER_AI_STUDIO
+PROMPT_MODE_MANGA_JP_EN = "manga_jp_en"
+PROMPT_MODE_MANGA_VI = "manga_vi"
+DEFAULT_PROMPT_MODE = PROMPT_MODE_MANGA_JP_EN
+PROMPT_MODE_LABELS = {
+    PROMPT_MODE_MANGA_JP_EN: "Manga (JP / EN)",
+    PROMPT_MODE_MANGA_VI: "Manga Tiếng Việt (VI)",
+}
+PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
+THREAD_OPTIONS = ("1", "2", "3", "4")
+DEFAULT_REQUEST_DELAY_SEC = 5.0
+DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
+REQUEST_DELAY = DEFAULT_REQUEST_DELAY_SEC
+MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
+SLEEP_SLICE_SEC = 0.25
+MAX_RECOMMENDED_BATCH_SIZE = 200
+MAX_LOG_LINES = 500
+CHECKPOINT_FILENAME = ".ObyG_checkpoint.json"
+CHECKPOINT_VERSION = 1
+
+BASE_DIR = Path(os.getcwd()) / "ObyG_Data"
+CONFIG_FILE = BASE_DIR / "config.json"
+CHECKPOINTS_DIR = BASE_DIR / "checkpoints"
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """Persisted user configuration stored locally in ObyG_Data/config.json."""
+
+    api_key: str = ""
+    thinking_level: str = DEFAULT_THINKING
+    num_threads: int = DEFAULT_THREADS
+    model: str = DEFAULT_MODEL
+    api_mode: str = DEFAULT_API_MODE
+    prompt_mode: str = DEFAULT_PROMPT_MODE
+
+
+@dataclass(frozen=True)
+class RuntimeBatchConfig:
+    """Atomic configuration snapshot shared across all active OCR workers."""
+
+    api_key: str
+    model: str
+    thinking_level: str
+    num_threads: int
+    supports_thinking: bool = True
+    api_mode: str = DEFAULT_API_MODE
+    prompt_mode: str = DEFAULT_PROMPT_MODE
+
+
+@dataclass(frozen=True)
+class BatchCheckpoint:
+    """Persisted per-folder progress checkpoint without secrets."""
+
+    version: int = CHECKPOINT_VERSION
+    pages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+def normalize_thinking_level(value: Any) -> str:
+    """Return a valid thinking level, mapping legacy 'none' to 'minimal'."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate == THINKING_UNSUPPORTED_LABEL:
+            return "minimal"
+        if candidate in THINKING_OPTIONS:
+            return candidate
+    return DEFAULT_THINKING
+
+
+def normalize_api_mode(value: Any) -> str:
+    """Return a valid API mode, defaulting to Google AI Studio."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in ("vertex ai express", "vertex_express", "vertex", "vertexai"):
+            return API_PROVIDER_VERTEX_EXPRESS
+    return DEFAULT_API_MODE
+
+
+def normalize_prompt_mode(value: Any) -> str:
+    """Return a valid prompt mode key from either a key or display label."""
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in PROMPT_MODE_BY_LABEL:
+            return PROMPT_MODE_BY_LABEL[candidate]
+        if candidate.lower() in (
+            PROMPT_MODE_MANGA_VI,
+            "vi",
+            "vietnamese",
+            "manga tiếng việt (vi)",
+            "manga tieng viet (vi)",
+        ):
+            return PROMPT_MODE_MANGA_VI
+    return DEFAULT_PROMPT_MODE
+
+
+def normalize_num_threads(value: Any) -> int:
+    """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
+    if isinstance(value, bool):
+        return DEFAULT_THREADS
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_THREADS
+    if MIN_THREADS <= parsed <= MAX_THREADS:
+        return parsed
+    return DEFAULT_THREADS
+
+
+def _emit_error(on_error: Callable[[str], None] | None, message: str) -> None:
+    if on_error is not None:
+        on_error(message)
+
+
+def load_config(
+    config_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> AppConfig:
+    """Load AppConfig from JSON, preserving backward compatibility with api_key-only files."""
+    if not config_file.exists():
+        return AppConfig()
+
+    try:
+        raw_text = config_file.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, json.JSONDecodeError) as exc:
+        _emit_error(on_error, f"⚠️ Không thể đọc cấu hình {config_file.name}: {exc}")
+        return AppConfig()
+
+    if not isinstance(data, dict):
+        _emit_error(on_error, f"⚠️ Cấu hình {config_file.name} không đúng định dạng JSON object.")
+        return AppConfig()
+
+    raw_key = data.get("api_key", "")
+    api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    thinking_level = normalize_thinking_level(data.get("thinking_level"))
+    num_threads = normalize_num_threads(data.get("num_threads"))
+    raw_model = data.get("model", "")
+    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else DEFAULT_MODEL
+    api_mode = normalize_api_mode(data.get("api_mode"))
+    prompt_mode = normalize_prompt_mode(data.get("prompt_mode"))
+    return AppConfig(
+        api_key=api_key,
+        thinking_level=thinking_level,
+        num_threads=num_threads,
+        model=model,
+        api_mode=api_mode,
+        prompt_mode=prompt_mode,
+    )
+
+
+def save_config(
+    config_file: Path,
+    config: AppConfig,
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Persist AppConfig to JSON without exposing secrets in error messages."""
+    clean_model = config.model.strip() if isinstance(config.model, str) and config.model.strip() else DEFAULT_MODEL
+    payload = {
+        "api_key": config.api_key.strip(),
+        "api_mode": normalize_api_mode(config.api_mode),
+        "prompt_mode": normalize_prompt_mode(config.prompt_mode),
+        "model": clean_model,
+        "thinking_level": normalize_thinking_level(config.thinking_level),
+        "num_threads": normalize_num_threads(config.num_threads),
+    }
+    try:
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        config_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể lưu cấu hình {config_file.name}: {exc}")
+        return False
+
+
+def load_checkpoint(
+    checkpoint_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> BatchCheckpoint:
+    """Load BatchCheckpoint from JSON, reporting corrupt or incompatible files."""
+    if not checkpoint_file.exists():
+        return BatchCheckpoint()
+
+    try:
+        data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        _emit_error(on_error, f"⚠️ Không thể đọc checkpoint {checkpoint_file.name}: {exc}")
+        return BatchCheckpoint()
+
+    if not isinstance(data, dict) or data.get("version") != CHECKPOINT_VERSION:
+        _emit_error(on_error, f"⚠️ Checkpoint {checkpoint_file.name} không hợp lệ hoặc sai phiên bản.")
+        return BatchCheckpoint()
+
+    raw_pages = data.get("pages", {})
+    if not isinstance(raw_pages, dict):
+        _emit_error(on_error, f"⚠️ Dữ liệu trang trong {checkpoint_file.name} không hợp lệ.")
+        return BatchCheckpoint()
+
+    clean_pages: dict[str, list[dict[str, Any]]] = {}
+    for filename, items in raw_pages.items():
+        if isinstance(filename, str) and isinstance(items, list):
+            clean_pages[filename] = items
+    return BatchCheckpoint(version=CHECKPOINT_VERSION, pages=clean_pages)
+
+
+def save_checkpoint(
+    checkpoint_file: Path,
+    pages: dict[str, list[dict[str, Any]]],
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Atomically write checkpoint pages via temp file + os.replace."""
+    payload = {
+        "version": CHECKPOINT_VERSION,
+        "pages": pages,
+    }
+    tmp_file = checkpoint_file.with_name(f"{checkpoint_file.name}.tmp")
+    try:
+        checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_file, checkpoint_file)
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể lưu checkpoint {checkpoint_file.name}: {exc}")
+        return False
+
+
+def clear_checkpoint(
+    checkpoint_file: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> bool:
+    """Remove checkpoint file if present."""
+    if not checkpoint_file.exists():
+        return True
+    try:
+        checkpoint_file.unlink()
+        return True
+    except OSError as exc:
+        _emit_error(on_error, f"⚠️ Không thể xóa checkpoint {checkpoint_file.name}: {exc}")
+        return False
+
+
+def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:
+    """Build project-scoped checkpoint path <slug>_<hash8>.json from chapter_dir."""
+    resolved = os.path.normcase(str(Path(chapter_dir).resolve()))
+    hash8 = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+    raw_name = Path(chapter_dir).name.strip()
+    slug = re.sub(r'[<>:"/\\|?*\s]+', "_", raw_name).strip("._")[:40]
+    if not slug:
+        slug = "root"
+    return Path(checkpoints_dir) / f"{slug}_{hash8}.json"
