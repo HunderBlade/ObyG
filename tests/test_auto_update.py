@@ -1,0 +1,250 @@
+import hashlib
+import inspect
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.error import URLError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import ObyG.app as obyg_app
+import ObyG.engine as ocr_engine
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: bytes, chunk_size: int = 1024, on_read=None) -> None:
+        self._payload = payload
+        self._offset = 0
+        self._chunk_size = chunk_size
+        self._on_read = on_read
+        self.headers = {"Content-Length": str(len(payload))}
+
+    def read(self, size: int = -1) -> bytes:
+        if self._offset >= len(self._payload):
+            return b""
+        step = len(self._payload) if size < 0 else min(size, self._chunk_size)
+        chunk = self._payload[self._offset : self._offset + step]
+        self._offset += len(chunk)
+        if self._on_read is not None:
+            self._on_read(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class TestManifestAndCheck(unittest.TestCase):
+    def test_parse_update_manifest_validates_fields_sha_and_url(self) -> None:
+        valid_sha = "a" * 64
+        raw = json.dumps(
+            {
+                "version": "0.1.0",
+                "build_sha": "abc1234",
+                "built_at": "2026-12-03T12:00:00Z",
+                "sha256": valid_sha.upper(),
+                "asset_name": "ObyG.exe",
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+                "release_notes": "Add auto update",
+            }
+        )
+        manifest = ocr_engine.parse_update_manifest(raw)
+        self.assertEqual(manifest.build_sha, "abc1234")
+        self.assertEqual(manifest.sha256, valid_sha)
+
+        # Reject invalid SHA-256
+        bad_sha_raw = json.dumps(
+            {
+                "build_sha": "abc1234",
+                "sha256": "1234",
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+            }
+        )
+        with self.assertRaises(ocr_engine.UpdateError):
+            ocr_engine.parse_update_manifest(bad_sha_raw)
+
+        # Reject external/non-HTTPS URL
+        bad_url_raw = json.dumps(
+            {
+                "build_sha": "abc1234",
+                "sha256": valid_sha,
+                "download_url": "https://evil.example.com/ObyG.exe",
+            }
+        )
+        with self.assertRaises(ocr_engine.UpdateError):
+            ocr_engine.parse_update_manifest(bad_url_raw)
+
+        # Reject "dev" build_sha
+        bad_sha_dev = json.dumps(
+            {
+                "build_sha": "dev",
+                "sha256": valid_sha,
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+            }
+        )
+        with self.assertRaises(ocr_engine.UpdateError):
+            ocr_engine.parse_update_manifest(bad_sha_dev)
+
+    def test_check_for_update_handles_dev_up_to_date_available_and_network_error(self) -> None:
+        # Dev mode returns unsupported_in_dev when not frozen
+        with patch("ObyG.core.updater.is_frozen_executable", return_value=False):
+            res_dev = ocr_engine.check_for_update()
+            self.assertEqual(res_dev.status, "unsupported_in_dev")
+
+        valid_sha = "b" * 64
+        manifest_payload = json.dumps(
+            {
+                "version": "0.1.0",
+                "build_sha": "999aaaa",
+                "built_at": "2026-12-03T12:00:00Z",
+                "sha256": valid_sha,
+                "asset_name": "ObyG.exe",
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+                "release_notes": "Release note",
+            }
+        ).encode("utf-8")
+
+        # Update available when local build_sha differs
+        with (
+            patch("ObyG.core.updater.is_frozen_executable", return_value=True),
+            patch(
+                "ObyG.core.updater.get_local_build_identity",
+                return_value=ocr_engine.BuildIdentity("0.1.0", "111bbbb", "2026-12-03T10:00:00Z"),
+            ),
+        ):
+            res_avail = ocr_engine.check_for_update(opener=lambda *_a, **_kw: _FakeHttpResponse(manifest_payload))
+            self.assertEqual(res_avail.status, "update_available")
+            self.assertIsNotNone(res_avail.remote_manifest)
+
+        # Up to date when build_sha matches
+        with (
+            patch("ObyG.core.updater.is_frozen_executable", return_value=True),
+            patch(
+                "ObyG.core.updater.get_local_build_identity",
+                return_value=ocr_engine.BuildIdentity("0.1.0", "999AAAA", "2026-12-03T12:00:00Z"),
+            ),
+        ):
+            res_same = ocr_engine.check_for_update(opener=lambda *_a, **_kw: _FakeHttpResponse(manifest_payload))
+            self.assertEqual(res_same.status, "up_to_date")
+
+        # Network failure returns error cleanly without raising
+        def _fail_open(*_a, **_kw):
+            raise URLError("offline")
+
+        with patch("ObyG.core.updater.is_frozen_executable", return_value=True):
+            res_err = ocr_engine.check_for_update(opener=_fail_open)
+            self.assertEqual(res_err.status, "error")
+            self.assertIn("Lỗi kết nối", res_err.error_message)
+
+
+class TestDownloadIntegrityAndReplaceScript(unittest.TestCase):
+    def test_download_update_file_verifies_sha256_and_cleans_up_on_cancel_or_mismatch(self) -> None:
+        payload = b"ObyG-EXE-BINARY-CONTENT" * 50
+        good_sha = hashlib.sha256(payload).hexdigest()
+        url = "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "ObyG.exe.new"
+            progress_events: list[tuple[int, int]] = []
+            out = ocr_engine.download_update_file(
+                url=url,
+                dest_path=dest,
+                expected_sha256=good_sha,
+                on_progress=lambda d, t: progress_events.append((d, t)),
+                opener=lambda *_a, **_kw: _FakeHttpResponse(payload, chunk_size=256),
+            )
+            self.assertEqual(out, dest)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertFalse(dest.with_name(f"{dest.name}.part").exists())
+            self.assertGreaterEqual(len(progress_events), 2)
+            self.assertEqual(progress_events[-1], (len(payload), len(payload)))
+
+            # Checksum mismatch deletes .part and does not write dest
+            dest_bad = Path(tmp) / "ObyG_bad.exe.new"
+            with self.assertRaises(ocr_engine.UpdateIntegrityError):
+                ocr_engine.download_update_file(
+                    url=url,
+                    dest_path=dest_bad,
+                    expected_sha256="0" * 64,
+                    opener=lambda *_a, **_kw: _FakeHttpResponse(payload),
+                )
+            self.assertFalse(dest_bad.exists())
+            self.assertFalse(dest_bad.with_name(f"{dest_bad.name}.part").exists())
+
+            # Cancel mid-download cleans up .part
+            dest_cancel = Path(tmp) / "ObyG_cancel.exe.new"
+            cancel_ev = threading.Event()
+            with self.assertRaises(ocr_engine.UpdateCancelledError):
+                ocr_engine.download_update_file(
+                    url=url,
+                    dest_path=dest_cancel,
+                    expected_sha256=good_sha,
+                    cancel_event=cancel_ev,
+                    opener=lambda *_a, **_kw: _FakeHttpResponse(
+                        payload,
+                        chunk_size=128,
+                        on_read=lambda _c: cancel_ev.set(),
+                    ),
+                )
+            self.assertFalse(dest_cancel.exists())
+            self.assertFalse(dest_cancel.with_name(f"{dest_cancel.name}.part").exists())
+
+    def test_build_windows_replace_script_contains_pid_wait_backup_rollback_and_relaunch(self) -> None:
+        script = ocr_engine.build_windows_replace_script(
+            Path(r"C:\Apps\ObyG\ObyG.exe"),
+            Path(r"C:\Apps\ObyG\ObyG.exe.new"),
+            wait_pid=4242,
+        )
+        self.assertIn("PID eq 4242", script)
+        self.assertIn(".bak", script)
+        self.assertIn('move /y "%NEW_EXE%" "%TARGET_EXE%"', script)
+        self.assertIn('start "" /D', script)
+        self.assertNotIn("ObyG_Data", script)
+
+
+class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
+    def test_can_run_update_blocks_during_ocr_reocr_and_edit_mode(self) -> None:
+        app = obyg_app.ObyGApp.__new__(obyg_app.ObyGApp)
+        app.is_running = False
+        app.is_reocr_running = False
+        app.is_edit_mode = False
+        app.is_downloading_update = False
+
+        ok, _ = app._can_run_update()
+        self.assertTrue(ok)
+
+        app.is_running = True
+        self.assertFalse(app._can_run_update()[0])
+        app.is_running = False
+
+        app.is_reocr_running = True
+        self.assertFalse(app._can_run_update()[0])
+        app.is_reocr_running = False
+
+        app.is_edit_mode = True
+        self.assertFalse(app._can_run_update()[0])
+
+    def test_ui_and_workflow_files_wire_auto_update(self) -> None:
+        settings_src = inspect.getsource(obyg_app.SettingsPanelMixin.setup_right_panel)
+        self.assertIn("btn_check_update", settings_src)
+        self.assertIn("check_updates_async(manual=True)", settings_src)
+
+        init_src = inspect.getsource(obyg_app.ObyGApp.__init__)
+        self.assertIn("is_frozen_executable()", init_src)
+        self.assertIn("check_updates_async(manual=False)", init_src)
+
+        workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release-latest.yml"
+        self.assertTrue(workflow_path.exists())
+        wf_text = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("update_manifest.json", wf_text)
+        self.assertIn("ObyG.spec", wf_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

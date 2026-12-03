@@ -154,8 +154,25 @@ class SettingsPanelMixin:
         self.frame_setup = ctk.CTkFrame(self.panel_right, fg_color="transparent")
         self.frame_setup.pack(expand=True, fill="both")
 
-        self.lbl_title_right = ctk.CTkLabel(self.frame_setup, text="CÀI ĐẶT & XỬ LÝ", font=("Segoe UI", 13, "bold"), text_color=TEXT_MAIN)
-        self.lbl_title_right.pack(anchor="w", pady=(0, 10))
+        self.frame_setup_header = ctk.CTkFrame(self.frame_setup, fg_color="transparent")
+        self.frame_setup_header.pack(fill="x", pady=(0, 10))
+        self.lbl_title_right = ctk.CTkLabel(self.frame_setup_header, text="CÀI ĐẶT & XỬ LÝ", font=("Segoe UI", 13, "bold"), text_color=TEXT_MAIN)
+        self.lbl_title_right.pack(side="left")
+        self.btn_check_update = ctk.CTkButton(
+            self.frame_setup_header,
+            text="↻ Cập nhật",
+            width=95,
+            height=26,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=(FONT_FAMILY_UI, 11),
+            command=lambda: self.check_updates_async(manual=True),
+        )
+        self.btn_check_update.pack(side="right")
 
         self.frame_api = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
         self.frame_api.pack(fill="x", pady=(0, 15))

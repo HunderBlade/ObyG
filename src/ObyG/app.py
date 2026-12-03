@@ -41,10 +41,12 @@ from ObyG.core.prompts import (
     parse_ocr_response_items,
     parse_ocr_response_texts,
 )
+from ObyG.core.updater import is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 from ObyG.ui.preview_crop import PreviewCropMixin
 from ObyG.ui.settings_panel import SettingsPanelMixin
+from ObyG.ui.updater_ui import UpdaterUiMixin
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_MAIN,
@@ -74,7 +76,7 @@ class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
         self.configure(fg_color=BG_MAIN)
 
 
-class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, DnDCTk):
+class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, UpdaterUiMixin, DnDCTk):
     def __init__(self):
         super().__init__()
         self.title("ObyG")
@@ -122,6 +124,8 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.active_checkpoint_file: Path | None = None
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.is_loading_models = False
+        self.is_checking_update = False
+        self.is_downloading_update = False
 
         self.grid_columnconfigure(0, weight=45, minsize=500)
         self.grid_columnconfigure(1, weight=55, minsize=550)
@@ -134,6 +138,8 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.setup_right_panel()
         self._setup_edit_shortcuts()
         self.load_settings()
+        if is_frozen_executable():
+            self.after(1500, lambda: self.check_updates_async(manual=False))
 
 
 def main():
