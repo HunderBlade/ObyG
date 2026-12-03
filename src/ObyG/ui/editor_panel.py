@@ -24,7 +24,7 @@ from ObyG.core.editor_state import (
     reorder_edit_item,
     split_edit_item_at_cursor,
 )
-from ObyG.ui.theme import BTN_HOVER, BTN_PRIMARY, FONT_JP, TEXT_MAIN
+from ObyG.ui.theme import BTN_HOVER, BTN_PRIMARY, FONT_EDITOR, TEXT_MAIN
 
 
 class EditorPanelMixin:
@@ -289,7 +289,7 @@ class EditorPanelMixin:
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
         lbl_num.grid(row=0, column=0, padx=(5, 5), pady=2, sticky="ns")
 
-        entry = ctk.CTkEntry(row_frame, font=FONT_JP, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=30)
+        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=30)
         entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
         entry.insert(0, item["text"])
 

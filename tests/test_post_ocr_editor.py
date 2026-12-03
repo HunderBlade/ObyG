@@ -825,6 +825,17 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
             ],
         )
 
+    def test_vietnamese_editor_font_is_segoe_ui(self) -> None:
+        import inspect
+        from ObyG.ui import editor_panel, theme
+
+        self.assertEqual(theme.FONT_FAMILY_UI, "Segoe UI")
+        self.assertEqual(theme.FONT_VI[0], "Segoe UI")
+        self.assertEqual(theme.FONT_EDITOR[0], "Segoe UI")
+        self.assertEqual(theme.FONT_JP, theme.FONT_EDITOR)
+        add_row_src = inspect.getsource(editor_panel.EditorPanelMixin.add_row_ui)
+        self.assertIn("font=FONT_EDITOR", add_row_src)
+
 
 if __name__ == "__main__":
     unittest.main()

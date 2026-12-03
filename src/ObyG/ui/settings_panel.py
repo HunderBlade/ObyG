@@ -51,6 +51,7 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    FONT_FAMILY_UI,
     TEXT_MAIN,
     TEXT_MUTED,
 )
@@ -171,13 +172,14 @@ class SettingsPanelMixin:
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
-            font=("Segoe UI", 11),
+            font=(FONT_FAMILY_UI, 11),
+            dropdown_font=(FONT_FAMILY_UI, 11),
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
         self.frame_api_row = ctk.CTkFrame(self.frame_api, fg_color="transparent")
         self.frame_api_row.pack(fill="x", padx=15, pady=(0, 15))
-        self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN)
+        self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12))
         self.entry_api.pack(side="left", expand=True, fill="x", padx=(0, 8))
         self.btn_refresh_models = ctk.CTkButton(
             self.frame_api_row,
@@ -210,6 +212,8 @@ class SettingsPanelMixin:
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
+            font=(FONT_FAMILY_UI, 12),
+            dropdown_font=(FONT_FAMILY_UI, 12),
             command=self.on_model_selected,
         )
         self.combo_model.grid(row=1, column=0, padx=(15, 5), pady=(0, 8), sticky="ew")
@@ -218,14 +222,16 @@ class SettingsPanelMixin:
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=5, pady=(10, 2), sticky="w")
         self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
-                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
+                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
+                                                font=(FONT_FAMILY_UI, 12), dropdown_font=(FONT_FAMILY_UI, 12))
         self.combo_thinking.grid(row=1, column=1, padx=5, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(5, 15), pady=(10, 2), sticky="w")
         self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
-                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER)
+                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
+                                               font=(FONT_FAMILY_UI, 12), dropdown_font=(FONT_FAMILY_UI, 12))
         self.combo_threads.grid(row=1, column=2, padx=(5, 15), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
@@ -238,6 +244,8 @@ class SettingsPanelMixin:
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
+            font=(FONT_FAMILY_UI, 12),
+            dropdown_font=(FONT_FAMILY_UI, 12),
         )
         self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=15, pady=(0, 15), sticky="ew")
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
@@ -298,7 +306,7 @@ class SettingsPanelMixin:
         self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
         self.btn_del_box.pack(side="left", padx=(0, 15))
 
-        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, command=self.reset_page_text)
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12), command=self.reset_page_text)
         self.btn_reset.pack(side="left", padx=(0, 10))
 
         self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.trigger_reocr_current_page)

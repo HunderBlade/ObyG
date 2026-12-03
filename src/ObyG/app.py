@@ -55,7 +55,10 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    FONT_EDITOR,
+    FONT_FAMILY_UI,
     FONT_JP,
+    FONT_VI,
     TEXT_MAIN,
     TEXT_MUTED,
 )
