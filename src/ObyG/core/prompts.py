@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from google.genai import types
+from pydantic import BaseModel
 
 from ObyG.core.config import PROMPT_MODE_MANGA_VI, normalize_prompt_mode
+
+
+class OcrBoxItem(BaseModel):
+    """Structured OCR item with normalized [ymin, xmin, ymax, xmax] box_2d (0..1000)."""
+
+    text: str
+    box_2d: list[int]
 
 PROMPT = r"""
 Task: Extract 100% of readable story text from this manga page in strict Japanese manga reading order.
@@ -32,7 +41,7 @@ WHAT TO EXCLUDE:
 - Page numbers, watermarks, scanlation credits, and magazine margin headers/footers.
 
 OUTPUT FORMAT:
-Return ONLY a JSON array of strings in reading order (e.g. ["line 1", "line 2"]). If the page has no readable story text, return []. No explanations, labels, or numbering.
+Return ONLY a JSON array of objects in reading order, each with "text" and "box_2d" ([ymin, xmin, ymax, xmax] normalized to 0..1000 integer coordinates tightly enclosing that text block), e.g. [{"text": "line 1", "box_2d": [120, 640, 250, 780]}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
 """
 
 REGION_OCR_PROMPT = r"""
@@ -70,7 +79,7 @@ WHAT TO EXCLUDE:
 - Page numbers, watermarks, scanlation group credits/recruitment notices, and margin headers/footers.
 
 OUTPUT FORMAT:
-Return ONLY a JSON array of strings in reading order (e.g. ["xin chào", "tạm biệt"]). If the page has no readable story text, return []. No explanations, labels, or numbering.
+Return ONLY a JSON array of objects in reading order, each with "text" and "box_2d" ([ymin, xmin, ymax, xmax] normalized to 0..1000 integer coordinates tightly enclosing that text block), e.g. [{"text": "xin chào", "box_2d": [120, 640, 250, 780]}]. If the page has no readable story text, return []. No explanations, labels, or numbering.
 """
 
 REGION_OCR_PROMPT_VI = r"""
@@ -102,31 +111,93 @@ SAFETY_SETTINGS = [
 ]
 
 
+def normalize_box_2d(raw_box: Any) -> list[int] | None:
+    """Normalize and validate [ymin, xmin, ymax, xmax] into clamped 0..1000 ints, or None."""
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        return None
+    coords: list[int] = []
+    for val in raw_box:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        clamped = max(0, min(1000, int(round(float(val)))))
+        coords.append(clamped)
+    ymin, xmin, ymax, xmax = coords
+    if ymin >= ymax or xmin >= xmax:
+        return None
+    return [ymin, xmin, ymax, xmax]
+
+
+def _clean_ocr_text_value(raw_val: Any) -> str:
+    """Clean a single OCR text string, returning empty string if blank or NUL-only."""
+    if not isinstance(raw_val, str):
+        return ""
+    text = raw_val.replace("\r", "").replace("\n", "").strip()
+    if not text or re.sub(r"(NUL|\s)+", "", text, flags=re.I) == "":
+        return ""
+    return text
+
+
 def extract_all_texts(data):
     """Recursively extract non-empty text strings from parsed OCR JSON data."""
     results = []
     if isinstance(data, str):
-        text = data.replace("\r", "").replace("\n", "").strip()
-        if text and re.sub(r"(NUL|\s)+", "", text, flags=re.I) != "":
+        text = _clean_ocr_text_value(data)
+        if text:
             results.append(text)
     elif isinstance(data, list):
         for item in data:
             results.extend(extract_all_texts(item))
     elif isinstance(data, dict):
         for k, v in data.items():
-            if str(k).lower() not in ["panel", "panel_number", "id", "index"]:
+            if str(k).lower() not in ["panel", "panel_number", "id", "index", "box_2d"]:
                 results.extend(extract_all_texts(v))
     return results
 
 
-def parse_ocr_response_texts(raw_text: str) -> list[str]:
-    """Parse Gemini OCR JSON response (with fenced-JSON fallback) into clean text lines."""
+def parse_ocr_response_items(raw_text: str) -> tuple[list[dict[str, Any]], bool]:
+    """Parse Gemini OCR JSON into (items, has_invalid_box) with text and optional box_2d."""
     cleaned = (raw_text or "").strip().replace("\x00", "")
     if not cleaned:
-        return []
+        return [], False
     try:
         data = json.loads(cleaned)
     except Exception:
         clean_json = re.sub(r"^```json\s*|\s*```$", "", cleaned, flags=re.MULTILINE).strip()
         data = json.loads(clean_json)
-    return [line.strip() for line in extract_all_texts(data) if line.strip()]
+
+    items: list[dict[str, Any]] = []
+    has_invalid_box = False
+
+    if isinstance(data, list):
+        for elem in data:
+            if isinstance(elem, dict) and "text" in elem:
+                text = _clean_ocr_text_value(elem.get("text"))
+                if not text:
+                    continue
+                norm_box = normalize_box_2d(elem.get("box_2d"))
+                if norm_box is None:
+                    has_invalid_box = True
+                items.append({"text": text, "box_2d": norm_box})
+            elif isinstance(elem, str):
+                text = _clean_ocr_text_value(elem)
+                if not text:
+                    continue
+                has_invalid_box = True
+                items.append({"text": text, "box_2d": None})
+            else:
+                extracted = extract_all_texts(elem)
+                for text in extracted:
+                    has_invalid_box = True
+                    items.append({"text": text, "box_2d": None})
+        return items, has_invalid_box
+
+    for text in extract_all_texts(data):
+        has_invalid_box = True
+        items.append({"text": text, "box_2d": None})
+    return items, has_invalid_box
+
+
+def parse_ocr_response_texts(raw_text: str) -> list[str]:
+    """Parse Gemini OCR JSON response (with fenced-JSON fallback) into clean text lines."""
+    items, _ = parse_ocr_response_items(raw_text)
+    return [item["text"] for item in items if item["text"]]

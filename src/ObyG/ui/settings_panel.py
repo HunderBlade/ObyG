@@ -110,7 +110,10 @@ class SettingsPanelMixin:
         self.btn_next.pack(side="left", padx=(4, 10))
 
         self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=30, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.toggle_crop_mode, state="disabled")
-        self.btn_crop_ocr.pack(side="left", padx=(0, 0))
+        self.btn_crop_ocr.pack(side="left", padx=(0, 6))
+
+        self.btn_toggle_overlay = ctk.CTkButton(self.frame_controls, text="Box", width=46, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.toggle_box_overlay, state="disabled")
+        self.btn_toggle_overlay.pack(side="left", padx=(0, 0))
 
         self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER)
         self.canvas_frame.pack(expand=True, fill="both", padx=15, pady=(0, 15))
@@ -127,7 +130,7 @@ class SettingsPanelMixin:
 
         self.img_canvas.configure(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
         self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13))
-        self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_crop_press)
+        self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
         self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
         self.img_canvas.bind("<B1-Motion>", self._on_canvas_crop_motion)
         self.img_canvas.bind("<ButtonRelease-1>", self._on_canvas_crop_release)

@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
-from ObyG.core.image_utils import map_canvas_rect_to_image_box
+from ObyG.core.image_utils import (
+    box_2d_to_display_rect,
+    hit_test_box_2d,
+    map_canvas_rect_to_image_box,
+    render_boxes_overlay,
+)
 from ObyG.ui.theme import BG_PANEL, BTN_IDLE, BTN_PRIMARY, TEXT_MUTED
 
 
@@ -43,6 +48,7 @@ class PreviewCropMixin:
 
         try:
             with Image.open(img_path) as img:
+                img = ImageOps.exif_transpose(img)
                 orig_w, orig_h = img.size
 
                 self.img_canvas.update_idletasks()
@@ -56,15 +62,18 @@ class PreviewCropMixin:
                 new_h = max(10, int(orig_h * (self.zoom_percent / 100.0)))
 
                 img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                self._preview_base_pil = img_resized.convert("RGB")
 
-            self.current_tk_img = ImageTk.PhotoImage(img_resized)
+            self.current_tk_img = ImageTk.PhotoImage(self._preview_base_pil)
             self.img_canvas.delete("all")
             canvas_w = self.img_canvas.winfo_width()
 
             x_offset = (canvas_w - new_w) // 2 if canvas_w > new_w else 0
             y_offset = (canvas_h - new_h) // 2 if canvas_h > new_h else 0
 
-            self.img_canvas.create_image(x_offset, y_offset, anchor="nw", image=self.current_tk_img)
+            self._preview_canvas_img_id = self.img_canvas.create_image(
+                x_offset, y_offset, anchor="nw", image=self.current_tk_img
+            )
             self.img_canvas.configure(scrollregion=self.img_canvas.bbox("all"))
             self.preview_meta = {
                 "orig_size": (orig_w, orig_h),
@@ -76,14 +85,128 @@ class PreviewCropMixin:
             self.img_canvas.delete("all")
             self.img_canvas.create_text(220, 250, text="Error loading image", fill=TEXT_MUTED, font=("Segoe UI", 12))
             self.preview_meta = {}
+            self._preview_base_pil = None
+            self._preview_canvas_img_id = None
 
         self._clear_pending_crop_ui()
 
         self.btn_prev.configure(state="normal" if index > 0 else "disabled", fg_color=BTN_IDLE if index > 0 else BG_PANEL)
         self.btn_next.configure(state="normal" if index < len(self.image_files) - 1 else "disabled", fg_color=BTN_IDLE if index < len(self.image_files) - 1 else BG_PANEL)
 
-        if self.is_edit_mode and not self.edit_rows:
-            self.populate_edit_table(index)
+        if self.is_edit_mode:
+            if not self.edit_rows:
+                self.populate_edit_table(index)
+            else:
+                self.refresh_preview_overlay(scroll_to_selected=False)
+
+    def _sync_overlay_toggle_button(self) -> None:
+        btn = getattr(self, "btn_toggle_overlay", None)
+        if btn is None:
+            return
+        try:
+            is_on = bool(getattr(self, "show_box_overlay", True))
+            if self.is_edit_mode and not getattr(self, "is_reocr_running", False):
+                btn.configure(state="normal", fg_color=BTN_PRIMARY if is_on else BTN_IDLE)
+            else:
+                btn.configure(state="disabled", fg_color=BTN_IDLE)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def toggle_box_overlay(self) -> None:
+        if not self.is_edit_mode or getattr(self, "is_reocr_running", False):
+            return
+        self.show_box_overlay = not bool(getattr(self, "show_box_overlay", True))
+        self._sync_overlay_toggle_button()
+        self.refresh_preview_overlay(scroll_to_selected=False)
+
+    def refresh_preview_overlay(self, scroll_to_selected: bool = False) -> None:
+        base_pil = self.__dict__.get("_preview_base_pil")
+        canvas_img_id = self.__dict__.get("_preview_canvas_img_id")
+        if base_pil is None or canvas_img_id is None or "img_canvas" not in self.__dict__:
+            return
+
+        items = getattr(self, "ocr_results", {}).get(getattr(self, "current_img_index", 0), [])
+        sel_idx = getattr(self, "selected_row_index", -1)
+        show_overlay = bool(getattr(self, "is_edit_mode", False)) and bool(getattr(self, "show_box_overlay", True))
+
+        if show_overlay and items:
+            rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
+        else:
+            rendered = base_pil
+
+        try:
+            self.current_tk_img = ImageTk.PhotoImage(rendered)
+            self.img_canvas.itemconfigure(canvas_img_id, image=self.current_tk_img)
+        except (tk.TclError, AttributeError):
+            return
+
+        if scroll_to_selected and show_overlay and 0 <= sel_idx < len(items):
+            self._scroll_preview_to_box(items[sel_idx].get("box_2d"))
+
+    def _scroll_preview_to_box(self, box_2d) -> None:
+        if box_2d is None or not hasattr(self, "img_canvas"):
+            return
+        meta = getattr(self, "preview_meta", {}) or {}
+        rect = box_2d_to_display_rect(
+            box_2d,
+            meta.get("displayed_size", (0, 0)),
+            meta.get("offset", (0, 0)),
+        )
+        if rect is None:
+            return
+        try:
+            bbox = self.img_canvas.bbox("all")
+            if not bbox:
+                return
+            total_w = bbox[2] - bbox[0]
+            total_h = bbox[3] - bbox[1]
+            view_w = self.img_canvas.winfo_width()
+            view_h = self.img_canvas.winfo_height()
+            x1, y1, x2, y2 = rect
+            pad = 20.0
+
+            if total_w > view_w and view_w > 0:
+                vx0, vx1 = self.img_canvas.xview()
+                vis_left = bbox[0] + vx0 * total_w
+                vis_right = bbox[0] + vx1 * total_w
+                if x1 < vis_left or x2 > vis_right:
+                    target_x = max(0.0, (x1 + x2) / 2.0 - view_w / 2.0 - bbox[0])
+                    self.img_canvas.xview_moveto(min(1.0, max(0.0, target_x / total_w)))
+
+            if total_h > view_h and view_h > 0:
+                vy0, vy1 = self.img_canvas.yview()
+                vis_top = bbox[1] + vy0 * total_h
+                vis_bottom = bbox[1] + vy1 * total_h
+                if y1 < vis_top:
+                    self.img_canvas.yview_moveto(min(1.0, max(0.0, (y1 - pad - bbox[1]) / total_h)))
+                elif y2 > vis_bottom:
+                    self.img_canvas.yview_moveto(min(1.0, max(0.0, (y2 + pad - view_h - bbox[1]) / total_h)))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _on_canvas_primary_press(self, event) -> None:
+        if getattr(self, "is_crop_mode", False):
+            self._on_canvas_crop_press(event)
+            return
+        if (
+            not getattr(self, "is_edit_mode", False)
+            or not getattr(self, "show_box_overlay", True)
+            or getattr(self, "is_reocr_running", False)
+            or not self.image_files
+        ):
+            return
+        meta = getattr(self, "preview_meta", {}) or {}
+        cx = self.img_canvas.canvasx(event.x)
+        cy = self.img_canvas.canvasy(event.y)
+        items = getattr(self, "ocr_results", {}).get(getattr(self, "current_img_index", 0), [])
+        hit_idx = hit_test_box_2d(
+            items,
+            (cx, cy),
+            meta.get("displayed_size", (0, 0)),
+            meta.get("offset", (0, 0)),
+        )
+        if hit_idx >= 0 and hasattr(self, "select_row"):
+            self.select_row(hit_idx, cursor_to_start=True)
 
     def prev_image(self):
         if getattr(self, "is_reocr_running", False):

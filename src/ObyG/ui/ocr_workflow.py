@@ -35,8 +35,19 @@ from ObyG.core.gemini_client import (
     create_genai_client,
     is_fatal_api_error,
 )
-from ObyG.core.image_utils import OCR_TARGET_SIZE, prepare_cropped_image_bytes, prepare_image_bytes
-from ObyG.core.prompts import SAFETY_SETTINGS, get_ocr_prompt, parse_ocr_response_texts
+from ObyG.core.image_utils import (
+    OCR_TARGET_SIZE,
+    normalize_crop_box_to_box_2d,
+    prepare_cropped_image_bytes,
+    prepare_image_bytes,
+)
+from ObyG.core.prompts import (
+    OcrBoxItem,
+    SAFETY_SETTINGS,
+    get_ocr_prompt,
+    parse_ocr_response_items,
+    parse_ocr_response_texts,
+)
 from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED
 
 
@@ -128,6 +139,16 @@ class OcrWorkflowMixin:
             self.reset_ui_after_ocr_fail()
             messagebox.showerror("Error", str(e))
 
+    @staticmethod
+    def _build_edit_items_from_parsed(parsed_items: list[dict]) -> list[dict]:
+        items: list[dict] = []
+        for idx, parsed in enumerate(parsed_items, start=1):
+            entry: dict = {"id": idx, "text": parsed["text"]}
+            if parsed.get("box_2d") is not None:
+                entry["box_2d"] = list(parsed["box_2d"])
+            items.append(entry)
+        return items
+
     def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
         img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
         image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
@@ -136,7 +157,7 @@ class OcrWorkflowMixin:
         config_kwargs = {
             "temperature": 0.0,
             "response_mime_type": "application/json",
-            "response_schema": list[str],
+            "response_schema": list[OcrBoxItem],
             "safety_settings": SAFETY_SETTINGS,
         }
         thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
@@ -144,19 +165,26 @@ class OcrWorkflowMixin:
             config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
         prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=False)
-        try:
-            response = client.models.generate_content(
-                model=cfg.model,
-                contents=[image_part, prompt_text],
-                config=types.GenerateContentConfig(**config_kwargs),
-            )
-        except Exception as exc:
-            if is_fatal_api_error(exc):
-                raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
-            raise
+        parsed_items: list[dict] = []
+        for box_attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=cfg.model,
+                    contents=[image_part, prompt_text],
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+            except Exception as exc:
+                if is_fatal_api_error(exc):
+                    raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
+                raise
 
-        cleaned_lines = parse_ocr_response_texts(response.text)
-        return [{"id": i + 1, "text": line} for i, line in enumerate(cleaned_lines)]
+            parsed_items, has_invalid_box = parse_ocr_response_items(response.text)
+            if not parsed_items or not has_invalid_box:
+                break
+            if box_attempt == 0 and hasattr(self, "log"):
+                self.log(f"⚠️ {image_path.name}: Thiếu/sai box_2d, thử OCR lại 1 lần...")
+
+        return self._build_edit_items_from_parsed(parsed_items)
 
     def _on_runner_page_completed(self, result: PageResult):
         def _store():
@@ -220,6 +248,8 @@ class OcrWorkflowMixin:
         self.saved_output_path = None
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
+        if hasattr(self, "_sync_overlay_toggle_button"):
+            self._sync_overlay_toggle_button()
         self.load_preview_image(0)
         self.populate_edit_table(0)
 
@@ -299,6 +329,8 @@ class OcrWorkflowMixin:
                 self.btn_prev.configure(state="normal" if idx > 0 else "disabled")
             if hasattr(self, "btn_next"):
                 self.btn_next.configure(state="normal" if idx < len(self.image_files) - 1 else "disabled")
+        if hasattr(self, "_sync_overlay_toggle_button"):
+            self._sync_overlay_toggle_button()
         for row in self.edit_rows:
             try:
                 row["entry"].configure(state=state)
@@ -350,7 +382,7 @@ class OcrWorkflowMixin:
                 config_kwargs = {
                     "temperature": 0.0,
                     "response_mime_type": "application/json",
-                    "response_schema": list[str],
+                    "response_schema": list[str] if crop_box is not None else list[OcrBoxItem],
                     "safety_settings": SAFETY_SETTINGS,
                 }
                 thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
@@ -358,6 +390,7 @@ class OcrWorkflowMixin:
                     config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
                 prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)
+                box_retried = False
                 for attempt in range(3):
                     try:
                         response = client.models.generate_content(
@@ -365,8 +398,15 @@ class OcrWorkflowMixin:
                             contents=[image_part, prompt_text],
                             config=types.GenerateContentConfig(**config_kwargs),
                         )
-                        raw_texts = parse_ocr_response_texts(response.text)
-                        result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                        if crop_box is not None:
+                            raw_texts = parse_ocr_response_texts(response.text)
+                            result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                        else:
+                            parsed_items, has_invalid_box = parse_ocr_response_items(response.text)
+                            if parsed_items and has_invalid_box and not box_retried:
+                                box_retried = True
+                                continue
+                            result_items = self._build_edit_items_from_parsed(parsed_items)
                         last_exc = None
                         break
                     except Exception as exc:
@@ -390,7 +430,13 @@ class OcrWorkflowMixin:
                         if not texts:
                             messagebox.showinfo("Khoanh vùng OCR", "Không phát hiện chữ trong vùng đã chọn.")
                             return
-                        updated, first_new = append_edit_items(self._get_live_edit_items(), texts)
+                        meta = getattr(self, "preview_meta", {}) or {}
+                        norm_box = normalize_crop_box_to_box_2d(crop_box, meta.get("orig_size", (0, 0)))
+                        updated, first_new = append_edit_items(
+                            self._get_live_edit_items(),
+                            texts,
+                            box_2d=norm_box,
+                        )
                         self.ocr_results[page_idx] = updated
                         self.populate_edit_table(page_idx, select_default=False)
                         if first_new >= 0:
@@ -495,6 +541,8 @@ class OcrWorkflowMixin:
         self.saved_output_path = None
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="disabled")
+        if hasattr(self, "_sync_overlay_toggle_button"):
+            self._sync_overlay_toggle_button()
 
         self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0), before=self.frame_controls)
         self.frame_edit.pack_forget()

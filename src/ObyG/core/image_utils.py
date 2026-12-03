@@ -5,8 +5,11 @@ from __future__ import annotations
 import io
 from pathlib import Path
 import re
+from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from ObyG.core.prompts import normalize_box_2d
 
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".heic"}
 OCR_TARGET_SIZE = 900
@@ -117,3 +120,147 @@ def prepare_cropped_image_bytes(
         buf = io.BytesIO()
         cropped.save(buf, format="PNG")
         return buf.getvalue(), "image/png"
+
+
+def normalize_crop_box_to_box_2d(
+    crop_box: tuple[int, int, int, int],
+    orig_size: tuple[int, int],
+) -> list[int] | None:
+    """Convert original-resolution pixel (left, top, right, bottom) to normalized 0..1000 box_2d."""
+    orig_w, orig_h = int(orig_size[0]), int(orig_size[1])
+    if orig_w <= 0 or orig_h <= 0:
+        return None
+    left, top, right, bottom = (
+        min(int(crop_box[0]), int(crop_box[2])),
+        min(int(crop_box[1]), int(crop_box[3])),
+        max(int(crop_box[0]), int(crop_box[2])),
+        max(int(crop_box[1]), int(crop_box[3])),
+    )
+    if right <= left or bottom <= top:
+        return None
+
+    ymin = max(0, min(1000, int(round(top / float(orig_h) * 1000.0))))
+    xmin = max(0, min(1000, int(round(left / float(orig_w) * 1000.0))))
+    ymax = max(0, min(1000, int(round(bottom / float(orig_h) * 1000.0))))
+    xmax = max(0, min(1000, int(round(right / float(orig_w) * 1000.0))))
+
+    if ymax <= ymin:
+        if ymin < 1000:
+            ymax = ymin + 1
+        else:
+            ymin = 999
+    if xmax <= xmin:
+        if xmin < 1000:
+            xmax = xmin + 1
+        else:
+            xmin = 999
+    return [ymin, xmin, ymax, xmax]
+
+
+def box_2d_to_display_rect(
+    box_2d: Any,
+    displayed_size: tuple[int, int],
+    offset: tuple[float, float] = (0.0, 0.0),
+) -> tuple[float, float, float, float] | None:
+    """Map normalized 0..1000 box_2d to displayed (x1, y1, x2, y2) coordinates."""
+    norm = normalize_box_2d(box_2d)
+    disp_w, disp_h = int(displayed_size[0]), int(displayed_size[1])
+    if norm is None or disp_w <= 0 or disp_h <= 0:
+        return None
+    ymin, xmin, ymax, xmax = norm
+    ox, oy = float(offset[0]), float(offset[1])
+    x1 = ox + (xmin / 1000.0) * disp_w
+    y1 = oy + (ymin / 1000.0) * disp_h
+    x2 = ox + (xmax / 1000.0) * disp_w
+    y2 = oy + (ymax / 1000.0) * disp_h
+    return (x1, y1, x2, y2)
+
+
+def hit_test_box_2d(
+    items: list[dict[str, Any]],
+    point_xy: tuple[float, float],
+    displayed_size: tuple[int, int],
+    offset: tuple[float, float] = (0.0, 0.0),
+) -> int:
+    """Return 0-based index of smallest-area box_2d containing point_xy, or -1."""
+    px, py = float(point_xy[0]), float(point_xy[1])
+    best_idx = -1
+    best_area: float | None = None
+    for idx, item in enumerate(items):
+        rect = box_2d_to_display_rect(item.get("box_2d"), displayed_size, offset)
+        if rect is None:
+            continue
+        x1, y1, x2, y2 = rect
+        if x1 <= px <= x2 and y1 <= py <= y2:
+            area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            if best_area is None or area < best_area:
+                best_area = area
+                best_idx = idx
+    return best_idx
+
+
+def _load_overlay_font(size: int = 12) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for font_name in ("segoeui.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(font_name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def render_boxes_overlay(
+    base_image: Image.Image,
+    items: list[dict[str, Any]],
+    selected_index: int = -1,
+) -> Image.Image:
+    """Composite semi-transparent green/blue box_2d overlays with top-left sticky No. badges."""
+    base_rgba = base_image.convert("RGBA")
+    width, height = base_rgba.size
+    if width <= 0 or height <= 0 or not items:
+        return base_rgba.convert("RGB")
+
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay, "RGBA")
+    font = _load_overlay_font(12)
+
+    normal_fill = (46, 204, 113, 45)
+    normal_outline = (46, 170, 90, 220)
+    selected_fill = (33, 150, 243, 68)
+    selected_outline = (33, 150, 243, 240)
+
+    draw_order = [i for i in range(len(items)) if i != selected_index]
+    if 0 <= selected_index < len(items):
+        draw_order.append(selected_index)
+
+    for idx in draw_order:
+        item = items[idx]
+        rect = box_2d_to_display_rect(item.get("box_2d"), (width, height))
+        if rect is None:
+            continue
+        x1, y1, x2, y2 = rect
+        ix1 = max(0, min(width - 1, int(round(x1))))
+        iy1 = max(0, min(height - 1, int(round(y1))))
+        ix2 = max(ix1 + 1, min(width - 1, int(round(x2))))
+        iy2 = max(iy1 + 1, min(height - 1, int(round(y2))))
+
+        is_selected = idx == selected_index
+        fill_color = selected_fill if is_selected else normal_fill
+        border_color = selected_outline if is_selected else normal_outline
+        draw.rectangle([ix1, iy1, ix2, iy2], fill=fill_color, outline=border_color, width=2)
+
+        label = str(item.get("id", idx + 1))
+        text_bbox = draw.textbbox((0, 0), label, font=font)
+        tw = max(1, text_bbox[2] - text_bbox[0])
+        th = max(1, text_bbox[3] - text_bbox[1])
+        pad_x, pad_y = 4, 2
+        badge_w = tw + pad_x * 2
+        badge_h = th + pad_y * 2
+
+        bx1 = max(0, min(ix1, max(0, width - badge_w)))
+        by1 = max(0, min(iy1, max(0, height - badge_h)))
+        bx2 = min(width, bx1 + badge_w)
+        by2 = min(height, by1 + badge_h)
+        draw.rectangle([bx1, by1, bx2, by2], fill=border_color)
+        draw.text((bx1 + pad_x - text_bbox[0], by1 + pad_y - text_bbox[1]), label, fill=(255, 255, 255, 255), font=font)
+
+    return Image.alpha_composite(base_rgba, overlay).convert("RGB")

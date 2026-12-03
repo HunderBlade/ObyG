@@ -113,7 +113,13 @@ class EditorPanelMixin:
                     item_id = i + 1
             except (TypeError, ValueError):
                 item_id = i + 1
-            live_items.append({"id": item_id, "text": row["entry"].get()})
+            item_dict: dict = {"id": item_id, "text": row["entry"].get()}
+            box_2d = row.get("box_2d")
+            if box_2d is None and i < len(stored_items):
+                box_2d = stored_items[i].get("box_2d")
+            if box_2d is not None:
+                item_dict["box_2d"] = list(box_2d)
+            live_items.append(item_dict)
         return live_items
 
     def _get_current_cursor_pos(self) -> int:
@@ -269,6 +275,10 @@ class EditorPanelMixin:
             default_idx = get_default_selected_row(len(self.edit_rows))
             if default_idx >= 0:
                 self.select_row(default_idx, cursor_to_start=True)
+            elif self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
+                self.refresh_preview_overlay(scroll_to_selected=False)
+        elif not self.edit_rows and self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
+            self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
 
     def add_row_ui(self, index, item):
@@ -283,7 +293,13 @@ class EditorPanelMixin:
         entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
         entry.insert(0, item["text"])
 
-        row_data = {"id": int(item["id"]), "frame": row_frame, "lbl": lbl_num, "entry": entry}
+        row_data = {
+            "id": int(item["id"]),
+            "frame": row_frame,
+            "lbl": lbl_num,
+            "entry": entry,
+            "box_2d": list(item["box_2d"]) if item.get("box_2d") is not None else None,
+        }
         self.edit_rows.append(row_data)
 
         def on_focus(e, r=row_data):
@@ -458,6 +474,7 @@ class EditorPanelMixin:
         if len(self.edit_rows) == len(updated):
             for i, row in enumerate(self.edit_rows):
                 row["id"] = int(updated[i]["id"])
+                row["box_2d"] = list(updated[i]["box_2d"]) if updated[i].get("box_2d") is not None else None
                 row["lbl"].configure(text=str(updated[i]["id"]))
                 entry = row["entry"]
                 new_text = updated[i]["text"]
@@ -649,6 +666,8 @@ class EditorPanelMixin:
             self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
         if cursor_to_start or cursor_pos is not None:
             self._scroll_row_into_view(index)
+        if self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
+            self.refresh_preview_overlay(scroll_to_selected=True)
 
     def navigate_edit_row(self, delta: int) -> str:
         next_idx = compute_next_selected_row(self.selected_row_index, len(self.edit_rows), delta)
@@ -678,6 +697,7 @@ class EditorPanelMixin:
 
         for pos in (idx, new_idx):
             self.edit_rows[pos]["id"] = int(updated[pos]["id"])
+            self.edit_rows[pos]["box_2d"] = list(updated[pos]["box_2d"]) if updated[pos].get("box_2d") is not None else None
             self.edit_rows[pos]["lbl"].configure(text=str(updated[pos]["id"]))
             entry = self.edit_rows[pos]["entry"]
             entry.delete(0, tk.END)
@@ -725,6 +745,8 @@ class EditorPanelMixin:
                 self.select_row(new_idx, cursor_to_start=True)
             else:
                 self.selected_row_index = -1
+                if self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
+                    self.refresh_preview_overlay(scroll_to_selected=False)
             self._record_structural_snapshot()
 
     def reset_page_text(self):

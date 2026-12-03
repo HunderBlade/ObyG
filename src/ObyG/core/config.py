@@ -220,8 +220,33 @@ def load_checkpoint(
 
     clean_pages: dict[str, list[dict[str, Any]]] = {}
     for filename, items in raw_pages.items():
-        if isinstance(filename, str) and isinstance(items, list):
-            clean_pages[filename] = items
+        if not (isinstance(filename, str) and isinstance(items, list)):
+            continue
+        clean_items: list[dict[str, Any]] = []
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id")
+            try:
+                item_id = int(raw_id) if raw_id is not None and not isinstance(raw_id, bool) else idx + 1
+                if item_id <= 0:
+                    item_id = idx + 1
+            except (TypeError, ValueError):
+                item_id = idx + 1
+            clean_item: dict[str, Any] = {"id": item_id, "text": str(item.get("text", ""))}
+            raw_box = item.get("box_2d")
+            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
+                coords: list[int] = []
+                valid_nums = True
+                for val in raw_box:
+                    if isinstance(val, bool) or not isinstance(val, (int, float)):
+                        valid_nums = False
+                        break
+                    coords.append(max(0, min(1000, int(round(float(val))))))
+                if valid_nums and coords[0] < coords[2] and coords[1] < coords[3]:
+                    clean_item["box_2d"] = coords
+            clean_items.append(clean_item)
+        clean_pages[filename] = clean_items
     return BatchCheckpoint(version=CHECKPOINT_VERSION, pages=clean_pages)
 
 

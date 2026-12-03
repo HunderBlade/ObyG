@@ -25,6 +25,7 @@
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
   - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`), phóng to/thu nhỏ ảnh xem trước.
+  - **Hiển thị khung OCR (`box_2d`) & tương tác 2 chiều**: Mặc định bật lớp phủ bán trong suốt (khung thường xanh lá, khung đang chọn xanh dương, nhãn số góc trên-trái khớp Sticky `No.`) kèm nút **Box** bật/tắt nhanh. Chọn dòng ở bảng Edit tự highlight & cuộn ảnh tới khung; click vào khung trên ảnh (khi không bật Crop) tự cuộn bảng Edit, chọn & đặt con trỏ ở đầu dòng.
   - Tự động chọn dòng đầu tiên (`No. 1`), hỗ trợ điều hướng phím `↑` / `↓` với con trỏ ở đầu dòng (giữ nguyên vị trí nhấp chuột khi click trực tiếp vào văn bản).
   - Nhấn `Enter` tại bất kỳ vị trí con trỏ nào để tách thành ô mới ngay bên dưới; dán văn bản nhiều dòng tự gộp thành một dòng.
   - Sắp xếp thứ tự dòng (kéo-thả trên cột `No.`, `↑` / `↓`), giữ số `No.` cố định (Sticky `No.`), Undo/Redo, gộp dòng thông minh (Smart Merge), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất tệp `.txt`.
@@ -75,7 +76,8 @@ uv run ObyG
 | Kéo-thả trên cột `No.` | Kéo (`>= 5px`) để di chuyển dòng tới vị trí bất kỳ (click `< 5px` giữ nguyên chọn dòng) |
 | `Ctrl+←` / `Ctrl+→` | Chuyển sang trang trước / trang sau (tự lưu văn bản & chốt lịch sử gõ) |
 | `Re-OCR` / `▾` | OCR lại trang hiện tại (mũi tên `▾` hoặc chuột phải để đổi tạm Model/Thinking) |
-| `✂` hoặc `Shift + kéo` trên ảnh | Khoanh vùng ảnh gốc full-res để OCR bổ sung và nối vào cuối danh sách `No.` |
+| `✂` hoặc `Shift + kéo` trên ảnh | Khoanh vùng ảnh gốc full-res để OCR bổ sung, gắn `box_2d` từ vùng khoanh và nối vào cuối danh sách `No.` |
+| `Box` (trên thanh điều khiển ảnh) | Bật/tắt lớp phủ khung `box_2d` trên ảnh xem trước (mặc định bật, giữ xuyên suốt phiên Edit Mode) |
 | `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
 | `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
 | `+` / `🗑` / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |

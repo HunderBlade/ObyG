@@ -1,0 +1,229 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import ObyG.app as obyg_app
+import ObyG.engine as ocr_engine
+
+
+class TestBox2dSchemaAndParsing(unittest.TestCase):
+    def test_normalize_box_2d_clamps_and_rejects_invalid(self) -> None:
+        self.assertEqual(ocr_engine.normalize_box_2d([10, 20, 100, 200]), [10, 20, 100, 200])
+        self.assertEqual(ocr_engine.normalize_box_2d([-5, 10.6, 1020, 999.4]), [0, 11, 1000, 999])
+        self.assertIsNone(ocr_engine.normalize_box_2d(None))
+        self.assertIsNone(ocr_engine.normalize_box_2d([100, 20, 100, 50]))
+        self.assertIsNone(ocr_engine.normalize_box_2d([10, 50, 20, 40]))
+        self.assertIsNone(ocr_engine.normalize_box_2d([True, 10, 20, 30]))
+        self.assertIsNone(ocr_engine.normalize_box_2d([10, 20, 30]))
+
+    def test_parse_ocr_response_items_handles_valid_fenced_and_missing_boxes(self) -> None:
+        raw_valid = '[{"text": "Hello", "box_2d": [10, 20, 110, 220]}, {"text": " ", "box_2d": [0, 0, 10, 10]}]'
+        items, has_invalid = ocr_engine.parse_ocr_response_items(raw_valid)
+        self.assertFalse(has_invalid)
+        self.assertEqual(items, [{"text": "Hello", "box_2d": [10, 20, 110, 220]}])
+
+        raw_mixed = '```json\n[{"text": "Line 1", "box_2d": [10, 20, 30, 40]}, {"text": "Line 2"}]\n```'
+        items2, has_invalid2 = ocr_engine.parse_ocr_response_items(raw_mixed)
+        self.assertTrue(has_invalid2)
+        self.assertEqual(
+            items2,
+            [
+                {"text": "Line 1", "box_2d": [10, 20, 30, 40]},
+                {"text": "Line 2", "box_2d": None},
+            ],
+        )
+
+        raw_legacy = '["Dòng A", "Dòng B"]'
+        items3, has_invalid3 = ocr_engine.parse_ocr_response_items(raw_legacy)
+        self.assertTrue(has_invalid3)
+        self.assertEqual(
+            items3,
+            [
+                {"text": "Dòng A", "box_2d": None},
+                {"text": "Dòng B", "box_2d": None},
+            ],
+        )
+        self.assertEqual(ocr_engine.parse_ocr_response_texts(raw_valid), ["Hello"])
+        self.assertEqual(ocr_engine.parse_ocr_response_texts(raw_legacy), ["Dòng A", "Dòng B"])
+
+    def test_ocr_single_page_retries_once_on_missing_box_then_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "001.png"
+            Image.new("RGB", (200, 300), "white").save(img_path)
+            cfg = ocr_engine.RuntimeBatchConfig(
+                api_key="AIzaSyTestKey",
+                model="gemini-3.5-flash-lite",
+                thinking_level="high",
+                num_threads=1,
+            )
+
+            calls: list[dict] = []
+            responses = [
+                SimpleNamespace(text='[{"text": "Line 1"}]'),
+                SimpleNamespace(text='[{"text": "Line 1", "box_2d": [50, 100, 150, 300]}]'),
+            ]
+
+            class FakeModels:
+                def generate_content(self, **kwargs):
+                    calls.append(kwargs)
+                    return responses[len(calls) - 1]
+
+            fake_client = SimpleNamespace(models=FakeModels())
+            logs: list[str] = []
+            dummy_self = SimpleNamespace(
+                log=logs.append,
+                _build_edit_items_from_parsed=obyg_app.ObyGApp._build_edit_items_from_parsed,
+            )
+
+            with patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=fake_client):
+                res = obyg_app.ObyGApp._ocr_single_page(dummy_self, img_path, cfg)
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(res, [{"id": 1, "text": "Line 1", "box_2d": [50, 100, 150, 300]}])
+
+            # Still missing after 1 retry -> falls back to box_2d omitted (None) without raising
+            calls.clear()
+            responses[:] = [
+                SimpleNamespace(text='[{"text": "Keep text"}]'),
+                SimpleNamespace(text='[{"text": "Keep text", "box_2d": [0, 0, 0, 0]}]'),
+            ]
+            with patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=fake_client):
+                res_fb = obyg_app.ObyGApp._ocr_single_page(dummy_self, img_path, cfg)
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(res_fb, [{"id": 1, "text": "Keep text"}])
+
+
+class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
+    def test_normalize_crop_box_and_display_rect(self) -> None:
+        box = ocr_engine.normalize_crop_box_to_box_2d((100, 200, 300, 600), (1000, 2000))
+        self.assertEqual(box, [100, 100, 300, 300])
+        rect = ocr_engine.box_2d_to_display_rect(box, (500, 1000), offset=(10.0, 20.0))
+        self.assertEqual(rect, (60.0, 120.0, 160.0, 320.0))
+
+    def test_hit_test_box_2d_picks_smallest_overlapping_box(self) -> None:
+        items = [
+            {"id": 1, "text": "Outer", "box_2d": [100, 100, 500, 500]},
+            {"id": 2, "text": "Inner", "box_2d": [200, 200, 300, 300]},
+            {"id": 3, "text": "NoBox"},
+        ]
+        # Inside both -> picks smaller Inner (index 1)
+        self.assertEqual(ocr_engine.hit_test_box_2d(items, (250, 250), (1000, 1000)), 1)
+        # Inside only Outer -> picks Outer (index 0)
+        self.assertEqual(ocr_engine.hit_test_box_2d(items, (120, 120), (1000, 1000)), 0)
+        # Outside all -> -1
+        self.assertEqual(ocr_engine.hit_test_box_2d(items, (900, 900), (1000, 1000)), -1)
+
+    def test_render_boxes_overlay_composites_green_and_blue_boxes(self) -> None:
+        base = Image.new("RGB", (200, 200), (255, 255, 255))
+        items = [
+            {"id": 1, "text": "A", "box_2d": [100, 100, 400, 400]},
+            {"id": 2, "text": "B", "box_2d": [500, 500, 850, 850]},
+            {"id": 3, "text": "C"},
+        ]
+        out = ocr_engine.render_boxes_overlay(base, items, selected_index=1)
+        self.assertEqual(out.size, (200, 200))
+        self.assertEqual(out.mode, "RGB")
+        # Box 0 interior (normal green tint): G > R and G > B
+        r0, g0, b0 = out.getpixel((50, 50))
+        self.assertGreater(g0, r0)
+        self.assertGreater(g0, b0)
+        # Box 1 interior (selected blue tint): B > R
+        r1, g1, b1 = out.getpixel((135, 135))
+        self.assertGreater(b1, r1)
+
+
+class TestEditorStateAndCheckpointBox2d(unittest.TestCase):
+    def test_split_merge_move_reorder_append_and_undo_redo_preserve_box_2d(self) -> None:
+        b1 = [10, 20, 100, 200]
+        b2 = [150, 20, 250, 200]
+        b_crop = [400, 400, 500, 600]
+        items = [
+            {"id": 1, "text": "First Second", "box_2d": b1},
+            {"id": 2, "text": "Third", "box_2d": b2},
+        ]
+
+        # Split keeps box_2d on upper row, None on lower row
+        split_items, new_idx = ocr_engine.split_edit_item_at_cursor(items, 0, len("First "))
+        self.assertEqual(new_idx, 1)
+        self.assertEqual(split_items[0].get("box_2d"), b1)
+        self.assertIsNone(split_items[1].get("box_2d"))
+
+        # Reorder preserves sticky id + box_2d
+        reordered, moved_idx = ocr_engine.reorder_edit_item(split_items, 2, 0)
+        self.assertEqual(moved_idx, 0)
+        self.assertEqual(reordered[0], {"id": 2, "text": "Third", "box_2d": b2})
+
+        # Smart merge keeps upper row's box_2d
+        merged, _, _ = ocr_engine.merge_edit_items(reordered, 0)
+        self.assertEqual(merged[0].get("box_2d"), b2)
+
+        # Region OCR append attaches crop box_2d
+        appended, first_new = ocr_engine.append_edit_items(merged, ["Cropped"], box_2d=b_crop)
+        self.assertEqual(first_new, len(merged))
+        self.assertEqual(appended[first_new].get("box_2d"), b_crop)
+
+        # EditSnapshot Undo/Redo preserves box_2d
+        history = ocr_engine.EditPageHistory()
+        s0 = ocr_engine.EditSnapshot.from_items(items, selected_row=0, cursor_pos=0)
+        s1 = ocr_engine.EditSnapshot.from_items(appended, selected_row=first_new, cursor_pos=0)
+        history.reset(s0)
+        self.assertTrue(history.push(s1))
+        restored_undo = history.undo()
+        self.assertIsNotNone(restored_undo)
+        self.assertEqual(restored_undo.to_items(), items)
+        restored_redo = history.redo()
+        self.assertIsNotNone(restored_redo)
+        self.assertEqual(restored_redo.to_items(), appended)
+
+    def test_checkpoint_persists_box_2d_and_loads_legacy_without_box_2d(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cp_path = Path(tmp) / "cp.json"
+            pages = {
+                "001.png": [
+                    {"id": 1, "text": "Modern", "box_2d": [10, 20, 30, 40]},
+                    {"id": 2, "text": "NoBox"},
+                ]
+            }
+            self.assertTrue(ocr_engine.save_checkpoint(cp_path, pages))
+            loaded = ocr_engine.load_checkpoint(cp_path)
+            self.assertEqual(loaded.pages["001.png"], pages["001.png"])
+
+            # Legacy checkpoint without box_2d
+            cp_path.write_text('{"version": 1, "pages": {"002.png": [{"id": 1, "text": "Legacy"}]}}', encoding="utf-8")
+            loaded_legacy = ocr_engine.load_checkpoint(cp_path)
+            self.assertEqual(loaded_legacy.pages["002.png"], [{"id": 1, "text": "Legacy"}])
+            self.assertIsNone(loaded_legacy.pages["002.png"][0].get("box_2d"))
+
+            # Text-only export never leaks coordinates
+            txt = ocr_engine.format_chapter_export_text([Path("001.png")], {0: pages["001.png"]})
+            self.assertEqual(txt, "/001.png\nModern\nNoBox\n\n\n".rstrip("\n") + "\n")
+            self.assertNotIn("box_2d", txt)
+
+
+class TestOverlayUiWiring(unittest.TestCase):
+    def test_toggle_and_2way_sync_methods_wired(self) -> None:
+        import inspect
+
+        settings_src = inspect.getsource(obyg_app.SettingsPanelMixin.setup_left_panel)
+        self.assertIn("btn_toggle_overlay", settings_src)
+        self.assertIn("_on_canvas_primary_press", settings_src)
+        self.assertIn("<Shift-ButtonPress-1>", settings_src)
+
+        editor_src = inspect.getsource(obyg_app.EditorPanelMixin.select_row)
+        self.assertIn("refresh_preview_overlay", editor_src)
+
+        preview_src = inspect.getsource(obyg_app.PreviewCropMixin._on_canvas_primary_press)
+        self.assertIn("hit_test_box_2d", preview_src)
+        self.assertIn("select_row(hit_idx, cursor_to_start=True)", preview_src)
+
+
+if __name__ == "__main__":
+    unittest.main()

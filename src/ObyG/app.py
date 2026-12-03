@@ -20,11 +20,16 @@ from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
 from ObyG.core.image_utils import (
     EXTENSIONS,
     OCR_TARGET_SIZE,
+    box_2d_to_display_rect,
     get_mime_type,
+    hit_test_box_2d,
     natural_sort_key,
+    normalize_crop_box_to_box_2d,
     prepare_image_bytes,
+    render_boxes_overlay,
 )
 from ObyG.core.prompts import (
+    OcrBoxItem,
     PROMPT,
     PROMPT_VI,
     REGION_OCR_PROMPT,
@@ -32,6 +37,8 @@ from ObyG.core.prompts import (
     SAFETY_SETTINGS,
     extract_all_texts,
     get_ocr_prompt,
+    normalize_box_2d,
+    parse_ocr_response_items,
     parse_ocr_response_texts,
 )
 from ObyG.ui.editor_panel import EditorPanelMixin
@@ -87,6 +94,9 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.zoom_percent = 50
         self.manual_zoom = False
         self.current_tk_img = None
+        self.show_box_overlay: bool = True
+        self._preview_base_pil = None
+        self._preview_canvas_img_id: int | None = None
 
         self.edit_rows = []
         self.selected_row_index = -1

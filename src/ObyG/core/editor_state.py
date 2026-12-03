@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable
 
+from ObyG.core.prompts import normalize_box_2d
+
 MOVE_UP_ICON = "↑"
 MOVE_DOWN_ICON = "↓"
 UNDO_ICON = "↶"
@@ -27,8 +29,17 @@ def next_edit_item_id(items: list[dict[str, Any]]) -> int:
     return max_id + 1
 
 
+def _make_edit_item(item_id: int, text: str, box_2d: Any = None) -> dict[str, Any]:
+    """Build an EditItem dict, omitting box_2d when None for backward compatibility."""
+    item: dict[str, Any] = {"id": item_id, "text": text}
+    norm_box = normalize_box_2d(box_2d)
+    if norm_box is not None:
+        item["box_2d"] = norm_box
+    return item
+
+
 def _copy_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Copy edit items while preserving positive sticky integer ids."""
+    """Copy edit items while preserving positive sticky integer ids and valid box_2d."""
     copied: list[dict[str, Any]] = []
     for idx, item in enumerate(items):
         raw_id = item.get("id")
@@ -38,13 +49,13 @@ def _copy_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 item_id = idx + 1
         except (TypeError, ValueError):
             item_id = idx + 1
-        copied.append({"id": item_id, "text": str(item.get("text", ""))})
+        copied.append(_make_edit_item(item_id, str(item.get("text", "")), item.get("box_2d")))
     return copied
 
 
 def renumber_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return edit items with sequential 1-based id values."""
-    return [{"id": idx + 1, "text": str(item.get("text", ""))} for idx, item in enumerate(items)]
+    """Return edit items with sequential 1-based id values while preserving box_2d."""
+    return [_make_edit_item(idx + 1, str(item.get("text", "")), item.get("box_2d")) for idx, item in enumerate(items)]
 
 
 def split_edit_item_at_cursor(
@@ -206,7 +217,7 @@ def merge_edit_items(
 class EditSnapshot:
     """Immutable per-page editor state snapshot for Undo/Redo."""
 
-    items: tuple[tuple[int, str], ...]
+    items: tuple[tuple[int, str, tuple[int, int, int, int] | None], ...]
     selected_row: int = -1
     cursor_pos: int = 0
 
@@ -226,11 +237,18 @@ class EditSnapshot:
             clamped_cursor = max(0, min(int(cursor_pos), max_cursor))
         else:
             clamped_cursor = 0
-        frozen_items = tuple((item["id"], item["text"]) for item in normalized)
+        frozen_items = tuple(
+            (
+                item["id"],
+                item["text"],
+                tuple(item["box_2d"]) if "box_2d" in item else None,
+            )
+            for item in normalized
+        )
         return cls(items=frozen_items, selected_row=clamped_row, cursor_pos=clamped_cursor)
 
     def to_items(self) -> list[dict[str, Any]]:
-        return [{"id": item_id, "text": text} for item_id, text in self.items]
+        return [_make_edit_item(item_id, text, box_2d) for item_id, text, box_2d in self.items]
 
 
 class EditPageHistory:
@@ -309,14 +327,16 @@ def compute_next_selected_row(current_index: int, row_count: int, delta: int) ->
 def append_edit_items(
     items: list[dict[str, Any]],
     new_texts: Iterable[str],
+    box_2d: Any = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Append non-empty text lines with sticky max(id)+1 ids and return (updated, first_new_idx)."""
+    """Append non-empty text lines with sticky max(id)+1 ids and optional box_2d."""
     clean_lines = [str(t).strip() for t in new_texts if str(t).strip()]
     base = _copy_edit_items(items)
     if not clean_lines:
         return base, -1
     first_new_idx = len(base)
     next_id = next_edit_item_id(base)
+    norm_box = normalize_box_2d(box_2d)
     for offset, line in enumerate(clean_lines):
-        base.append({"id": next_id + offset, "text": line})
+        base.append(_make_edit_item(next_id + offset, line, norm_box))
     return base, first_new_idx
