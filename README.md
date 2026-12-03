@@ -75,7 +75,7 @@ uv run ObyG
 | `Ctrl+V` (dán nhiều dòng) | Tự động gộp các dòng thành một dòng duy nhất |
 | `Ctrl+Z` / nút `↶` | Hoàn tác (Undo) trên trang hiện tại (tối đa 50 bước/trang) |
 | `Ctrl+Y` / `Ctrl+Shift+Z` / nút `↷` | Làm lại (Redo) trên trang hiện tại |
-| `Alt+↑` / `Alt+↓` hoặc nút `↑` / `↓` | Đổi thứ tự dòng đang chọn lên/xuống |
+| `Ctrl+↑` / `Ctrl+↓` hoặc nút `↑` / `↓` | Đổi thứ tự dòng đang chọn lên/xuống |
 | Kéo-thả trên cột `No.` | Kéo (`>= 5px`) để di chuyển dòng tới vị trí bất kỳ (click `< 5px` giữ nguyên chọn dòng) |
 | `Ctrl+←` / `Ctrl+→` | Chuyển sang trang trước / trang sau (tự lưu văn bản & chốt lịch sử gõ) |
 | `Re-OCR` / `▾` | OCR lại trang hiện tại (mũi tên `▾` hoặc chuột phải để đổi tạm Model/Thinking) |
@@ -83,7 +83,7 @@ uv run ObyG
 | `Box` (trên thanh điều khiển ảnh) | Bật/tắt lớp phủ khung `box_2d` trên ảnh xem trước (mặc định bật, giữ xuyên suốt phiên Edit Mode) |
 | `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
 | `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
-| `+` / `🗑` (`Alt+Delete`) / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
+| `+` / `🗑` (`Ctrl+Delete`) / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
 | Số `No.` cố định (Sticky `No.`) | Số `No.` bám cố định theo từng dòng khi di chuyển, kéo-thả, xóa, tách hay gộp; dòng mới luôn nhận `max(No.) + 1` (xuất `.txt` theo thứ tự hiển thị từ trên xuống) |
 
 ---

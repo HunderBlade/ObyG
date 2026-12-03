@@ -672,8 +672,9 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             "<Control-z>",
             "<Control-y>",
             "<Control-Shift-Z>",
-            "<Alt-Up>",
-            "<Alt-Down>",
+            "<Control-Up>",
+            "<Control-Down>",
+            "<Control-Delete>",
             "<Control-Left>",
             "<Control-Right>",
             "<BackSpace>",
@@ -685,6 +686,9 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             "map_drop_slot_to_target_index",
         ):
             self.assertIn(required, src)
+        self.assertNotIn("<Alt-Up>", src)
+        self.assertNotIn("<Alt-Down>", src)
+        self.assertNotIn("<Alt-Delete>", src)
         self.assertNotIn("btn_merge", src)
         self.assertNotIn("border_width=2", src)
 
@@ -882,34 +886,49 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         add_row_src = inspect.getsource(editor_panel.EditorPanelMixin.add_row_ui)
         self.assertIn("font=FONT_EDITOR", add_row_src)
 
-    def test_alt_delete_shortcut_bound_and_deletes_selected_row(self) -> None:
+    def test_ctrl_row_shortcuts_bound_and_guarded(self) -> None:
         import inspect
         from ObyG.ui import editor_panel
 
         bind_src = inspect.getsource(editor_panel.EditorPanelMixin._bind_edit_shortcuts_to_widget)
-        self.assertIn("<Alt-Delete>", bind_src)
+        self.assertIn("<Control-Up>", bind_src)
+        self.assertIn("<Control-Down>", bind_src)
+        self.assertIn("<Control-Delete>", bind_src)
+        self.assertNotIn("<Alt-Up>", bind_src)
+        self.assertNotIn("<Alt-Down>", bind_src)
+        self.assertNotIn("<Alt-Delete>", bind_src)
 
-        deleted = []
+        actions = []
 
         class _Dummy:
             is_edit_mode = False
             is_reocr_running = False
 
+            def move_box_up(self) -> None:
+                actions.append("up")
+
+            def move_box_down(self) -> None:
+                actions.append("down")
+
             def delete_box(self) -> None:
-                deleted.append(True)
+                actions.append("delete")
 
         dummy = _Dummy()
+        self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_move_up(dummy))
+        self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_move_down(dummy))
         self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy))
-        self.assertEqual(deleted, [])
+        self.assertEqual(actions, [])
 
         dummy.is_edit_mode = True
+        self.assertEqual(editor_panel.EditorPanelMixin._on_shortcut_move_up(dummy), "break")
+        self.assertEqual(editor_panel.EditorPanelMixin._on_shortcut_move_down(dummy), "break")
         dummy.is_reocr_running = True
         self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy))
-        self.assertEqual(deleted, [])
+        self.assertEqual(actions, ["up", "down"])
 
         dummy.is_reocr_running = False
         self.assertEqual(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy), "break")
-        self.assertEqual(deleted, [True])
+        self.assertEqual(actions, ["up", "down", "delete"])
 
 
 if __name__ == "__main__":
