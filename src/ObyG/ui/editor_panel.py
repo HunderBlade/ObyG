@@ -214,18 +214,48 @@ class EditorPanelMixin:
         history.push(snapshot)
         self._update_undo_redo_buttons()
 
+    def _sync_edit_rows_in_place(self, items: list[dict]) -> None:
+        """Reconcile existing edit_rows with items in-place without rebuilding unchanged rows."""
+        common = min(len(self.edit_rows), len(items))
+        for i in range(common):
+            row = self.edit_rows[i]
+            item = items[i]
+            new_id = int(item["id"])
+            if row.get("id") != new_id:
+                row["id"] = new_id
+                row["lbl"].configure(text=str(new_id))
+            row["box_2d"] = list(item["box_2d"]) if item.get("box_2d") is not None else None
+            row["frame"].configure(fg_color="transparent")
+            entry = row["entry"]
+            new_text = str(item.get("text", ""))
+            if entry.get() != new_text:
+                entry.delete(0, tk.END)
+                entry.insert(0, new_text)
+
+        while len(self.edit_rows) > len(items):
+            removed = self.edit_rows.pop()
+            removed["frame"].destroy()
+
+        for i in range(common, len(items)):
+            self.add_row_ui(i, items[i])
+
     def _apply_snapshot(self, snapshot: EditSnapshot) -> None:
         self._cancel_typing_debounce()
         self._restoring_snapshot = True
         try:
-            self.ocr_results[self.current_img_index] = snapshot.to_items()
-            self.populate_edit_table(self.current_img_index, select_default=False)
+            new_items = snapshot.to_items()
+            self.ocr_results[self.current_img_index] = new_items
+            self.selected_row_index = -1
+            self._sync_edit_rows_in_place(new_items)
+            self._get_page_history(self.current_img_index)
             if 0 <= snapshot.selected_row < len(self.edit_rows):
                 self.select_row(snapshot.selected_row, cursor_pos=snapshot.cursor_pos)
             else:
                 default_idx = get_default_selected_row(len(self.edit_rows))
                 if default_idx >= 0:
                     self.select_row(default_idx, cursor_to_start=True)
+                elif self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
+                    self.refresh_preview_overlay(scroll_to_selected=False)
         finally:
             self._restoring_snapshot = False
         self._update_undo_redo_buttons()
@@ -288,9 +318,14 @@ class EditorPanelMixin:
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
 
-    def add_row_ui(self, index, item):
+    def add_row_ui(self, index, item, insert_at: int | None = None):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
-        row_frame.pack(fill="x", pady=1)
+        if insert_at is None or insert_at >= len(self.edit_rows):
+            row_frame.pack(fill="x", pady=1)
+        elif insert_at <= 0:
+            row_frame.pack(fill="x", pady=1, before=self.edit_rows[0]["frame"])
+        else:
+            row_frame.pack(fill="x", pady=1, after=self.edit_rows[insert_at - 1]["frame"])
         row_frame.grid_columnconfigure(1, weight=1)
 
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
@@ -307,7 +342,10 @@ class EditorPanelMixin:
             "entry": entry,
             "box_2d": list(item["box_2d"]) if item.get("box_2d") is not None else None,
         }
-        self.edit_rows.append(row_data)
+        if insert_at is None or insert_at >= len(self.edit_rows):
+            self.edit_rows.append(row_data)
+        else:
+            self.edit_rows.insert(max(0, insert_at), row_data)
 
         def on_focus(e, r=row_data):
             try:
@@ -500,7 +538,26 @@ class EditorPanelMixin:
             return
         updated, merged_idx, cursor_pos = merge_edit_items(live_items, target_index)
         self.ocr_results[self.current_img_index] = updated
-        self.populate_edit_table(self.current_img_index, select_default=False)
+        if len(self.edit_rows) == len(live_items):
+            target_row = self.edit_rows[target_index]
+            target_row["id"] = int(updated[target_index]["id"])
+            target_row["box_2d"] = (
+                list(updated[target_index]["box_2d"])
+                if updated[target_index].get("box_2d") is not None
+                else None
+            )
+            entry = target_row["entry"]
+            if entry.get() != updated[target_index]["text"]:
+                entry.delete(0, tk.END)
+                entry.insert(0, updated[target_index]["text"])
+            removed_row = self.edit_rows.pop(target_index + 1)
+            removed_row["frame"].destroy()
+            if self.selected_row_index == target_index + 1:
+                self.selected_row_index = -1
+            elif self.selected_row_index > target_index + 1:
+                self.selected_row_index -= 1
+        else:
+            self.populate_edit_table(self.current_img_index, select_default=False)
         self.select_row(merged_idx, cursor_pos=cursor_pos)
         self._record_structural_snapshot()
 
@@ -563,7 +620,14 @@ class EditorPanelMixin:
         data_list[idx]["text"] = raw_text
         updated, new_idx = split_edit_item_at_cursor(data_list, idx, cursor_pos)
         self.ocr_results[self.current_img_index] = updated
-        self.populate_edit_table(self.current_img_index, select_default=False)
+        if len(self.edit_rows) + 1 == len(updated):
+            upper_text = updated[idx]["text"]
+            if entry.get() != upper_text:
+                entry.delete(0, tk.END)
+                entry.insert(0, upper_text)
+            self.add_row_ui(new_idx, updated[new_idx], insert_at=new_idx)
+        else:
+            self.populate_edit_table(self.current_img_index, select_default=False)
         if 0 <= new_idx < len(self.edit_rows):
             self.select_row(new_idx, cursor_to_start=True)
         self._record_structural_snapshot()
@@ -660,21 +724,27 @@ class EditorPanelMixin:
             self.selected_row_index = -1
             return
 
+        prev_idx = getattr(self, "selected_row_index", -1)
         self.selected_row_index = index
-        target_entry = None
-        for i, row in enumerate(self.edit_rows):
-            if i == index:
-                row["frame"].configure(fg_color=BTN_PRIMARY)
-                target_entry = row["entry"]
-            else:
-                row["frame"].configure(fg_color="transparent")
+        if 0 <= prev_idx < len(self.edit_rows) and prev_idx != index:
+            self.edit_rows[prev_idx]["frame"].configure(fg_color="transparent")
+        elif prev_idx < 0:
+            for i, row in enumerate(self.edit_rows):
+                if i != index:
+                    row["frame"].configure(fg_color="transparent")
+
+        self.edit_rows[index]["frame"].configure(fg_color=BTN_PRIMARY)
+        target_entry = self.edit_rows[index]["entry"]
 
         if target_entry is not None:
             self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
         if cursor_to_start or cursor_pos is not None:
             self._scroll_row_into_view(index)
-        if self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
-            self.refresh_preview_overlay(scroll_to_selected=True)
+        if self.__dict__.get("is_edit_mode", False):
+            if hasattr(self, "_schedule_preview_overlay_refresh"):
+                self._schedule_preview_overlay_refresh(scroll_to_selected=True)
+            elif hasattr(self, "refresh_preview_overlay"):
+                self.refresh_preview_overlay(scroll_to_selected=True)
 
     def navigate_edit_row(self, delta: int) -> str:
         next_idx = compute_next_selected_row(self.selected_row_index, len(self.edit_rows), delta)
@@ -731,7 +801,10 @@ class EditorPanelMixin:
 
         data_list.insert(insert_idx, new_item)
         self.ocr_results[self.current_img_index] = data_list
-        self.populate_edit_table(self.current_img_index, select_default=False)
+        if len(self.edit_rows) + 1 == len(data_list):
+            self.add_row_ui(insert_idx, new_item, insert_at=insert_idx)
+        else:
+            self.populate_edit_table(self.current_img_index, select_default=False)
         self.select_row(insert_idx, cursor_to_start=True)
         self._record_structural_snapshot()
 

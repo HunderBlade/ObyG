@@ -14,6 +14,8 @@ from ObyG.core.image_utils import (
 )
 from ObyG.ui.theme import BG_PANEL, BTN_IDLE, BTN_PRIMARY, TEXT_MUTED
 
+OVERLAY_REFRESH_DEBOUNCE_MS = 35
+
 
 class PreviewCropMixin:
     """Mixin for image preview canvas, zoom/page controls, and Region OCR crop selection."""
@@ -43,6 +45,8 @@ class PreviewCropMixin:
     def load_preview_image(self, index):
         if not self.image_files:
             return
+        self._cancel_overlay_debounce()
+        self._overlay_render_key = None
         img_path = self.image_files[index]
         self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}")
 
@@ -119,7 +123,54 @@ class PreviewCropMixin:
         self._sync_overlay_toggle_button()
         self.refresh_preview_overlay(scroll_to_selected=False)
 
+    def _cancel_overlay_debounce(self) -> None:
+        timer_id = self.__dict__.get("_overlay_debounce_id")
+        if timer_id is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(timer_id)
+            except (tk.TclError, AttributeError):
+                pass
+        self._overlay_debounce_id = None
+
+    def _compute_overlay_render_key(
+        self,
+        base_pil: Image.Image,
+        items: list[dict],
+        selected_index: int,
+        show_overlay: bool,
+    ):
+        if not show_overlay or not items:
+            return (id(base_pil), False, -1, ())
+        box_entries = tuple(
+            (idx, item.get("id", idx + 1), tuple(item["box_2d"]))
+            for idx, item in enumerate(items)
+            if item.get("box_2d") is not None
+        )
+        active_idx = (
+            selected_index
+            if 0 <= selected_index < len(items) and items[selected_index].get("box_2d") is not None
+            else -1
+        )
+        return (id(base_pil), True, active_idx, box_entries)
+
+    def _schedule_preview_overlay_refresh(self, scroll_to_selected: bool = False) -> None:
+        if (
+            self.__dict__.get("_preview_base_pil") is None
+            or self.__dict__.get("_preview_canvas_img_id") is None
+            or "img_canvas" not in self.__dict__
+        ):
+            return
+        self._cancel_overlay_debounce()
+        if hasattr(self, "after"):
+            self._overlay_debounce_id = self.after(
+                OVERLAY_REFRESH_DEBOUNCE_MS,
+                lambda: self.refresh_preview_overlay(scroll_to_selected=scroll_to_selected),
+            )
+        else:
+            self.refresh_preview_overlay(scroll_to_selected=scroll_to_selected)
+
     def refresh_preview_overlay(self, scroll_to_selected: bool = False) -> None:
+        self._cancel_overlay_debounce()
         base_pil = self.__dict__.get("_preview_base_pil")
         canvas_img_id = self.__dict__.get("_preview_canvas_img_id")
         if base_pil is None or canvas_img_id is None or "img_canvas" not in self.__dict__:
@@ -129,16 +180,19 @@ class PreviewCropMixin:
         sel_idx = getattr(self, "selected_row_index", -1)
         show_overlay = bool(getattr(self, "is_edit_mode", False)) and bool(getattr(self, "show_box_overlay", True))
 
-        if show_overlay and items:
-            rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
-        else:
-            rendered = base_pil
+        render_key = self._compute_overlay_render_key(base_pil, items, sel_idx, show_overlay)
+        if render_key != self.__dict__.get("_overlay_render_key"):
+            if show_overlay and items:
+                rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
+            else:
+                rendered = base_pil
 
-        try:
-            self.current_tk_img = ImageTk.PhotoImage(rendered)
-            self.img_canvas.itemconfigure(canvas_img_id, image=self.current_tk_img)
-        except (tk.TclError, AttributeError):
-            return
+            try:
+                self.current_tk_img = ImageTk.PhotoImage(rendered)
+                self.img_canvas.itemconfigure(canvas_img_id, image=self.current_tk_img)
+                self._overlay_render_key = render_key
+            except (tk.TclError, AttributeError):
+                return
 
         if scroll_to_selected and show_overlay and 0 <= sel_idx < len(items):
             self._scroll_preview_to_box(items[sel_idx].get("box_2d"))

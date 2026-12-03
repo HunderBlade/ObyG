@@ -100,6 +100,8 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.show_box_overlay: bool = True
         self._preview_base_pil = None
         self._preview_canvas_img_id: int | None = None
+        self._overlay_render_key = None
+        self._overlay_debounce_id: str | None = None
 
         self.edit_rows = []
         self.selected_row_index = -1

@@ -438,7 +438,11 @@ class OcrWorkflowMixin:
                             box_2d=norm_box,
                         )
                         self.ocr_results[page_idx] = updated
-                        self.populate_edit_table(page_idx, select_default=False)
+                        if first_new >= 0 and len(self.edit_rows) == first_new:
+                            for new_i in range(first_new, len(updated)):
+                                self.add_row_ui(new_i, updated[new_i])
+                        else:
+                            self.populate_edit_table(page_idx, select_default=False)
                         if first_new >= 0:
                             self.select_row(first_new, cursor_to_start=True)
                         self._record_structural_snapshot()

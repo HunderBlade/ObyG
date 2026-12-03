@@ -174,6 +174,9 @@ class _FakeWidget:
     def winfo_exists(self) -> bool:
         return self.exists
 
+    def destroy(self) -> None:
+        self.exists = False
+
 
 class TestEditorKeyboardNavigation(unittest.TestCase):
     def _make_headless_app(self, row_count: int):
@@ -482,6 +485,20 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
                 app.select_row(0, cursor_to_start=True)
             app._update_undo_redo_buttons()
 
+        def fake_add_row_ui(idx: int, item: dict, insert_at: int | None = None) -> None:
+            row_data = {
+                "id": int(item["id"]),
+                "frame": _FakeWidget(),
+                "lbl": _FakeWidget(text=str(item["id"])),
+                "entry": _FakeEditEntry(text=item["text"], cursor=0),
+                "box_2d": list(item["box_2d"]) if item.get("box_2d") is not None else None,
+            }
+            if insert_at is None or insert_at >= len(app.edit_rows):
+                app.edit_rows.append(row_data)
+            else:
+                app.edit_rows.insert(max(0, insert_at), row_data)
+
+        app.add_row_ui = fake_add_row_ui
         app.populate_edit_table = fake_populate
         app._get_page_history(page_idx)
         app._update_undo_redo_buttons()
@@ -503,7 +520,7 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         app.redo_edit()
         self.assertEqual(app.ocr_results[0], [{"id": 1, "text": "Hello"}, {"id": 2, "text": "World!"}])
         self.assertEqual(app.selected_row_index, 1)
-        self.assertEqual(app.edit_rows[1]["entry"].icursor_calls, [6])
+        self.assertEqual(app.edit_rows[1]["entry"].icursor_calls[-1], 6)
 
     def test_smart_merge_backspace_delete_and_selection_guard(self) -> None:
         app, _ = self._make_headless_editor(["Hello", "world"])
@@ -612,6 +629,35 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
             app.redo_edit()
             self.assertEqual([x["id"] for x in app.ocr_results[0]], expected_ids)
         self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
+
+    def test_split_merge_add_and_undo_redo_update_in_place_without_populate(self) -> None:
+        app, _ = self._make_headless_editor(["Hello world", "Next"])
+        populate_calls = []
+        app.populate_edit_table = lambda *a, **kw: populate_calls.append(1)
+
+        # Split row 0 in-place
+        app.edit_rows[0]["entry"].cursor = len("Hello ")
+        self.assertEqual(app.split_box_at_cursor(app.edit_rows[0]), "break")
+        self.assertEqual(populate_calls, [])
+        self.assertEqual([r["entry"].get() for r in app.edit_rows], ["Hello", "world", "Next"])
+
+        # Add row in-place
+        app.add_box()
+        self.assertEqual(populate_calls, [])
+        self.assertEqual(len(app.edit_rows), 4)
+
+        # Undo & Redo in-place
+        app.undo_edit()
+        self.assertEqual(populate_calls, [])
+        self.assertEqual(len(app.edit_rows), 3)
+        app.redo_edit()
+        self.assertEqual(populate_calls, [])
+        self.assertEqual(len(app.edit_rows), 4)
+
+        # Smart merge in-place
+        app._perform_smart_merge(0)
+        self.assertEqual(populate_calls, [])
+        self.assertEqual(len(app.edit_rows), 3)
 
     def test_obyg_wires_undo_merge_shortcuts_and_no_merge_button(self) -> None:
         src = "\n".join(

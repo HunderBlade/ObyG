@@ -224,6 +224,74 @@ class TestOverlayUiWiring(unittest.TestCase):
         self.assertIn("hit_test_box_2d", preview_src)
         self.assertIn("select_row(hit_idx, cursor_to_start=True)", preview_src)
 
+    def test_overlay_render_cache_skips_redundant_redraw_and_debounces(self) -> None:
+        base_img = Image.new("RGB", (100, 100), "white")
+        render_calls: list[int] = []
+        canvas_configs: list[dict] = []
+
+        class _FakeCanvas:
+            def itemconfigure(self, item_id, **kwargs):
+                canvas_configs.append({"id": item_id, **kwargs})
+
+            def bbox(self, _tag):
+                return (0, 0, 100, 100)
+
+            def winfo_width(self):
+                return 100
+
+            def winfo_height(self):
+                return 100
+
+        app = obyg_app.ObyGApp.__new__(obyg_app.ObyGApp)
+        app.is_edit_mode = True
+        app.show_box_overlay = True
+        app.current_img_index = 0
+        app.selected_row_index = 0
+        app._preview_base_pil = base_img
+        app._preview_canvas_img_id = 1
+        app._overlay_render_key = None
+        app._overlay_debounce_id = None
+        app.img_canvas = _FakeCanvas()
+        app.preview_meta = {"displayed_size": (100, 100), "offset": (0, 0)}
+        app.ocr_results = {
+            0: [
+                {"id": 1, "text": "NoBox A"},
+                {"id": 2, "text": "NoBox B"},
+                {"id": 3, "text": "Box C", "box_2d": [100, 100, 300, 300]},
+            ]
+        }
+
+        def fake_render(img, items, selected_index=-1):
+            render_calls.append(selected_index)
+            return img
+
+        with (
+            patch("ObyG.ui.preview_crop.render_boxes_overlay", side_effect=fake_render),
+            patch("ObyG.ui.preview_crop.ImageTk.PhotoImage", side_effect=lambda im: im),
+        ):
+            app.refresh_preview_overlay(scroll_to_selected=False)
+            self.assertEqual(render_calls, [0])
+
+            # Selecting another row that ALSO has box_2d=None skips Pillow re-render
+            app.selected_row_index = 1
+            app.refresh_preview_overlay(scroll_to_selected=False)
+            self.assertEqual(render_calls, [0])
+
+            # Selecting row 2 (has box_2d) triggers re-render
+            app.selected_row_index = 2
+            app.refresh_preview_overlay(scroll_to_selected=False)
+            self.assertEqual(render_calls, [0, 2])
+
+        # Debounce cancels prior timer before scheduling a new one
+        scheduled: list[tuple[int, object]] = []
+        cancelled: list[str] = []
+        app.after = lambda ms, fn: (scheduled.append((ms, fn)), f"t{len(scheduled)}")[1]
+        app.after_cancel = lambda tid: cancelled.append(tid)
+        app._schedule_preview_overlay_refresh(scroll_to_selected=True)
+        app._schedule_preview_overlay_refresh(scroll_to_selected=True)
+        self.assertEqual(len(scheduled), 2)
+        self.assertEqual(cancelled, ["t1"])
+
 
 if __name__ == "__main__":
     unittest.main()
