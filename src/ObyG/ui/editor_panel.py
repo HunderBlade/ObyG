@@ -45,6 +45,7 @@ class EditorPanelMixin:
         widget.bind("<Control-Shift-z>", lambda e: self._on_shortcut_redo())
         widget.bind("<Alt-Up>", lambda e: self._on_shortcut_move_up())
         widget.bind("<Alt-Down>", lambda e: self._on_shortcut_move_down())
+        widget.bind("<Alt-Delete>", lambda e: self._on_shortcut_delete_box())
         widget.bind("<Control-Left>", lambda e: self._on_shortcut_prev_page())
         widget.bind("<Control-Right>", lambda e: self._on_shortcut_next_page())
         widget.bind("<Control-s>", lambda e: self._on_shortcut_save_draft())
@@ -74,6 +75,12 @@ class EditorPanelMixin:
         if not getattr(self, "is_edit_mode", False):
             return None
         self.move_box_down()
+        return "break"
+
+    def _on_shortcut_delete_box(self):
+        if not getattr(self, "is_edit_mode", False) or getattr(self, "is_reocr_running", False):
+            return None
+        self.delete_box()
         return "break"
 
     def _on_shortcut_prev_page(self):

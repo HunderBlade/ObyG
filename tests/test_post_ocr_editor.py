@@ -836,6 +836,35 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         add_row_src = inspect.getsource(editor_panel.EditorPanelMixin.add_row_ui)
         self.assertIn("font=FONT_EDITOR", add_row_src)
 
+    def test_alt_delete_shortcut_bound_and_deletes_selected_row(self) -> None:
+        import inspect
+        from ObyG.ui import editor_panel
+
+        bind_src = inspect.getsource(editor_panel.EditorPanelMixin._bind_edit_shortcuts_to_widget)
+        self.assertIn("<Alt-Delete>", bind_src)
+
+        deleted = []
+
+        class _Dummy:
+            is_edit_mode = False
+            is_reocr_running = False
+
+            def delete_box(self) -> None:
+                deleted.append(True)
+
+        dummy = _Dummy()
+        self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy))
+        self.assertEqual(deleted, [])
+
+        dummy.is_edit_mode = True
+        dummy.is_reocr_running = True
+        self.assertIsNone(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy))
+        self.assertEqual(deleted, [])
+
+        dummy.is_reocr_running = False
+        self.assertEqual(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy), "break")
+        self.assertEqual(deleted, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

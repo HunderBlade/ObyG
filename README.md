@@ -80,7 +80,7 @@ uv run ObyG
 | `Box` (trên thanh điều khiển ảnh) | Bật/tắt lớp phủ khung `box_2d` trên ảnh xem trước (mặc định bật, giữ xuyên suốt phiên Edit Mode) |
 | `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
 | `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
-| `+` / `🗑` / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
+| `+` / `🗑` (`Alt+Delete`) / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
 | Số `No.` cố định (Sticky `No.`) | Số `No.` bám cố định theo từng dòng khi di chuyển, kéo-thả, xóa, tách hay gộp; dòng mới luôn nhận `max(No.) + 1` (xuất `.txt` theo thứ tự hiển thị từ trên xuống) |
 
 ---
