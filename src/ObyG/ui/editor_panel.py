@@ -45,7 +45,8 @@ class EditorPanelMixin:
         widget.bind("<Control-Shift-z>", lambda e: self._on_shortcut_redo())
         widget.bind("<Control-Up>", lambda e: self._on_shortcut_move_up())
         widget.bind("<Control-Down>", lambda e: self._on_shortcut_move_down())
-        widget.bind("<Control-Delete>", lambda e: self._on_shortcut_delete_box())
+        widget.bind("<Control-Delete>", lambda e: self._on_shortcut_delete_box(e))
+        widget.bind("<Control-KP_Delete>", lambda e: self._on_shortcut_delete_box(e))
         widget.bind("<Control-Left>", lambda e: self._on_shortcut_prev_page())
         widget.bind("<Control-Right>", lambda e: self._on_shortcut_next_page())
         widget.bind("<Control-s>", lambda e: self._on_shortcut_save_draft())
@@ -77,9 +78,39 @@ class EditorPanelMixin:
         self.move_box_down()
         return "break"
 
-    def _on_shortcut_delete_box(self):
+    def _resolve_row_index_from_widget(self, widget) -> int | None:
+        if widget is None:
+            return None
+        for i, row in enumerate(getattr(self, "edit_rows", [])):
+            entry = row.get("entry")
+            if entry is None:
+                continue
+            inner = getattr(entry, "_entry", None)
+            if (
+                widget is entry
+                or (inner is not None and widget is inner)
+                or widget == entry
+                or (inner is not None and widget == inner)
+            ):
+                return i
+        return None
+
+    def _on_shortcut_delete_box(self, event=None, fallback_row=None):
         if not getattr(self, "is_edit_mode", False) or getattr(self, "is_reocr_running", False):
             return None
+        resolved_idx = EditorPanelMixin._resolve_row_index_from_widget(self, getattr(event, "widget", None))
+        if resolved_idx is None and hasattr(self, "focus_get"):
+            try:
+                resolved_idx = EditorPanelMixin._resolve_row_index_from_widget(self, self.focus_get())
+            except (tk.TclError, AttributeError):
+                resolved_idx = None
+        if resolved_idx is None and fallback_row is not None:
+            try:
+                resolved_idx = getattr(self, "edit_rows", []).index(fallback_row)
+            except ValueError:
+                resolved_idx = None
+        if resolved_idx is not None:
+            self.selected_row_index = resolved_idx
         self.delete_box()
         return "break"
 
@@ -389,7 +420,7 @@ class EditorPanelMixin:
         entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
         entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r))
-        entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r))
+        entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r, e))
         self._bind_edit_shortcuts_to_widget(entry)
 
     def _ensure_drag_indicator(self):
@@ -581,7 +612,14 @@ class EditorPanelMixin:
         self._perform_smart_merge(idx - 1)
         return "break"
 
-    def handle_smart_merge_delete(self, row_data):
+    def handle_smart_merge_delete(self, row_data, event=None):
+        if event is not None:
+            try:
+                event_state = int(getattr(event, "state", 0))
+            except (TypeError, ValueError):
+                event_state = 0
+            if event_state & 0x0004:
+                return self._on_shortcut_delete_box(event, fallback_row=row_data)
         try:
             idx = self.edit_rows.index(row_data)
         except ValueError:

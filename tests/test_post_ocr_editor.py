@@ -894,6 +894,7 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         self.assertIn("<Control-Up>", bind_src)
         self.assertIn("<Control-Down>", bind_src)
         self.assertIn("<Control-Delete>", bind_src)
+        self.assertIn("<Control-KP_Delete>", bind_src)
         self.assertNotIn("<Alt-Up>", bind_src)
         self.assertNotIn("<Alt-Down>", bind_src)
         self.assertNotIn("<Alt-Delete>", bind_src)
@@ -929,6 +930,187 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         dummy.is_reocr_running = False
         self.assertEqual(editor_panel.EditorPanelMixin._on_shortcut_delete_box(dummy), "break")
         self.assertEqual(actions, ["up", "down", "delete"])
+
+    def test_ctrl_delete_resolves_focused_entry_and_blocks_smart_merge(self) -> None:
+        from types import SimpleNamespace
+        from ObyG.ui import editor_panel
+
+        class _FakeInner:
+            def __init__(self, text: str) -> None:
+                self._text = text
+
+            def selection_present(self) -> bool:
+                return False
+
+            def index(self, _where) -> int:
+                return len(self._text)
+
+        class _FakeEntry:
+            def __init__(self, text: str) -> None:
+                self._entry = _FakeInner(text)
+                self._text = text
+
+            def get(self) -> str:
+                return self._text
+
+        class _FakeHost:
+            is_edit_mode = True
+            is_reocr_running = False
+            selected_row_index = -1
+
+            def __init__(self) -> None:
+                self.edit_rows = [
+                    {"entry": _FakeEntry("first")},
+                    {"entry": _FakeEntry("second")},
+                    {"entry": _FakeEntry("third")},
+                ]
+                self.deleted_indices: list[int] = []
+                self.merged_indices: list[int] = []
+
+            def _resolve_row_index_from_widget(self, widget):
+                return editor_panel.EditorPanelMixin._resolve_row_index_from_widget(self, widget)
+
+            def _on_shortcut_delete_box(self, event=None, fallback_row=None):
+                return editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+                    self, event=event, fallback_row=fallback_row
+                )
+
+            def delete_box(self) -> None:
+                self.deleted_indices.append(self.selected_row_index)
+
+            def _perform_smart_merge(self, target_index: int) -> None:
+                self.merged_indices.append(target_index)
+
+        host = _FakeHost()
+        # Even with stale selected_row_index == -1, pressing Ctrl+Delete inside inner _entry deletes row 1
+        res = editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+            host, event=SimpleNamespace(widget=host.edit_rows[1]["entry"]._entry)
+        )
+        self.assertEqual(res, "break")
+        self.assertEqual(host.deleted_indices, [1])
+
+        # Control+Delete routed via <Delete> with Control state bit (0x0004) must delete row, not smart-merge
+        host.selected_row_index = 0
+        res_ctrl_del = editor_panel.EditorPanelMixin.handle_smart_merge_delete(
+            host, host.edit_rows[2], event=SimpleNamespace(widget=host.edit_rows[2]["entry"], state=0x0004)
+        )
+        self.assertEqual(res_ctrl_del, "break")
+        self.assertEqual(host.deleted_indices, [1, 2])
+        self.assertEqual(host.merged_indices, [])
+
+        # Plain Delete (state=0) at end of row 0 keeps Smart Merge behavior
+        res_plain_del = editor_panel.EditorPanelMixin.handle_smart_merge_delete(
+            host, host.edit_rows[0], event=SimpleNamespace(widget=host.edit_rows[0]["entry"]._entry, state=0)
+        )
+        self.assertEqual(res_plain_del, "break")
+        self.assertEqual(host.merged_indices, [0])
+
+    def test_ctrl_delete_consecutive_and_undo_restores_rows(self) -> None:
+        from types import SimpleNamespace
+        from ObyG.core.editor_state import EditPageHistory, EditSnapshot
+        from ObyG.ui import editor_panel
+
+        class _FakeFrame:
+            def __init__(self) -> None:
+                self.destroyed = False
+
+            def destroy(self) -> None:
+                self.destroyed = True
+
+            def configure(self, **_kwargs) -> None:
+                pass
+
+        class _FakeEntry:
+            def __init__(self, text: str) -> None:
+                self._text = text
+                self._entry = self
+
+            def get(self) -> str:
+                return self._text
+
+        class _Host:
+            is_edit_mode = True
+            is_reocr_running = False
+            current_img_index = 0
+            selected_row_index = -1
+
+            def __init__(self) -> None:
+                self.ocr_results = {
+                    0: [
+                        {"id": 1, "text": "one"},
+                        {"id": 2, "text": "two"},
+                        {"id": 3, "text": "three"},
+                    ]
+                }
+                history = EditPageHistory()
+                history.reset(EditSnapshot.from_items(self.ocr_results[0]))
+                self.edit_histories = {0: history}
+                self.edit_rows = [
+                    {"id": item["id"], "frame": _FakeFrame(), "entry": _FakeEntry(item["text"])}
+                    for item in self.ocr_results[0]
+                ]
+
+            def _flush_typing_snapshot(self) -> None:
+                pass
+
+            def save_current_edit_text(self) -> None:
+                pass
+
+            def _update_undo_redo_buttons(self) -> None:
+                pass
+
+            def select_row(self, index: int, cursor_to_start: bool = False, cursor_pos=None) -> None:
+                self.selected_row_index = index
+
+            def _record_structural_snapshot(self) -> None:
+                self.edit_histories[0].push(
+                    EditSnapshot.from_items(self.ocr_results[0], selected_row=self.selected_row_index)
+                )
+
+            def _resolve_row_index_from_widget(self, widget):
+                return editor_panel.EditorPanelMixin._resolve_row_index_from_widget(self, widget)
+
+            def delete_box(self) -> None:
+                editor_panel.EditorPanelMixin.delete_box(self)
+
+        host = _Host()
+        # Delete middle row (idx 1) -> auto-selects next row (idx 1, "three")
+        self.assertEqual(
+            editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+                host, event=SimpleNamespace(widget=host.edit_rows[1]["entry"]._entry)
+            ),
+            "break",
+        )
+        self.assertEqual([r["text"] for r in host.ocr_results[0]], ["one", "three"])
+        self.assertEqual(host.selected_row_index, 1)
+
+        # Consecutive Ctrl+Delete deletes last row (idx 1, "three") -> selects previous row (idx 0, "one")
+        self.assertEqual(
+            editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+                host, event=SimpleNamespace(widget=host.edit_rows[1]["entry"]._entry)
+            ),
+            "break",
+        )
+        self.assertEqual([r["text"] for r in host.ocr_results[0]], ["one"])
+        self.assertEqual(host.selected_row_index, 0)
+
+        # Undo restores deleted rows in reverse order
+        restored = host.edit_histories[0].undo()
+        self.assertIsNotNone(restored)
+        self.assertEqual([r["text"] for r in restored.to_items()], ["one", "three"])
+        restored2 = host.edit_histories[0].undo()
+        self.assertIsNotNone(restored2)
+        self.assertEqual([r["text"] for r in restored2.to_items()], ["one", "two", "three"])
+
+        # Deleting the only remaining row clears selection cleanly
+        self.assertEqual(
+            editor_panel.EditorPanelMixin._on_shortcut_delete_box(
+                host, event=SimpleNamespace(widget=host.edit_rows[0]["entry"]._entry)
+            ),
+            "break",
+        )
+        self.assertEqual(host.ocr_results[0], [])
+        self.assertEqual(host.selected_row_index, -1)
 
 
 if __name__ == "__main__":
