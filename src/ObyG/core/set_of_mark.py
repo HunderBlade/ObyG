@@ -678,8 +678,16 @@ def _bare_dot_line(guess: tuple, page: _Page) -> list:
     for first in dots:
         size = first[2] - first[0]
         line = [d for d in dots if abs((d[0] + d[2]) - (first[0] + first[2])) <= size and 0.75 * size <= d[2] - d[0] <= 1.33 * size]
-        if len(line) >= 6:
-            return [_union_all(line)]
+        line.sort(key=lambda d: d[1])
+        runs = [[line[0]]]
+        for d in line[1:]:  # the point of a closing ？ further down is not part of the pause
+            if d[1] - runs[-1][-1][3] > 2.0 * size:
+                runs.append([d])
+            else:
+                runs[-1].append(d)
+        longest = max(runs, key=len)
+        if len(longest) >= 6:
+            return [_union_all(longest)]
     return []
 
 
@@ -693,7 +701,7 @@ def _dots_in_box(box: tuple, text: str, guess: tuple | None, page: _Page) -> tup
         chains = [c[:4] for c in find_dot_chains(page.gray, 2 * page.ch) if tb._inter(c[:4], guess) >= 0.8 * _area(c[:4])]
     letters = len(re.sub(r"[…‥・.\s]", "", text))
     if not chains and letters <= 3:
-        chains = _bare_dot_line(guess, page)
+        chains = _bare_dot_line((guess[0], guess[1] - 3 * page.ch, guess[2], guess[3] + 3 * page.ch), page)
     if not chains:
         return box
     longest = max(chains, key=lambda r: r[3] - r[1])
@@ -724,7 +732,7 @@ def _fit_to_guess(box: tuple, block: "_Block", page: _Page) -> tuple:
     if clumps and tb._inter(box, guess) >= 0.75 * _area(guess):
         reach = page.ch
         if guess[1] - box[1] > 2.5 * reach:  # the cluster climbs far above the lettering
-            box = (box[0], guess[1] - reach, box[2], box[3])
+            box = (box[0], guess[1] - 0.25 * reach, box[2], box[3])
     return box
 
 
@@ -1080,6 +1088,11 @@ def _keep_marks(selected: list[int], text: str, guess: tuple | None, page: _Page
         for column_text, marks in columns:  # a column of its own set a little apart (あら)
             own = [i for i in marks if i in solid]
             dots = [i for i in marks if i in page.chains and i not in own]
+            if own and not kept.intersection(own) and _char_capacity([rects[i] for i in own + dots]) < 0.65 * tb._text_len(column_text):
+                own += [
+                    j for j in solid if j not in kept and j not in own and not inside(j, 0.01)
+                    and any(tb._rect_gap(rects[j], rects[i]) <= 1.6 * ch and tb._overlap_ratio(rects[j][1], rects[j][3], rects[i][1], rects[i][3]) >= 0.5 for i in own)
+                ]
             if own and not kept.intersection(own) and _char_capacity([rects[i] for i in own + dots]) >= 0.65 * tb._text_len(column_text) \
                     and min(tb._rect_gap(rects[i], rects[j]) for i in own for j in kept) <= 4.0 * ch:
                 kept.update(own)
@@ -1108,10 +1121,19 @@ def _drop_outliers(selected: list[int], text: str, guess: tuple | None, page: _P
     def wrong(i: int) -> bool:
         if i in inside:
             return False
-        if i in page.chains and not _ANY_DOTS.search(text):
+        r = page.rects[i]
+        if i in page.chains and not _ANY_DOTS.search(text):  # kept when it is the "……" column beside the first
+            return not (abs(r[1] - union[1]) <= 1.5 * page.ch and tb._rect_gap(r, union) <= 2.5 * page.ch)
+        apart = [j for _, marks in columns if not set(marks) & set(inside) for j in marks]
+        own_column = i in apart or any(tb._rect_gap(r, page.rects[j]) <= 1.6 * page.ch for j in apart)
+        if own_column:
+            return False
+        if tb._rect_gap(r, guess) > 3.5 * page.ch:
             return True
-        own_column = any(i in marks and not set(marks) & set(inside) for _, marks in columns)
-        return filled and not own_column and abs(page.rects[i][1] - union[1]) > 2.0 * page.ch
+        beside = tb._text_len(text) <= 4 and tb._overlap_ratio(r[1], r[3], union[1], union[3]) >= 0.5
+        if beside and tb._capacity(union, page.ch) >= 2 * tb._text_len(text):
+            return True
+        return filled and abs(r[1] - union[1]) > 2.0 * page.ch
 
     return [i for i in selected if not wrong(i)]
 
@@ -1206,7 +1228,8 @@ def _plate_row(box: tuple, text: str, page: _Page) -> tuple:
         return box
     ch, (H, W) = page.ch, page.gray.shape
     span = box[2] - box[0]
-    left, right = max(0, int(box[0] - 0.7 * span)), min(W, int(box[2] + 0.7 * span))
+    reach = max(0.7 * span, 1.3 * wanted * min(box[3] - box[1], 10 * ch))  # the box may hold only a few plates
+    left, right = max(0, int(box[0] - reach)), min(W, int(box[2] + reach))
     top, bottom = max(0, int(box[1] - 2 * ch)), min(H, int(box[3] + 2 * ch))
     ink = (page.gray[top:bottom, left:right] < tb.INK_THRESHOLD).astype(tb.np.uint8)
     kernel = int(0.55 * ch) | 1  # hair and outlines touching the plates are thinner than this
@@ -1256,6 +1279,140 @@ def _trim_art_sides(box: tuple, block: "_Block", page: _Page) -> tuple:
         x2 = extent[2]
     trimmed = (x1, y1, x2, y2)
     return trimmed if tb._capacity(trimmed, ch) >= tb._text_len(block.text) else box
+
+
+_SCRAWLED_SYMBOLS = re.compile(r"^\s*(OX|XO|[○〇◯×ロ□]{2}|[○〇◯]×|×[○〇◯])")  # stand-in writing on drawn books
+_POLITE_END = re.compile(r"(ます|ました|です|でした)[よね]?[！!。…\s]*$")
+_PUNCT_END = re.compile(r"[、。？?！!]\s*$")
+
+
+def _framed_label(guess: tuple | None, page: _Page) -> bool:
+    """A name tag: one thin drawn outline, hardly larger than the model's box, goes all around it."""
+    if guess is None:
+        return False
+    ch = page.ch
+    for i in range(1, len(page.stats)):
+        c = tb._comp_rect(page.stats, i)
+        if (
+            c[0] <= guess[0] + 0.6 * ch and c[1] <= guess[1] + 0.6 * ch and c[2] >= guess[2] - 0.6 * ch and c[3] >= guess[3] - 0.6 * ch
+            and c[2] - c[0] <= guess[2] - guess[0] + 2.5 * ch and c[3] - c[1] <= guess[3] - guess[1] + 2.5 * ch
+            and c[2] - c[0] >= 2.0 * ch and c[3] - c[1] >= 2.0 * ch and page.stats[i][4] <= 0.3 * _area(c)
+            and page.stats[i][4] >= 1.6 * ((c[2] - c[0]) + (c[3] - c[1]))  # enough ink to close the outline
+        ):
+            return True
+    return False
+
+
+def _under_icon(guess: tuple | None, page: _Page) -> bool:
+    """A name written under a round avatar picture."""
+    if guess is None:
+        return False
+    ch, cx = page.ch, (guess[0] + guess[2]) / 2
+    for i in range(1, len(page.stats)):
+        c = tb._comp_rect(page.stats, i)
+        w, h = c[2] - c[0], c[3] - c[1]
+        if min(w, h) >= 4.0 * ch and 0.85 <= w / max(1, h) <= 1.18 and page.stats[i][4] >= 0.35 * w * h                 and abs((c[0] + c[2]) / 2 - cx) <= 0.35 * w and -0.5 * ch <= guess[1] - c[3] <= 1.5 * ch:
+            return True
+    return False
+
+
+def _is_art_reading(selected: list[int], text: str, guess: tuple | None, page: _Page) -> bool:
+    """Short "words" the model read off a drawing: a kana with dots on a large doodle, or a two-sign
+    exclamation made of two small shapes standing side by side (eyes and mouth)."""
+    if guess is None or not selected or any(i in page.chains for i in selected):
+        return False
+    ch, rects = page.ch, [page.rects[i] for i in selected]
+    letters = len(re.sub(r"[\s…‥・.!?！？、。]", "", text))
+    gw, gh = guess[2] - guess[0], guess[3] - guess[1]
+    if letters == 1 and _ANY_DOTS.search(text) and max(gw, gh) <= 5.0 * ch:
+        return any(r[2] - r[0] >= 3.0 * ch and r[3] - r[1] >= 3.0 * ch for r in rects)
+    if letters == 1 and len(text.strip()) == 2 and len(rects) >= 2 and gw < gh:
+        return all(max(r[2] - r[0], r[3] - r[1]) <= 1.6 * ch for r in rects) and all(
+            tb._overlap_ratio(a[1], a[3], b[1], b[3]) >= 0.5 for a in rects for b in rects
+        )
+    return False
+
+
+def _beside_portrait(box: tuple, text: str, page: _Page) -> tuple:
+    """A short name under a round portrait icon: the box is the name alone."""
+    if tb._text_len(text) > 4:
+        return box
+    ch = page.ch
+    inside = [
+        (c, int(page.stats[i][4])) for i, c in ((i, tb._comp_rect(page.stats, i)) for i in range(1, len(page.stats)))
+        if tb._inter(c, box) >= 0.9 * _area(c)
+    ]
+    discs = [c for c, _ in inside if min(c[2] - c[0], c[3] - c[1]) >= 4.0 * ch and 0.8 <= (c[2] - c[0]) / max(1, c[3] - c[1]) <= 1.25]
+    if not discs:
+        return box
+    letters = [
+        c for c, a in inside if a >= 40 and max(c[2] - c[0], c[3] - c[1]) <= 2.5 * ch
+        and not any(tb._inter(c, d) >= 0.5 * _area(c) for d in discs)
+    ]
+    if len(letters) < 2:
+        return box
+    name = _union_all(letters)
+    disc = max(discs, key=_area)
+    under = name[1] >= disc[3] - 0.5 * ch and disc[3] - disc[1] >= 2.5 * max(c[3] - c[1] for c in letters)
+    return name if under else box
+
+
+def _column_tail(box: tuple, text: str, guess: tuple | None, page: _Page) -> tuple:
+    """Follow a vertical column below the box: a closing 、。？ or the last letters of a single column the
+    detector cut short."""
+    letters = len(re.sub(r"[\s…‥・.]", "", text))
+    ch, w, h = page.ch, box[2] - box[0], box[3] - box[1]
+    single = w <= 2.8 * ch and h >= 0.8 * w
+    short = guess is not None and single and 3 <= letters <= 8 and h < 0.88 * letters * w
+    mark = re.search(r"[、。？?]\s*$", text)
+    if h < 0.8 * w or not (short or mark):
+        return box
+    comps = [
+        (c, int(page.stats[i][4])) for i, c in ((i, tb._comp_rect(page.stats, i)) for i in range(1, len(page.stats)))
+        if page.stats[i][4] >= 8 and box[0] <= (c[0] + c[2]) / 2 <= box[2] and c[3] > box[3] and c[1] >= box[3] - 0.8 * ch
+    ]
+    comps.sort(key=lambda item: item[0][1])
+    bottom = box[3]
+    if short:
+        for c, _ in comps:
+            if max(c[2] - c[0], c[3] - c[1]) <= 1.25 * w and c[1] - bottom <= 0.9 * w and c[3] <= guess[3] + 1.5 * ch:
+                bottom = max(bottom, c[3])
+    if mark:
+        question = mark.group().strip() in "？?"
+        for c, area in comps:
+            cw, chh = c[2] - c[0], c[3] - c[1]
+            small = max(cw, chh) <= (0.55 if question else 0.8) * ch and area >= 0.3 * cw * chh
+            if small and c[1] - bottom <= (0.35 if question else 0.65) * ch and c[3] <= bottom + 1.6 * ch:
+                bottom = max(bottom, c[3])
+    return (box[0], box[1], box[2], bottom)
+
+
+def _join_repeated(blocks: list, page: _Page) -> list:
+    """The model sometimes reads the last column of a block again at the start of the next one: the two
+    are one utterance, and the repeated words are written once."""
+    result: list = []
+    for block in blocks:
+        prev = result[-1] if result else None
+        if prev is not None and prev.rects and block.rects and prev.box_2d is None and block.box_2d is None:
+            a, b = _union_all(prev.rects), _union_all(block.rects)
+            same = next((k for k in range(min(len(prev.text), len(block.text) - 1), 2, -1) if prev.text.endswith(block.text[:k])), 0)
+            if same and tb._rect_gap(a, b) <= 1.5 * page.ch and abs(a[1] - b[1]) <= page.ch:
+                guess = tb._union(prev.guess, block.guess) if prev.guess and block.guess else None
+                result[-1] = _Block(prev.text + block.text[same:], guess, prev.rects + block.rects, [])
+                continue
+        result.append(block)
+    return result
+
+
+def _drop_slivers_above(selected: list[int], page: _Page) -> list[int]:
+    ink = [i for i in selected if i not in page.chains]
+    if len(ink) < 3:
+        return selected
+    bad = {
+        i for i in ink if page.rects[i][2] - page.rects[i][0] < 0.75 * page.ch
+        and all(page.rects[i][3] <= page.rects[j][1] for j in ink if j != i)
+    }
+    return [i for i in selected if i not in bad]
 
 
 def _marks_in_box(text: str, guess: tuple, page: _Page, claimed: set[int]) -> list[int]:
@@ -1430,7 +1587,10 @@ def _in_reading_order(text: str, columns: list, page: _Page) -> tuple[str, list]
     if order == list(range(len(columns))) or not side_by_side or squash("".join(t for t, _ in columns)) != squash(text):
         return text, columns
     swapped = [columns[k] for k in order]
-    if _SENTENCE_CLOSE.search(text) or not _SENTENCE_CLOSE.search(swapped[-1][0]):
+    top = [boxes[k][1] for k in order]
+    first = swapped[0][0]
+    leads = bool(_ENDS_WITH_DOTS.search(first)) and not _DOTS_ONLY.match(first) and abs(top[0] - top[1]) > 1.5 * page.ch  # 図書館…
+    if not leads and (_SENTENCE_CLOSE.search(text) or not _SENTENCE_CLOSE.search(swapped[-1][0])):
         return text, columns
     return "".join(t for t, _ in swapped), swapped
 
@@ -1523,7 +1683,7 @@ def _repair_box(box: tuple, text: str, guess: tuple | None, page: "_Page", marks
     if len(solid) == 1 and not dotted and letters >= 6 and _area(solid[0]) < 0.15 * _area(guess)             and tb._inter(box, guess) >= 0.5 * _area(box):
         return tb._union(box, guess)
     scraps = bool(marks) and len(marks) >= 3 and all(r[3] - r[1] < 2.0 * (r[2] - r[0]) for r in marks)
-    if scraps and not _ANY_DOTS.search(text) and sum(_area(r) for r in marks) < 0.3 * _area(guess)             and tb._inter(box, guess) >= 0.7 * _area(box):
+    if scraps and not dotted and sum(_area(r) for r in marks) < 0.3 * _area(guess)             and tb._inter(box, guess) >= 0.7 * _area(box):
         return tb._union(box, guess)  # handwriting broken into scraps
     short = tb._capacity(box, page.ch) < 0.55 * tb._text_len(text)
     if short and _area(guess) > 1.8 * _area(box) and tb._inter(box, guess) >= 0.6 * _area(box):
@@ -1562,6 +1722,14 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
     extras = _read_extras(raw_text)
     extras += [([], False, [])] * (len(parsed) - len(extras))   # (marks, dropped, columns)
     H, W = page.gray.shape
+    for k, (entry, (marks, dropped, columns)) in enumerate(zip(parsed, extras)):
+        text = entry["text"].strip()
+        if dropped and (
+            _POLITE_END.search(text)  # a handwritten remark flagged as incidental
+            or (tb._text_len(text) <= 4 and entry["box_2d"] is not None
+                and (_framed_label(_px(entry["box_2d"], W, H), page) or _under_icon(_px(entry["box_2d"], W, H), page)))
+        ):
+            extras[k] = (marks, False, columns)
     claimed = {
         m - 1 for entry, (marks, dropped, _) in zip(parsed, extras)
         if not dropped and not _LONE_KANA.match(entry["text"].strip())
@@ -1581,7 +1749,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         return [round(y1 / H * 1000), round(x1 / W * 1000), round(y2 / H * 1000), round(x2 / W * 1000)]
 
     for entry, (marks, dropped, entry_columns) in zip(parsed, extras):
-        if dropped:  # sound effects and writing that only belongs to drawn objects
+        if dropped or _SCRAWLED_SYMBOLS.match(entry["text"]):  # sound effects, writing on drawn objects
             continue
         entry_columns = _columns_in_text_order(entry_columns, entry["text"], page.rects)
         text = strip_leaked_mark_number(collapse_letter_spacing(_choose_text(entry["text"], entry_columns)))
@@ -1609,9 +1777,12 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
 
         if _DOTS_ONLY.match(text) and _dots_read_off_art(selected, guess, page):
             continue
+        if _is_art_reading(selected, text, guess, page):
+            continue
         selected = _drop_below_closing_dots(selected, columns, page)
         selected = _keep_marks(selected, text, guess, page, columns) if selected else []
         selected = _drop_outliers(selected, text, guess, page, columns)
+        selected = _drop_slivers_above(selected, page)
         if not selected and guess is not None:
             selected = _marks_in_box(text, guess, page, claimed)
             claimed.update(selected)
@@ -1640,7 +1811,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         blocks.extend(_split_block(block, page))
 
     panels = layout.panels_in_reading_order(page.gray)
-    blocks = _merge_blocks(_absorb_echoes(_join_split_pauses(blocks), page), panels, page)
+    blocks = _merge_blocks(_join_repeated(_absorb_echoes(_join_split_pauses(blocks), page), page), panels, page)
 
     items: list[dict[str, Any]] = []
     where: list[int] = []
@@ -1657,13 +1828,15 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             box = _dots_in_box(box, block.text, block.guess, page)
             box = _sign_box(_fit_to_guess(box, block, page), block.text, block.guess, page)
             box = _widen_line(_absorb_bang(_repair_box(box, block.text, block.guess, page, block.rects), block.text, page), block.text, page)
-            if not _is_display_block(block, page) and _swallowed_art(block.rects, block.guess, page):
+            if not (_is_display_block(block, page) and tb._text_len(block.text) <= 6) and _swallowed_art(block.rects, block.guess, page):
                 # the model's box, plus letter-sized ink just beside it (it tends to sit a little to the left)
                 g = block.guess
-                box = tb._union(g, _ink_extent((g[0], g[1], g[2] + 1.5 * page.ch, g[3] + 0.5 * page.ch), page))
+                box = g if _is_display_block(block, page) else tb._union(  # loose box: it needs no help
+                    g, _ink_extent((g[0], g[1], g[2] + 1.5 * page.ch, g[3] + 0.5 * page.ch), page))
             box = _whole_dot_lines(_absorb_ellipsis_below(box, block.text, page), block.text, page)
             box = _follow_dot_tail(box, block.text, page)
             box = box if _is_display_block(block, page) else _absorb_tail(_trim_art_sides(box, block, page), page)
+            box = _column_tail(_beside_portrait(box, block.text, page), block.text, block.guess, page)
             item["box_2d"] = to_box_2d(_plate_row(box, block.text, page))
         elif block.box_2d is None and block.guess is not None:
             item["box_2d"] = [round(block.guess[1] / H * 1000), round(block.guess[0] / W * 1000),
@@ -1684,6 +1857,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         if items[i]["box_2d"]:
             box = _px(items[i]["box_2d"], W, H)
             done = _absorb_tail(_absorb_ellipsis_below(_absorb_bang(box, items[i]["text"], page), items[i]["text"], page), page)
+            done = _plate_row(done, items[i]["text"], page)
             if done != box:
                 items[i] = {**items[i], "box_2d": to_box_2d(done)}
     _trim_overlapping_titles(items)

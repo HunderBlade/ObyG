@@ -7,12 +7,12 @@ import tkinter as tk
 import customtkinter as ctk
 from PIL import Image, ImageOps
 
-from ObyG.ui.theme import BG_MAIN, BG_PANEL, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, FONT_FAMILY_UI, TEXT_MAIN, menu_style
+from ObyG.ui.theme import BG_MAIN, BG_PANEL, BORDER, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, FONT_FAMILY_UI, TEXT_MAIN
 
 PICKER_COLUMNS = 5
 THUMB_SIZE = (120, 170)
 THUMBS_PER_TICK = 4
-PAGE_MENU_ROWS = 20           # pages per column of the drop-down list
+PAGE_MENU_ROWS = 10           # rows of page numbers shown before the drop-down scrolls
 
 
 def page_caption(index: int, name: str, items: list | None, in_edit_mode: bool) -> str:
@@ -25,27 +25,91 @@ def page_caption(index: int, name: str, items: list | None, in_edit_mode: bool) 
     return caption
 
 
+def page_menu_columns(count: int) -> int:
+    """Columns of the number grid: near square for short chapters, ten wide for long ones."""
+    return max(1, min(10, count, 6 if count <= 36 else 8 if count <= 80 else 10))
+
+
 class PagePickerMixin:
     """Mixin adding the page picker window."""
 
     def open_page_menu(self, _event=None):
-        """Drop the list of page numbers down from the page counter."""
-        if not self.image_files or getattr(self, "is_reocr_running", False):
+        """Drop a compact grid of page numbers down from the page counter; a second click closes it."""
+        if self._close_page_menu() or not self.image_files or getattr(self, "is_reocr_running", False):
             return "break"
-        menu = tk.Menu(self, **menu_style(self))
-        menu.add_command(label="Xem ảnh thu nhỏ…  (Ctrl+G)", command=self.open_page_picker)
-        for index in range(len(self.image_files)):
-            mark = "●" if index == self.current_img_index else "   "
-            menu.add_command(
-                label=f"{mark}  Trang {index + 1}",
-                columnbreak=index % PAGE_MENU_ROWS == 0,
-                command=lambda i=index: self.go_to_page(i),
-            )
-        try:
-            menu.tk_popup(self.lbl_page.winfo_rootx(), self.lbl_page.winfo_rooty() + self.lbl_page.winfo_height())
-        finally:
-            menu.grab_release()
+        popup = tk.Toplevel(self)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.configure(bg=BORDER)
+        self._page_menu = popup
+        body = ctk.CTkFrame(popup, fg_color=BG_PANEL, corner_radius=0)
+        body.pack(padx=1, pady=1)
+
+        count = len(self.image_files)
+        columns = page_menu_columns(count)
+        rows = (count + columns - 1) // columns
+        if rows > PAGE_MENU_ROWS:
+            grid = ctk.CTkScrollableFrame(body, fg_color="transparent", width=columns * 44, height=PAGE_MENU_ROWS * 34)
+        else:
+            grid = ctk.CTkFrame(body, fg_color="transparent")
+        grid.pack(padx=6, pady=(6, 4))
+        for index in range(count):
+            current = index == self.current_img_index
+            ctk.CTkButton(
+                grid, text=str(index + 1), width=40, height=30, corner_radius=CORNER,
+                fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN,
+                font=(FONT_FAMILY_UI, 12, "bold" if current else "normal"),
+                command=lambda i=index: self._pick_from_menu(i),
+            ).grid(row=index // columns, column=index % columns, padx=2, pady=2)
+
+        def thumbnails() -> None:
+            self._close_page_menu()
+            self.open_page_picker()
+
+        ctk.CTkButton(
+            body, text="Xem ảnh thu nhỏ  (Ctrl+G)", height=28, corner_radius=CORNER, fg_color="transparent",
+            border_width=1, border_color=BORDER, hover_color=BTN_HOVER, text_color=TEXT_MAIN,
+            font=(FONT_FAMILY_UI, 11), command=thumbnails,
+        ).pack(fill="x", padx=8, pady=(0, 8))
+
+        popup.update_idletasks()
+        anchor = self.lbl_page
+        x = anchor.winfo_rootx() + (anchor.winfo_width() - popup.winfo_reqwidth()) // 2
+        popup.geometry(f"+{max(0, x)}+{anchor.winfo_rooty() + anchor.winfo_height() + 4}")
+        popup.deiconify()
+        popup.attributes("-topmost", True)
+        popup.lift()
+        popup.focus_force()
+        popup.bind("<Escape>", lambda e: self._close_page_menu())
+        popup.bind("<FocusOut>", lambda e: self.after(120, self._close_page_menu_if_unfocused))
         return "break"
+
+    def _close_page_menu(self) -> bool:
+        popup = self.__dict__.get("_page_menu")
+        self._page_menu = None
+        if popup is None or not popup.winfo_exists():
+            return False
+        popup.destroy()
+        return True
+
+    def _close_page_menu_if_unfocused(self) -> None:
+        popup = self.__dict__.get("_page_menu")
+        if popup is None or not popup.winfo_exists():
+            return
+        try:
+            focused = self.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None
+        # a click on the counter itself is left to open_page_menu, which closes the list
+        under = self.winfo_containing(*self.winfo_pointerxy())
+        if under is not None and str(under).startswith(str(self.lbl_page)):
+            return
+        if focused is None or not str(focused).startswith(str(popup)):
+            self._close_page_menu()
+
+    def _pick_from_menu(self, index: int) -> None:
+        self._close_page_menu()
+        self.go_to_page(index)
 
     def open_page_picker(self, _event=None):
         if not self.image_files or getattr(self, "is_reocr_running", False):

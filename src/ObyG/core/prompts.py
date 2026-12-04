@@ -65,15 +65,18 @@ TEXT BLOCKS & SPLITTING:
 - 1 independent text block = 1 item; join its wrapped columns into one string, without line breaks.
 - Make SEPARATE items for groups that are visually apart, even inside the same bubble: a short interjection set apart from the main sentence, a second cluster of columns separated by a clearly wider gap than between its own columns, another lobe of a joined/peanut bubble, handwritten side notes, or a clearly different letter size. Never merge two separate groups.
 - Neighbouring columns with normal spacing are ONE sentence even if one starts a little higher or lower; never split them, and never split a single column.
+- Every column of the page is written exactly once: never repeat a column in a second item.
 - An author name is never part of a title: give them separate items.
-- Small handwritten remarks beside characters and name labels in little boxes ARE text: extract them (they are neither incidental nor sound effects).
+- Small handwritten remarks beside characters (praise, comments, e.g. a teacher's "well done") and name labels in little boxes or under avatar icons ARE text: extract them with "sfx": false and "incidental": false.
+- A column of dots (……) standing right beside a sentence belongs to that sentence: put the dots in "text" and list their mark.
 - A pause of dots followed by a word in the same column (…………え？) is ONE item.
 - A bubble holding only several columns of dots (…… …… ……) gives one item per dot column.
 
 WHAT TO EXTRACT: dialogue, thoughts, narration, captions, handwritten side notes, titles, readable signs that matter to the story.
 - Do not skip short reactions written outside any bubble (e.g. a lone gasp with dots and exclamation marks).
-WHAT TO EXCLUDE: furigana, page numbers, watermarks, scanlation credits, stray numbers or scribbles that are only part of the artwork (e.g. scores on test papers), and sound effects / onomatopoeia / screams hand-drawn as large artwork outside speech bubbles.
-Preserve exact characters and punctuation; do not translate or correct.
+WHAT TO EXCLUDE: furigana, page numbers, watermarks, scanlation credits, stray numbers or scribbles that are only part of the artwork (e.g. scores on test papers, placeholder symbols such as ○× on drawn books), and sound effects / onomatopoeia / screams hand-drawn as large artwork outside speech bubbles.
+Eyes, mouths, small chibi faces, speed lines and screentone are drawings, not characters: never turn them into text. If you cannot see actual letters, output nothing for that spot.
+Preserve exact characters and punctuation, including a closing 、 or 。 at the foot of a column; do not translate or correct, and do not add words that are not printed.
 
 FOR EACH ITEM return:
 - "marks": numbers of ALL marks in IMAGE 2 that cover characters of this block (every column of it). Each mark belongs to at most one item. Use [] if no mark covers it. Never pick a mark just because it is nearby.
