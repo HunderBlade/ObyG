@@ -16,3 +16,27 @@ FONT_FAMILY_UI = "Segoe UI"
 FONT_VI = (FONT_FAMILY_UI, 14)
 FONT_EDITOR = FONT_VI
 FONT_JP = FONT_EDITOR
+# tk.Menu is not scaled by CustomTkinter, so popup menus get an explicit font scaled like the rest of the UI.
+FONT_MENU_SIZE = 13
+
+
+def menu_style(widget=None) -> dict:
+    """tk.Menu options: app colors and a readable font scaled by CustomTkinter's DPI/window scaling."""
+    scaling = 1.0
+    if widget is not None:
+        try:
+            import customtkinter as ctk
+
+            scaling = float(ctk.ScalingTracker.get_widget_scaling(widget))
+        except Exception:
+            scaling = 1.0
+    return {
+        "tearoff": 0,
+        # negative size = pixels, the same unit CustomTkinter uses for its scaled fonts
+        "font": (FONT_FAMILY_UI, -max(FONT_MENU_SIZE, int(round(FONT_MENU_SIZE * scaling)))),
+        "bg": BG_INPUT,
+        "fg": TEXT_MAIN,
+        "activebackground": BTN_HOVER,
+        "activeforeground": TEXT_MAIN,
+        "borderwidth": 1,
+    }

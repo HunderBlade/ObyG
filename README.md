@@ -24,7 +24,11 @@
 - **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
-  - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`), phóng to/thu nhỏ ảnh xem trước.
+  - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`). Ảnh xem trước: lăn chuột để zoom quanh con trỏ, pinch trên touchpad để zoom, kéo chuột trái/chuột giữa hoặc vuốt 2 ngón để di chuyển ảnh; click vào ô `%` để trở về vừa khung.
+  - **Furigana (ô bật/tắt, mặc định tắt, cần bật Đánh số khung)**: kết quả có dạng `漢字《かんじ》` (hoặc `｜từ gốc《cách đọc》`); nút **ふりがな** trong Edit Mode hiển thị chữ nhỏ phía trên như sách in. File `.txt` xuất ra giữ nguyên ký hiệu này.
+  - **Đánh số khung (ô bật/tắt, mặc định bật, chỉ cho Manga JP / EN)**: app tự tìm các cột chữ, đánh số lên một bản sao của trang và gửi kèm ảnh gốc; Gemini đọc chữ rồi chỉ ra số khung của từng câu, nên khung lấy từ nét chữ thật. Mỗi trang vẫn 1 lượt gọi. Mục được model nhận là SFX hoặc chữ lặt vặt thuộc đồ vật trong tranh (điểm số, chữ trên bài kiểm tra…) sẽ bị loại. Việc gộp/tách thoại do code quyết định theo khoảng cách giữa các cột, và thứ tự đọc theo khung tranh (trên → dưới, phải → trái).
+  - **Trang lỗi không chặn cả lô**: lỗi tạm thời (503, 429, mạng) được thử lại tối đa 10 lần trên cùng model; quá số đó thì bỏ qua trang, liệt kê trong nhật ký và hộp thoại để Re-OCR thủ công.
+  - **Khung chữ chính xác hơn**: Gemini đọc chữ tốt nhưng đặt khung lỏng (chỉ phủ 1 cột, lệch vài % trang). Sau mỗi lần OCR, app dò các cụm nét mực chữ thật trên ảnh gốc bằng xử lý ảnh (OpenCV, không dùng model AI nào, không tốn thêm lượt API) và "hút" khung của từng dòng vào đúng cụm chữ đó — gồm đủ các cột, furigana và dấu `…！？` cuối câu. Chỗ không chắc chắn thì giữ nguyên khung của Gemini.
   - **Hiển thị khung OCR (`box_2d`) & tương tác 2 chiều**: Mặc định bật lớp phủ bán trong suốt (khung thường xanh lá, khung đang chọn xanh dương, nhãn số góc trên-trái khớp Sticky `No.`) kèm nút **Box** bật/tắt nhanh. Chọn dòng ở bảng Edit tự highlight & cuộn ảnh tới khung; click vào khung trên ảnh (khi không bật Crop) tự cuộn bảng Edit, chọn & đặt con trỏ ở đầu dòng.
   - Tự động chọn dòng đầu tiên (`No. 1`), hỗ trợ điều hướng phím `↑` / `↓` với con trỏ ở đầu dòng (giữ nguyên vị trí nhấp chuột khi click trực tiếp vào văn bản).
   - Nhấn `Enter` tại bất kỳ vị trí con trỏ nào để tách thành ô mới ngay bên dưới; dán văn bản nhiều dòng tự gộp thành một dòng.
@@ -79,7 +83,12 @@ uv run ObyG
 | Kéo-thả trên cột `No.` | Kéo (`>= 5px`) để di chuyển dòng tới vị trí bất kỳ (click `< 5px` giữ nguyên chọn dòng) |
 | `Ctrl+←` / `Ctrl+→` | Chuyển sang trang trước / trang sau (tự lưu văn bản & chốt lịch sử gõ) |
 | `Re-OCR` / `▾` | OCR lại trang hiện tại (mũi tên `▾` hoặc chuột phải để đổi tạm Model/Thinking) |
+| Khoanh vùng chữ nhỏ | Mảnh cắt nhỏ được phóng to trước khi gửi; bật furigana thì kết quả có `漢字《かんじ》` |
 | `✂` hoặc `Shift + kéo` trên ảnh | Khoanh vùng ảnh gốc full-res để OCR bổ sung, gắn `box_2d` từ vùng khoanh và nối vào cuối danh sách `No.` |
+| Lăn chuột / pinch touchpad trên ảnh | Zoom quanh vị trí con trỏ (10–200%); click ô `%` để về vừa khung |
+| Kéo chuột trái / chuột giữa / vuốt 2 ngón | Di chuyển ảnh đang zoom (click không kéo vẫn chọn khung như cũ) |
+| Click số trang `3 / 19` hoặc `Ctrl+G` | Mở bảng ảnh thu nhỏ, bấm vào trang để nhảy tới |
+| Nút `ふりがな` | Đổi giữa bảng sửa và chế độ xem có furigana (double-click một dòng để quay lại sửa dòng đó) |
 | `Box` (trên thanh điều khiển ảnh) | Bật/tắt lớp phủ khung `box_2d` trên ảnh xem trước (mặc định bật, giữ xuyên suốt phiên Edit Mode) |
 | `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
 | `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |

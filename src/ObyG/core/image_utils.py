@@ -122,6 +122,19 @@ def prepare_cropped_image_bytes(
         return buf.getvalue(), "image/png"
 
 
+def enlarge_small_crop(data: bytes, target_side: int = 768, max_scale: float = 3.0) -> bytes:
+    """Upscale a small user-drawn crop so tiny kana and furigana get more of the model's attention."""
+    with Image.open(io.BytesIO(data)) as img:
+        short = min(img.size)
+        if short >= target_side or short <= 0:
+            return data
+        scale = min(max_scale, target_side / short)
+        resized = img.resize((round(img.width * scale), round(img.height * scale)), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        resized.save(buf, format="PNG")
+        return buf.getvalue()
+
+
 def normalize_crop_box_to_box_2d(
     crop_box: tuple[int, int, int, int],
     orig_size: tuple[int, int],

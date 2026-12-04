@@ -18,6 +18,75 @@ class OcrBoxItem(BaseModel):
     box_2d: list[int]
     text: str
 
+class SomColumn(BaseModel):
+    """One column (or horizontal line) of a text block with the marks lying on it."""
+
+    marks: list[int]
+    text: str
+
+
+class SomOcrItem(BaseModel):
+    """Set-of-Mark OCR item: marks, fallback box, text, the same text column by column, SFX flag."""
+
+    marks: list[int]
+    box_2d: list[int]
+    text: str
+    columns: list[SomColumn]
+    sfx: bool
+    incidental: bool
+
+
+class RubyPair(BaseModel):
+    """One furigana annotation: the base characters and the small reading printed beside them."""
+
+    base: str
+    reading: str
+
+
+class SomRubyOcrItem(SomOcrItem):
+    """Set-of-Mark item that also reports the furigana printed in the block."""
+
+    ruby: list[RubyPair]
+
+
+RUBY_PROMPT = r"""
+FURIGANA: for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. "base" is exactly the characters of "text" that carry the reading, "reading" is the small kana as printed. Check every item with kanji and do not skip any printed furigana. Only report furigana that is really printed on the page; never invent readings. Keep "text" and "columns" free of furigana. Use [] if the block has none.
+"""
+
+
+SOM_PROMPT = r"""
+You get TWO images of the same manga page.
+IMAGE 1 is the clean page: find and READ all text from this image.
+IMAGE 2 is the same page where an automatic tool drew thin red rectangles with numbers ("marks") around candidate text columns / lines. The tool is imperfect: some marks sit on artwork (ignore them) and some text has no mark. The red numbers are NOT part of the page text.
+
+TASK: extract 100% of readable story text of IMAGE 1 in strict Japanese manga reading order (panels Right-to-Left, Top-to-Bottom; inside a panel columns Right-to-Left).
+
+TEXT BLOCKS & SPLITTING:
+- 1 independent text block = 1 item; join its wrapped columns into one string, without line breaks.
+- Make SEPARATE items for groups that are visually apart, even inside the same bubble: a short interjection set apart from the main sentence, a second cluster of columns separated by a clearly wider gap than between its own columns, another lobe of a joined/peanut bubble, handwritten side notes, or a clearly different letter size. Never merge two separate groups.
+- Neighbouring columns with normal spacing are ONE sentence even if one starts a little higher or lower; never split them, and never split a single column.
+- An author name is never part of a title: give them separate items.
+- Small handwritten remarks beside characters and name labels in little boxes ARE text: extract them (they are neither incidental nor sound effects).
+- A pause of dots followed by a word in the same column (…………え？) is ONE item.
+- A bubble holding only several columns of dots (…… …… ……) gives one item per dot column.
+
+WHAT TO EXTRACT: dialogue, thoughts, narration, captions, handwritten side notes, titles, readable signs that matter to the story.
+- Do not skip short reactions written outside any bubble (e.g. a lone gasp with dots and exclamation marks).
+WHAT TO EXCLUDE: furigana, page numbers, watermarks, scanlation credits, stray numbers or scribbles that are only part of the artwork (e.g. scores on test papers), and sound effects / onomatopoeia / screams hand-drawn as large artwork outside speech bubbles.
+Preserve exact characters and punctuation; do not translate or correct.
+
+FOR EACH ITEM return:
+- "marks": numbers of ALL marks in IMAGE 2 that cover characters of this block (every column of it). Each mark belongs to at most one item. Use [] if no mark covers it. Never pick a mark just because it is nearby.
+- "box_2d": [ymin, xmin, ymax, xmax] normalized 0-1000 enclosing the whole block.
+- "text": the complete block as seen in IMAGE 1 (marks may cover only part of it).
+- "columns": the same block column by column in reading order (rightmost first; for horizontal writing one entry per line). Each entry has that column's "text" and the "marks" lying on it ([] if none). The column texts joined together must equal "text".
+- "sfx": true if this item is a sound effect, onomatopoeia or drawn scream lettered as artwork, otherwise false.
+- "incidental": true if this is writing that merely belongs to a drawn object and a translator would skip it (answers, scores or names on test papers and notebooks, lettering on clothes, product labels, background scribbles). False for dialogue, thoughts, narration, handwritten author notes and titles. Clearly printed, readable book titles and building signs are NOT incidental.
+Never join writing from two different objects into one item (e.g. lettering on a shirt next to a name).
+Return ONLY the JSON array.
+"""
+
+
 PROMPT = r"""
 Task: Extract 100% of readable story text from this manga page in strict Japanese manga reading order.
 
@@ -104,6 +173,11 @@ RULES:
 
 OUTPUT FORMAT:
 Return ONLY a JSON array of strings (e.g. ["văn bản"]). Return [] if no readable text exists.
+"""
+
+
+REGION_RUBY_PROMPT = r"""
+FURIGANA (this overrides the rule about ignoring furigana): where small furigana is printed beside characters, write it inline right after them as 漢字《かんじ》. Never invent readings that are not printed.
 """
 
 

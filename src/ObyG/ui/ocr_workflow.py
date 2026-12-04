@@ -16,6 +16,7 @@ from google.genai import types
 from ObyG.core.batch_runner import OcrBatchRunner, PageResult, ProgressSnapshot, format_progress_status
 from ObyG.core.config import (
     CHECKPOINTS_DIR,
+    MAX_PAGE_RETRIES,
     MAX_RECOMMENDED_BATCH_SIZE,
     MAX_RETRY_DELAY,
     REQUEST_DELAY,
@@ -37,18 +38,23 @@ from ObyG.core.gemini_client import (
 )
 from ObyG.core.image_utils import (
     OCR_TARGET_SIZE,
+    enlarge_small_crop,
     normalize_crop_box_to_box_2d,
     prepare_cropped_image_bytes,
     prepare_image_bytes,
 )
+from ObyG.core.furigana import strip_ruby
+from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
     OcrBoxItem,
+    REGION_RUBY_PROMPT,
     SAFETY_SETTINGS,
     get_ocr_prompt,
     parse_ocr_response_items,
     parse_ocr_response_texts,
 )
-from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED
+from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
 
 
 class OcrWorkflowMixin:
@@ -102,10 +108,12 @@ class OcrWorkflowMixin:
         self.batch_start_time = time.time()
         self.ocr_results.clear()
         self.original_ocr_results.clear()
+        self.__dict__.pop("page_ruby", None)
 
         self.set_config_controls_state("disabled")
         self.btn_start.configure(state="disabled", text="Processing...", fg_color=BTN_IDLE, text_color=TEXT_MUTED)
         self.btn_pause.configure(state="normal", text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
+        self._set_stop_button("normal")
 
         runtime_cfg = self._build_runtime_config()
         effective_threads = min(runtime_cfg.num_threads, total_images)
@@ -140,7 +148,10 @@ class OcrWorkflowMixin:
             messagebox.showerror("Error", str(e))
 
     @staticmethod
-    def _build_edit_items_from_parsed(parsed_items: list[dict]) -> list[dict]:
+    def _build_edit_items_from_parsed(parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
+        if image_path is not None:
+            # Gemini reads well but places boxes loosely: snap them onto the text's real ink.
+            parsed_items = refine_boxes_with_ink(image_path, parsed_items)
         items: list[dict] = []
         for idx, parsed in enumerate(parsed_items, start=1):
             entry: dict = {"id": idx, "text": parsed["text"]}
@@ -149,28 +160,52 @@ class OcrWorkflowMixin:
             items.append(entry)
         return items
 
-    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
+    def _prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
+        """Return (contents, response_schema, parse) for a full-page call; parse(text) -> (items, has_invalid_box)."""
+        if cfg.use_marks and marks_supported(cfg.prompt_mode):
+            try:
+                request = build_request(image_path, OCR_TARGET_SIZE, furigana=cfg.use_furigana)
+            except Exception as exc:
+                request = None
+                if hasattr(self, "log"):
+                    self.log(f"⚠️ {image_path.name}: không đánh số khung được ({exc}), dùng cách thường.")
+            if request is not None:
+                def _parse_marked(text: str):
+                    save_raw_response(CHECKPOINTS_DIR.parent / "debug", image_path, text)
+                    items, has_invalid_box = request.parse(text)
+                    return self._build_edit_items_from_parsed(items), has_invalid_box
+
+                return request.contents, request.schema, _parse_marked
+
         img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
         image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+
+        def _parse_plain(text: str):
+            items, has_invalid_box = parse_ocr_response_items(text)
+            return self._build_edit_items_from_parsed(items, image_path), has_invalid_box
+
+        return [image_part, get_ocr_prompt(cfg.prompt_mode, is_region=False)], list[OcrBoxItem], _parse_plain
+
+    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
+        contents, schema, parse = self._prepare_page_request(image_path, cfg)
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
         config_kwargs = {
             "temperature": 0.0,
             "response_mime_type": "application/json",
-            "response_schema": list[OcrBoxItem],
+            "response_schema": schema,
             "safety_settings": SAFETY_SETTINGS,
         }
         thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
         if thinking_kwargs:
             config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
-        prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=False)
-        parsed_items: list[dict] = []
+        items: list[dict] = []
         for box_attempt in range(2):
             try:
                 response = client.models.generate_content(
                     model=cfg.model,
-                    contents=[image_part, prompt_text],
+                    contents=contents,
                     config=types.GenerateContentConfig(**config_kwargs),
                 )
             except Exception as exc:
@@ -178,13 +213,13 @@ class OcrWorkflowMixin:
                     raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
                 raise
 
-            parsed_items, has_invalid_box = parse_ocr_response_items(response.text)
-            if not parsed_items or not has_invalid_box:
+            items, has_invalid_box = parse(response.text)
+            if not items or not has_invalid_box:
                 break
             if box_attempt == 0 and hasattr(self, "log"):
                 self.log(f"⚠️ {image_path.name}: Thiếu/sai box_2d, thử OCR lại 1 lần...")
 
-        return self._build_edit_items_from_parsed(parsed_items)
+        return items
 
     def _on_runner_page_completed(self, result: PageResult):
         def _store():
@@ -214,6 +249,14 @@ class OcrWorkflowMixin:
                 self.ocr_results[idx] = res.items
                 self.original_ocr_results[idx] = copy.deepcopy(res.items)
             self.enter_edit_mode()
+            failed = [res.filename for _, res in sorted(results.items()) if res.failed]
+            if failed:
+                messagebox.showwarning(
+                    "Có trang bị lỗi",
+                    f"{len(failed)} trang chưa OCR được (đã thử lại {MAX_PAGE_RETRIES} lần):\n"
+                    + ", ".join(failed)
+                    + "\n\nMở từng trang và bấm Re-OCR để chạy lại.",
+                )
         self.after(0, _finish)
 
     def _on_runner_fatal_error(self, _exc: Exception):
@@ -227,6 +270,42 @@ class OcrWorkflowMixin:
         self.canvas_frame.configure(border_color=BORDER)
         self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
         self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+        self._set_stop_button("disabled")
+
+    def _set_stop_button(self, state: str) -> None:
+        button = self.__dict__.get("btn_stop")
+        if button is not None:
+            button.configure(state=state)
+
+    def stop_and_review(self) -> None:
+        """Stop the running batch and open the finished pages in Edit Mode, keeping the checkpoint."""
+        runner = self.batch_runner
+        if not self.is_running or runner is None:
+            return
+        if not messagebox.askyesno(
+            "Dừng OCR",
+            "Dừng lô đang chạy và mở các trang đã xong?\n\n"
+            "Tiến trình được giữ lại: lần sau bấm Start OCR rồi chọn Yes để chạy tiếp các trang còn lại.",
+        ):
+            return
+        if self.batch_runner is not runner:
+            return  # the batch ended while the question was open
+        results = runner.stop()
+        done = {idx: res for idx, res in results.items() if not res.failed}
+        total = len(self.image_files)
+        if not done:
+            self.reset_ui_after_ocr_fail()
+            self.lbl_status_main.configure(text="Đã dừng", text_color=TEXT_MAIN)
+            self.log("⏹️ Đã dừng. Chưa có trang nào xong.")
+            return
+        for idx, res in done.items():
+            self.ocr_results[idx] = res.items
+            self.original_ocr_results[idx] = copy.deepcopy(res.items)
+        self.active_checkpoint_file = None  # saving from Edit Mode must not delete the unfinished batch
+        self._set_stop_button("disabled")
+        self.enter_edit_mode()
+        missing = [p.name for i, p in enumerate(self.image_files) if i not in done]
+        self.log(f"⏹️ Đã dừng: {len(done)}/{total} trang xong. Chưa xong: {', '.join(missing) or 'không có'}")
 
     # ================================
     # CHUYỂN ĐỔI GIAO DIỆN EDIT
@@ -246,6 +325,12 @@ class OcrWorkflowMixin:
         self.current_img_index = 0
         self.manual_zoom = False
         self.saved_output_path = None
+        if hasattr(self, "_take_furigana"):
+            for page in list(self.__dict__.get("ocr_results", {})):
+                self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
+            originals = self.__dict__.get("original_ocr_results", {})
+            for page in list(originals):
+                originals[page] = [{**item, "text": strip_ruby(str(item.get("text", "")))} for item in originals[page]]
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
         if hasattr(self, "_sync_overlay_toggle_button"):
@@ -259,14 +344,15 @@ class OcrWorkflowMixin:
     def show_reocr_options_menu(self, event=None) -> None:
         if not self.is_edit_mode or self.is_reocr_running:
             return
-        menu = tk.Menu(self, tearoff=0)
+        style = menu_style(self)
+        menu = tk.Menu(self, **style)
         main_model = self.combo_model.get()
         menu.add_command(
             label=f"Mặc định (theo cấu hình chính: {main_model})",
             command=lambda: self._set_reocr_overrides(None, None),
         )
         menu.add_separator()
-        model_menu = tk.Menu(menu, tearoff=0)
+        model_menu = tk.Menu(menu, **style)
         for m_name in self.model_options:
             prefix = "✓ " if self.reocr_model_override == m_name else "   "
             model_menu.add_command(
@@ -278,7 +364,7 @@ class OcrWorkflowMixin:
         active_model = self.reocr_model_override or main_model
         opt = self.model_options.get(active_model)
         if opt is None or opt.supports_thinking:
-            think_menu = tk.Menu(menu, tearoff=0)
+            think_menu = tk.Menu(menu, **style)
             for lvl in THINKING_OPTIONS:
                 prefix = "✓ " if self.reocr_thinking_override == lvl else "   "
                 think_menu.add_command(
@@ -365,6 +451,8 @@ class OcrWorkflowMixin:
             supports_thinking=supports_thinking,
             api_mode=base_cfg.api_mode,
             prompt_mode=base_cfg.prompt_mode,
+            use_marks=base_cfg.use_marks,
+            use_furigana=base_cfg.use_furigana,
         )
         img_path = self.image_files[page_idx]
         self._set_reocr_busy(True)
@@ -375,38 +463,42 @@ class OcrWorkflowMixin:
             try:
                 if crop_box is not None:
                     img_bytes, mime_type = prepare_cropped_image_bytes(img_path, crop_box)
+                    image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
+                    region_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=True)
+                    if cfg.use_furigana:
+                        region_prompt += REGION_RUBY_PROMPT
+                    contents = [image_part, region_prompt]
+                    schema, parse = list[str], None
                 else:
-                    img_bytes, mime_type = prepare_image_bytes(img_path, OCR_TARGET_SIZE)
-                image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+                    contents, schema, parse = self._prepare_page_request(img_path, cfg)
                 client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
                 config_kwargs = {
                     "temperature": 0.0,
                     "response_mime_type": "application/json",
-                    "response_schema": list[str] if crop_box is not None else list[OcrBoxItem],
+                    "response_schema": schema,
                     "safety_settings": SAFETY_SETTINGS,
                 }
                 thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
                 if thinking_kwargs:
                     config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
-                prompt_text = get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)
                 box_retried = False
                 for attempt in range(3):
                     try:
                         response = client.models.generate_content(
                             model=cfg.model,
-                            contents=[image_part, prompt_text],
+                            contents=contents,
                             config=types.GenerateContentConfig(**config_kwargs),
                         )
                         if crop_box is not None:
                             raw_texts = parse_ocr_response_texts(response.text)
                             result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
                         else:
-                            parsed_items, has_invalid_box = parse_ocr_response_items(response.text)
-                            if parsed_items and has_invalid_box and not box_retried:
+                            items, has_invalid_box = parse(response.text)
+                            if items and has_invalid_box and not box_retried:
                                 box_retried = True
                                 continue
-                            result_items = self._build_edit_items_from_parsed(parsed_items)
+                            result_items = items
                         last_exc = None
                         break
                     except Exception as exc:
@@ -425,8 +517,12 @@ class OcrWorkflowMixin:
                         return
                     if not self.is_edit_mode or self.current_img_index != page_idx:
                         return
+                    if hasattr(self, "_take_furigana"):
+                        fresh = self._take_furigana(page_idx, result_items, replace=crop_box is None)
+                    else:
+                        fresh = result_items
                     if crop_box is not None:
-                        texts = [it["text"] for it in result_items if str(it.get("text", "")).strip()]
+                        texts = [it["text"] for it in fresh if str(it.get("text", "")).strip()]
                         if not texts:
                             messagebox.showinfo("Khoanh vùng OCR", "Không phát hiện chữ trong vùng đã chọn.")
                             return
@@ -447,7 +543,7 @@ class OcrWorkflowMixin:
                             self.select_row(first_new, cursor_to_start=True)
                         self._record_structural_snapshot()
                     else:
-                        self.ocr_results[page_idx] = renumber_edit_items(result_items)
+                        self.ocr_results[page_idx] = renumber_edit_items(fresh)
                         self.populate_edit_table(page_idx)
                         self._record_structural_snapshot()
                 finally:
@@ -483,7 +579,7 @@ class OcrWorkflowMixin:
             chosen = self.saved_output_path
 
         try:
-            content = format_chapter_export_text(self.image_files, self.ocr_results)
+            content = format_chapter_export_text(self.image_files, self._export_results() if hasattr(self, "_export_results") else self.ocr_results)
             chosen.write_text(content, encoding="utf-8")
             self.saved_output_path = chosen
             self.output_file = chosen
@@ -505,7 +601,7 @@ class OcrWorkflowMixin:
                 return
         else:
             try:
-                content = format_chapter_export_text(self.image_files, self.ocr_results)
+                content = format_chapter_export_text(self.image_files, self._export_results() if hasattr(self, "_export_results") else self.ocr_results)
                 self.saved_output_path.write_text(content, encoding="utf-8")
                 self.output_file = self.saved_output_path
             except Exception as e:
@@ -541,6 +637,8 @@ class OcrWorkflowMixin:
     def exit_edit_mode(self, cancelled: bool = False):
         self.is_edit_mode = False
         self._exit_crop_mode()
+        if hasattr(self, "_hide_ruby_view"):
+            self._hide_ruby_view()
         self._clear_edit_histories()
         self.saved_output_path = None
         if hasattr(self, "btn_crop_ocr"):
@@ -556,4 +654,5 @@ class OcrWorkflowMixin:
         self.progress_bar.set(0.0 if cancelled else 1.0)
         self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
         self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+        self._set_stop_button("disabled")
         self.load_preview_image(self.current_img_index)

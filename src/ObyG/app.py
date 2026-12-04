@@ -44,6 +44,8 @@ from ObyG.core.prompts import (
 from ObyG.core.updater import is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
+from ObyG.ui.page_picker import PagePickerMixin
+from ObyG.ui.ruby_view import RubyViewMixin
 from ObyG.ui.preview_crop import PreviewCropMixin
 from ObyG.ui.settings_panel import SettingsPanelMixin
 from ObyG.ui.updater_ui import UpdaterUiMixin
@@ -76,7 +78,7 @@ class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
         self.configure(fg_color=BG_MAIN)
 
 
-class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, UpdaterUiMixin, DnDCTk):
+class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, UpdaterUiMixin, PagePickerMixin, RubyViewMixin, DnDCTk):
     def __init__(self):
         super().__init__()
         self.title("ObyG")
@@ -127,8 +129,8 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.is_checking_update = False
         self.is_downloading_update = False
 
-        self.grid_columnconfigure(0, weight=45, minsize=500)
-        self.grid_columnconfigure(1, weight=55, minsize=550)
+        self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
+        self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
         self.grid_rowconfigure(0, weight=1)
 
         self.drop_target_register(DND_FILES)

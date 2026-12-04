@@ -349,6 +349,8 @@ class EditorPanelMixin:
         elif not self.edit_rows and self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
+        if self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
 
     def add_row_ui(self, index, item, insert_at: int | None = None):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
@@ -786,6 +788,8 @@ class EditorPanelMixin:
             self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
         if cursor_to_start or cursor_pos is not None:
             self._scroll_row_into_view(index)
+        if self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
         if self.__dict__.get("is_edit_mode", False):
             if hasattr(self, "_schedule_preview_overlay_refresh"):
                 self._schedule_preview_overlay_refresh(scroll_to_selected=True)
