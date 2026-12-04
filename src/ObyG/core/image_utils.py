@@ -225,8 +225,12 @@ def render_boxes_overlay(
     base_image: Image.Image,
     items: list[dict[str, Any]],
     selected_index: int = -1,
+    displayed_size: tuple[int, int] | None = None,
+    offset: tuple[float, float] = (0.0, 0.0),
 ) -> Image.Image:
-    """Composite semi-transparent green/blue box_2d overlays with outer white-stroked Sticky No. labels."""
+    """Composite semi-transparent green/blue box_2d overlays with outer white-stroked Sticky No. labels.
+    When base_image is only a window onto a larger page, give the page's displayed size and the window's
+    negated origin as offset."""
     base_rgba = base_image.convert("RGBA")
     width, height = base_rgba.size
     if width <= 0 or height <= 0 or not items:
@@ -251,10 +255,12 @@ def render_boxes_overlay(
 
     for idx in draw_order:
         item = items[idx]
-        rect = box_2d_to_display_rect(item.get("box_2d"), (width, height))
+        rect = box_2d_to_display_rect(item.get("box_2d"), displayed_size or (width, height), offset)
         if rect is None:
             continue
         x1, y1, x2, y2 = rect
+        if x2 <= 0 or y2 <= 0 or x1 >= width or y1 >= height:
+            continue  # outside the window
         ix1 = max(0, min(width - 1, int(round(x1))))
         iy1 = max(0, min(height - 1, int(round(y1))))
         ix2 = max(ix1 + 1, min(width - 1, int(round(x2))))

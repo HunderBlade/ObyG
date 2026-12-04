@@ -14,7 +14,7 @@ CORNER = 2
 
 FONT_FAMILY_UI = "Segoe UI"
 FONT_VI = (FONT_FAMILY_UI, 14)
-FONT_EDITOR = FONT_VI
+FONT_EDITOR = (FONT_FAMILY_UI, 17)   # same size as the lines in the furigana view
 FONT_JP = FONT_EDITOR
 # tk.Menu is not scaled by CustomTkinter, so popup menus get an explicit font scaled like the rest of the UI.
 FONT_MENU_SIZE = 13

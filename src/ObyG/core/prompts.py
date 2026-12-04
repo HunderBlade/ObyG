@@ -69,6 +69,7 @@ TEXT BLOCKS & SPLITTING:
 - An author name is never part of a title: give them separate items.
 - Small handwritten remarks beside characters (praise, comments, e.g. a teacher's "well done") and name labels in little boxes or under avatar icons ARE text: extract them with "sfx": false and "incidental": false.
 - A column of dots (……) standing right beside a sentence belongs to that sentence: put the dots in "text" and list their mark.
+- A separate gasp or cry in its own column beside a sentence (e.g. く……っ!!) is its own item: never drop it and never put its mark on the sentence.
 - A pause of dots followed by a word in the same column (…………え？) is ONE item.
 - A bubble holding only several columns of dots (…… …… ……) gives one item per dot column.
 

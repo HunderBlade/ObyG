@@ -45,6 +45,11 @@ def annotate(text: str, pairs: list[tuple[str, str]]) -> str:
             segments[k:k + 1] = [s for s in replacement if s[0]]
             pairs.remove(pair)
             break
+    return join_segments(segments)
+
+
+def join_segments(segments: Iterable[tuple[str, str | None]]) -> str:
+    """Write (base, reading) pieces back as annotated text."""
     out = ""
     for base, reading in segments:
         if reading is None:

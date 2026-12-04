@@ -5,14 +5,16 @@ from __future__ import annotations
 import tkinter as tk
 
 import customtkinter as ctk
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from ObyG.ui.theme import BG_MAIN, BG_PANEL, BORDER, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, FONT_FAMILY_UI, TEXT_MAIN
 
 PICKER_COLUMNS = 5
-THUMB_SIZE = (120, 170)
+THUMB_SIZE = (140, 198)
 THUMBS_PER_TICK = 4
-PAGE_MENU_ROWS = 10           # rows of page numbers shown before the drop-down scrolls
+PAGE_MENU_ROWS = 10           # pages shown before the drop-down list scrolls
+PAGE_MENU_WIDTH = 170
+THUMB_BOX_COLOR = (230, 40, 90)
 
 
 def page_caption(index: int, name: str, items: list | None, in_edit_mode: bool) -> str:
@@ -25,16 +27,27 @@ def page_caption(index: int, name: str, items: list | None, in_edit_mode: bool) 
     return caption
 
 
-def page_menu_columns(count: int) -> int:
-    """Columns of the number grid: near square for short chapters, ten wide for long ones."""
-    return max(1, min(10, count, 6 if count <= 36 else 8 if count <= 80 else 10))
+def draw_boxes_on_thumbnail(thumb: Image.Image, items: list | None) -> Image.Image:
+    """Outline each line's box (normalized [ymin, xmin, ymax, xmax]) on a page thumbnail."""
+    draw = ImageDraw.Draw(thumb)
+    for item in items or []:
+        box = item.get("box_2d")
+        if box and len(box) == 4:
+            y1, x1, y2, x2 = box
+            draw.rectangle(
+                [x1 / 1000 * thumb.width, y1 / 1000 * thumb.height, x2 / 1000 * thumb.width, y2 / 1000 * thumb.height],
+                outline=THUMB_BOX_COLOR, width=1,
+            )
+    return thumb
 
 
 class PagePickerMixin:
     """Mixin adding the page picker window."""
 
     def open_page_menu(self, _event=None):
-        """Drop a compact grid of page numbers down from the page counter; a second click closes it."""
+        """Drop the list of pages down from the page counter; a second click closes it."""
+        if self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused"):
+            return "break"  # the preview is following the batch
         if self._close_page_menu() or not self.image_files or getattr(self, "is_reocr_running", False):
             return "break"
         popup = tk.Toplevel(self)
@@ -46,21 +59,23 @@ class PagePickerMixin:
         body.pack(padx=1, pady=1)
 
         count = len(self.image_files)
-        columns = page_menu_columns(count)
-        rows = (count + columns - 1) // columns
-        if rows > PAGE_MENU_ROWS:
-            grid = ctk.CTkScrollableFrame(body, fg_color="transparent", width=columns * 44, height=PAGE_MENU_ROWS * 34)
+        scrolls = count > PAGE_MENU_ROWS
+        if scrolls:
+            listing = ctk.CTkScrollableFrame(body, fg_color="transparent", width=PAGE_MENU_WIDTH, height=PAGE_MENU_ROWS * 32)
         else:
-            grid = ctk.CTkFrame(body, fg_color="transparent")
-        grid.pack(padx=6, pady=(6, 4))
+            listing = ctk.CTkFrame(body, fg_color="transparent")
+        listing.pack(padx=6, pady=(6, 4), fill="x")
         for index in range(count):
             current = index == self.current_img_index
             ctk.CTkButton(
-                grid, text=str(index + 1), width=40, height=30, corner_radius=CORNER,
+                listing, text=f"Trang {index + 1}", width=PAGE_MENU_WIDTH, height=28, corner_radius=CORNER,
                 fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN,
                 font=(FONT_FAMILY_UI, 12, "bold" if current else "normal"),
                 command=lambda i=index: self._pick_from_menu(i),
-            ).grid(row=index // columns, column=index % columns, padx=2, pady=2)
+            ).pack(fill="x", pady=2)
+        if scrolls:  # start with the current page in the middle of the list
+            top = max(0, self.current_img_index - PAGE_MENU_ROWS // 2) / count
+            popup.after(30, lambda: listing.winfo_exists() and listing._parent_canvas.yview_moveto(top))
 
         def thumbnails() -> None:
             self._close_page_menu()
@@ -125,8 +140,9 @@ class PagePickerMixin:
 
         window = ctk.CTkToplevel(self)
         self._page_picker = window
-        window.title("Chọn trang")
-        window.geometry("820x620")
+        busy = self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused")
+        window.title("Chọn trang (đang xử lý: chỉ xem)" if busy else "Chọn trang")
+        window.geometry("900x660")
         window.configure(fg_color=BG_MAIN)
         window.transient(self)
         grid = ctk.CTkScrollableFrame(window, fg_color=BG_PANEL, corner_radius=CORNER)
@@ -168,6 +184,8 @@ class PagePickerMixin:
                     raw.draft("RGB", (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
                     thumb = ImageOps.exif_transpose(raw).convert("RGB")
                 thumb.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+                if getattr(self, "is_edit_mode", False) and getattr(self, "show_box_overlay", True):
+                    draw_boxes_on_thumbnail(thumb, self.ocr_results.get(index))
                 buttons[index].configure(image=ctk.CTkImage(light_image=thumb, dark_image=thumb, size=thumb.size))
             except (OSError, ValueError, tk.TclError):
                 continue
@@ -175,6 +193,8 @@ class PagePickerMixin:
             window.after(10, lambda: self._load_thumbnails(window, buttons, files, start + THUMBS_PER_TICK))
 
     def _pick_page(self, index: int) -> None:
+        if self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused"):
+            return  # look, but do not leave the page being read
         window = self.__dict__.get("_page_picker")
         if window is not None and window.winfo_exists():
             window.destroy()

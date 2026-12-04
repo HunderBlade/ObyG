@@ -365,7 +365,7 @@ class EditorPanelMixin:
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
         lbl_num.grid(row=0, column=0, padx=(5, 5), pady=2, sticky="ns")
 
-        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=30)
+        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
         entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
         entry.insert(0, item["text"])
 

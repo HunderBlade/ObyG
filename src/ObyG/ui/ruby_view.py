@@ -7,11 +7,20 @@ from tkinter import font as tkfont
 
 import customtkinter as ctk
 
-from ObyG.core.furigana import PageRuby, layout_ruby, parse_segments, strip_ruby
-from ObyG.ui.theme import BG_INPUT, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, TEXT_MAIN, TEXT_MUTED
+from ObyG.core.furigana import PageRuby, join_segments, layout_ruby, parse_segments, strip_ruby
+from ObyG.ui.theme import BG_INPUT, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, TEXT_MAIN, TEXT_MUTED, menu_style
 
 RUBY_FAMILY = "Yu Gothic UI"
-BASE_SIZE, READING_SIZE, NUMBER_SIZE = 18, 10, 13
+BASE_SIZE, READING_SIZE, NUMBER_SIZE = 17, 10, 13
+SELECTION_FILL = "#2f5f9e"
+
+
+def selected_text(units: list, first: int, last: int, furigana: bool = True) -> str:
+    """Text of units first..last (either order); each unit is (row, box, base, reading), one line per row."""
+    rows: dict[int, list] = {}
+    for row, _, base, reading in units[min(first, last):max(first, last) + 1]:
+        rows.setdefault(row, []).append((base, reading if furigana else None))
+    return "\n".join(join_segments(pieces) for pieces in rows.values())
 
 
 def parse_has_ruby(text: str) -> bool:
@@ -62,6 +71,13 @@ class RubyViewMixin:
             self.ruby_canvas.pack(side="left", expand=True, fill="both")
             self.ruby_canvas.bind("<Configure>", lambda e: self.refresh_ruby_view())
             self.ruby_canvas.bind("<Button-1>", self._on_ruby_click)
+            self.ruby_canvas.bind("<B1-Motion>", self._on_ruby_drag)
+            self.ruby_canvas.bind("<Button-3>", self._on_ruby_menu)
+            self.ruby_canvas.bind("<Control-c>", self.copy_ruby_selection)
+            self.ruby_canvas.bind("<Control-C>", self.copy_ruby_selection)
+            self.ruby_canvas.bind("<Control-a>", self.select_all_ruby)
+            self.ruby_canvas.bind("<Control-A>", self.select_all_ruby)
+            self.ruby_canvas.configure(cursor="xterm")
             self.ruby_canvas.bind("<Double-Button-1>", self._on_ruby_double_click)
             self.ruby_canvas.bind("<MouseWheel>", lambda e: self.ruby_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
             self.ruby_canvas.configure(yscrollincrement=30)
@@ -91,6 +107,9 @@ class RubyViewMixin:
         base, reading, number = fonts[BASE_SIZE], fonts[READING_SIZE], fonts[NUMBER_SIZE]
         self._ruby_fonts = fonts  # keep the Tk fonts alive while the canvas uses them
         canvas.delete("all")
+        if self.__dict__.get("_ruby_page") != self.current_img_index:
+            self._ruby_page, self._ruby_selection = self.current_img_index, None
+        self._ruby_units = []
         width = max(200, canvas.winfo_width())
         left = int(56 * scale)
         base_h, reading_h, pad = base.metrics("linespace"), reading.metrics("linespace"), int(7 * scale)
@@ -110,19 +129,21 @@ class RubyViewMixin:
                 for x, unit_width, chunk, ruby in line:
                     center = left + x + unit_width / 2
                     if ruby:
-                        canvas.create_text(center, line_y, text=ruby, anchor="n", fill=TEXT_MUTED if not selected else TEXT_MAIN, font=reading)
-                    canvas.create_text(center, line_y + reading_h, text=chunk, anchor="n", fill=TEXT_MAIN, font=base)
+                        canvas.create_text(center, line_y, text=ruby, anchor="n", fill=TEXT_MUTED if not selected else TEXT_MAIN, font=reading, tags="rubytext")
+                    canvas.create_text(center, line_y + reading_h, text=chunk, anchor="n", fill=TEXT_MAIN, font=base, tags="rubytext")
+                    self._ruby_units.append((index, (left + x, line_y, left + x + unit_width, line_y + reading_h + base_h), chunk, ruby))
                 line_y += reading_h + base_h
             canvas.create_line(0, y + height, width, y + height, fill=BTN_HOVER)
             self._ruby_rows.append((y, y + height))
             y += height
         canvas.configure(scrollregion=(0, 0, width, max(y, canvas.winfo_height())))
+        self._paint_ruby_selection()
 
     def _draw_missing_furigana_notice(self, canvas, width: int, pad: int, font, scale: float) -> int:
         """Say why nothing small is drawn above the text, and offer to read this page again with furigana."""
         text = canvas.create_text(
             pad * 2, pad * 2, anchor="nw", width=width - pad * 4, fill=TEXT_MAIN, font=font,
-            text="Trang này chưa có furigana: nó được OCR khi ô \"Kèm furigana\" đang tắt.",
+            text="Trang này không có furigana nào (trang không in furigana, hoặc được OCR khi chưa bật \"Đánh số khung\").",
         )
         bottom = canvas.bbox(text)[3] + pad
         if getattr(self, "_ruby_button", None) is None or not self._ruby_button.winfo_exists():
@@ -134,11 +155,10 @@ class RubyViewMixin:
         return int(bottom + 30 * scale + pad * 2)
 
     def reocr_with_furigana(self) -> None:
-        """Switch furigana (and the numbered boxes it needs) on, then read the current page again."""
-        for name in ("check_use_marks", "check_use_furigana"):
-            check = self.__dict__.get(name)
-            if check is not None:
-                check.select()
+        """Switch on the numbered boxes furigana needs, then read the current page again."""
+        check = self.__dict__.get("check_use_marks")
+        if check is not None:
+            check.select()
         self.trigger_reocr_current_page()
 
     def _ruby_row_at(self, event) -> int:
@@ -148,11 +168,75 @@ class RubyViewMixin:
                 return index
         return -1
 
+    def _ruby_unit_at(self, event) -> int:
+        """Index of the character (or annotated word) nearest to the pointer, -1 when there is none."""
+        units = self.__dict__.get("_ruby_units", [])
+        if not units:
+            return -1
+        x, y = self.ruby_canvas.canvasx(event.x), self.ruby_canvas.canvasy(event.y)
+
+        def distance(i: int) -> tuple[float, float]:
+            x1, y1, x2, y2 = units[i][1]
+            return max(y1 - y, y - y2, 0.0), max(x1 - x, x - x2, 0.0)
+
+        return min(range(len(units)), key=distance)
+
     def _on_ruby_click(self, event) -> None:
+        self._ruby_anchor = (self._ruby_unit_at(event), event.x, event.y)
+        self._ruby_selection = None
         index = self._ruby_row_at(event)
         if index >= 0:
             self.select_row(index, cursor_to_start=True)
-            self.ruby_canvas.focus_set()
+        self.ruby_canvas.focus_set()
+        self._paint_ruby_selection()
+
+    def _on_ruby_drag(self, event) -> None:
+        anchor, x, y = self.__dict__.get("_ruby_anchor", (-1, 0, 0))
+        current = self._ruby_unit_at(event)
+        if anchor < 0 or current < 0 or (current == anchor and abs(event.x - x) + abs(event.y - y) < 4):
+            return
+        self._ruby_selection = (anchor, current)
+        self._paint_ruby_selection()
+
+    def _paint_ruby_selection(self) -> None:
+        canvas = self.ruby_canvas
+        canvas.delete("selection")
+        chosen = self.__dict__.get("_ruby_selection")
+        if not chosen:
+            return
+        for _, box, _, _ in self.__dict__.get("_ruby_units", [])[min(chosen):max(chosen) + 1]:
+            canvas.create_rectangle(*box, fill=SELECTION_FILL, width=0, tags="selection")
+        canvas.tag_raise("rubytext")
+
+    def select_all_ruby(self, _event=None) -> str:
+        units = self.__dict__.get("_ruby_units", [])
+        if units:
+            self._ruby_selection = (0, len(units) - 1)
+            self._paint_ruby_selection()
+        return "break"
+
+    def copy_ruby_selection(self, _event=None, furigana: bool = True) -> str:
+        """Copy the highlighted text; without a highlight, the whole selected line."""
+        units = self.__dict__.get("_ruby_units", [])
+        chosen = self.__dict__.get("_ruby_selection")
+        if not chosen:
+            line = [i for i, unit in enumerate(units) if unit[0] == self.selected_row_index]
+            chosen = (line[0], line[-1]) if line else None
+        if chosen:
+            self.clipboard_clear()
+            self.clipboard_append(selected_text(units, chosen[0], chosen[1], furigana))
+        return "break"
+
+    def _on_ruby_menu(self, event) -> None:
+        menu = tk.Menu(self, **menu_style(self))
+        menu.add_command(label="Copy kèm furigana  (Ctrl+C)", command=self.copy_ruby_selection)
+        menu.add_command(label="Copy chữ thuần", command=lambda: self.copy_ruby_selection(furigana=False))
+        menu.add_separator()
+        menu.add_command(label="Chọn tất cả  (Ctrl+A)", command=self.select_all_ruby)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _on_ruby_double_click(self, event) -> None:
         index = self._ruby_row_at(event)

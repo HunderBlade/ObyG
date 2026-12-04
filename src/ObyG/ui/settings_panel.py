@@ -155,7 +155,10 @@ class SettingsPanelMixin:
         self.hbar = ctk.CTkScrollbar(self.canvas_frame, orientation="horizontal", command=self.img_canvas.xview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
         self.hbar.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 2))
 
-        self.img_canvas.configure(yscrollcommand=self.vbar.set, xscrollcommand=self.hbar.set)
+        self.img_canvas.configure(
+            yscrollcommand=lambda *view: (self.vbar.set(*view), self._on_view_changed()),
+            xscrollcommand=lambda *view: (self.hbar.set(*view), self._on_view_changed()),
+        )
         self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13), tags="placeholder")
         self.img_canvas.bind("<Configure>", self._on_canvas_resize)
         self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
@@ -300,7 +303,7 @@ class SettingsPanelMixin:
 
         self.check_use_marks = ctk.CTkCheckBox(
             self.frame_options,
-            text="Đánh số khung (khung chữ chính xác hơn, chỉ cho Manga JP / EN)",
+            text="Đánh số khung (khung chữ chính xác hơn, kèm furigana; chỉ cho Manga JP / EN)",
             font=(FONT_FAMILY_UI, 12),
             text_color=TEXT_MAIN,
             fg_color=BTN_PRIMARY,
@@ -310,22 +313,9 @@ class SettingsPanelMixin:
             checkbox_width=18,
             checkbox_height=18,
         )
-        self.check_use_marks.grid(row=4, column=0, columnspan=3, padx=15, pady=(0, 6), sticky="w")
+        self.check_use_marks.grid(row=4, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="w")
         self.check_use_marks.select()
 
-        self.check_use_furigana = ctk.CTkCheckBox(
-            self.frame_options,
-            text="Kèm furigana dạng 漢字《かんじ》 (cần bật Đánh số khung)",
-            font=(FONT_FAMILY_UI, 12),
-            text_color=TEXT_MAIN,
-            fg_color=BTN_PRIMARY,
-            hover_color=BTN_HOVER,
-            border_color=BORDER,
-            corner_radius=CORNER,
-            checkbox_width=18,
-            checkbox_height=18,
-        )
-        self.check_use_furigana.grid(row=5, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="w")
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
         self.frame_control.pack(fill="x", pady=(0, 15))
@@ -477,7 +467,7 @@ class SettingsPanelMixin:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
-        for name in ("check_use_marks", "check_use_furigana"):
+        for name in ("check_use_marks",):
             check = self.__dict__.get(name)
             if check is not None:
                 check.configure(state=state)
@@ -487,8 +477,7 @@ class SettingsPanelMixin:
         return True if check is None else bool(check.get())
 
     def _use_furigana_selected(self) -> bool:
-        check = self.__dict__.get("check_use_furigana")
-        return False if check is None else bool(check.get())
+        return True  # readings are always asked for; the ふりがな button decides whether they are shown and saved
 
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
@@ -520,6 +509,8 @@ class SettingsPanelMixin:
             self.btn_pause.configure(text="Resume", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER)
             self.lbl_status_main.configure(text="Paused (có thể chỉnh cấu hình)", text_color="#ffcc00")
             self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level, Threads hoặc Prompt Mode trước khi Resume.")
+            if hasattr(self, "_sync_page_nav"):
+                self._sync_page_nav()
         else:
             api_key = self.entry_api.get().strip()
             if not self._validate_api_key(api_key, "resuming"):
@@ -532,6 +523,8 @@ class SettingsPanelMixin:
             self.lbl_status_main.configure(text=f"Running ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
             self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | prompt={new_cfg.prompt_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
             self.batch_runner.resume(new_cfg)
+            if hasattr(self, "_sync_page_nav"):
+                self._sync_page_nav()
 
     def show_context_menu(self, event, entry):
         menu = tk.Menu(self, **menu_style(self))
@@ -632,9 +625,6 @@ class SettingsPanelMixin:
         check = self.__dict__.get("check_use_marks")
         if check is not None:
             check.select() if cfg.use_marks else check.deselect()
-        check = self.__dict__.get("check_use_furigana")
-        if check is not None:
-            check.select() if cfg.use_furigana else check.deselect()
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 

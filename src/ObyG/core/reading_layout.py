@@ -119,7 +119,11 @@ def split_columns(columns: list[tuple[str, tuple]], ch: float) -> list[list[int]
         detached = prev[0] - cur[2] > 1.7 * width and (prev[3] - prev[1] < 0.5 * (cur[3] - cur[1]) or cur[3] - cur[1] < 0.5 * (prev[3] - prev[1]))
         interjection = len(_squash(columns[k - 1][0])) <= 3 and prev[0] - cur[2] > 1.1 * width and prev[3] - prev[1] < 0.7 * (cur[3] - cur[1])
         exclaimed = bool(re.search(r"[！？!?]$", columns[k - 1][0].strip())) and cur[1] - prev[1] > 0.8 * ch and prev[0] - cur[2] > 0.9 * width
-        if apart or stepped or detached or interjection or exclaimed:
+        gaps = sorted(max(0.0, boxes[n - 1][0] - boxes[n][2]) for n in range(1, len(boxes)) if n != k)
+        spacing = gaps[len(gaps) // 2] if len(gaps) >= 3 else 0.0
+        gap = prev[0] - cur[2]
+        clear = spacing > 0 and gap > 2.5 * spacing and gap > 1.2 * width and gap > 3.0 * ch  # a paragraph break
+        if apart or stepped or detached or interjection or exclaimed or clear:
             groups.append([k])
         else:
             groups[-1].append(k)

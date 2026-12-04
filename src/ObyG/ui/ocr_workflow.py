@@ -44,6 +44,7 @@ from ObyG.core.image_utils import (
     prepare_image_bytes,
 )
 from ObyG.core.furigana import strip_ruby
+from ObyG.ui.notify import notify_if_away
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
@@ -133,6 +134,7 @@ class OcrWorkflowMixin:
                 on_log=self.log,
                 on_progress_snapshot=self._on_runner_progress_snapshot,
                 on_page_completed=self._on_runner_page_completed,
+                on_page_started=self._on_runner_page_started,
                 on_complete=self._on_runner_complete,
                 on_fatal_error=self._on_runner_fatal_error,
                 checkpoint_file=checkpoint_file,
@@ -142,6 +144,8 @@ class OcrWorkflowMixin:
                 clear_on_complete=False,
             )
             self.batch_runner.start()
+            if hasattr(self, "_sync_page_nav"):
+                self._sync_page_nav()  # no page switching while the batch runs
         except Exception as e:
             self.log(f"FATAL ERROR: {e}")
             self.reset_ui_after_ocr_fail()
@@ -221,6 +225,10 @@ class OcrWorkflowMixin:
 
         return items
 
+    def _on_runner_page_started(self, task) -> None:
+        if hasattr(self, "_follow_processing"):
+            self.after(0, lambda index=task.page_index: self._follow_processing(index))
+
     def _on_runner_page_completed(self, result: PageResult):
         def _store():
             self.ocr_results[result.page_index] = result.items
@@ -245,6 +253,8 @@ class OcrWorkflowMixin:
 
     def _on_runner_complete(self, results: dict[int, PageResult]):
         def _finish():
+            if isinstance(self, tk.Misc):
+                notify_if_away(self)  # before anything of ours takes the focus
             for idx, res in results.items():
                 self.ocr_results[idx] = res.items
                 self.original_ocr_results[idx] = copy.deepcopy(res.items)
@@ -271,6 +281,8 @@ class OcrWorkflowMixin:
         self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
         self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
         self._set_stop_button("disabled")
+        if hasattr(self, "_sync_page_nav"):
+            self._sync_page_nav()
 
     def _set_stop_button(self, state: str) -> None:
         button = self.__dict__.get("btn_stop")
