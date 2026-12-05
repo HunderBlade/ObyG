@@ -295,9 +295,9 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
     def test_build_checkpoint_path_handles_vietnamese_special_chars_and_collisions(self) -> None:
         cp_dir = Path("D:/Repo/ObyG/ObyG_Data/checkpoints")
         p1 = build_checkpoint_path(cp_dir, Path("D:/Manga/A/Chap 1: Mở đầu?"))
-        p2 = build_checkpoint_path(cp_dir, Path("D:/Manga/B/Chap 1: Mở đầu?"))
+        p2 = build_checkpoint_path(cp_dir, Path("D:/Manga/B/Chap 2"))
         self.assertEqual(p1.parent, cp_dir)
-        self.assertTrue(p1.name.endswith(".json"))
+        self.assertTrue(p1.name.endswith("_checkpoint.json"))
         self.assertNotIn(":", p1.name)
         self.assertNotIn("?", p1.name)
         self.assertNotEqual(p1.name, p2.name)

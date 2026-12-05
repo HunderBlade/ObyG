@@ -169,8 +169,18 @@ class PreviewCropMixin:
         (x, y), (w, h) = self.preview_meta["offset"], self.preview_meta["displayed_size"]
         return (x, y, x + w, y + h)
 
+    def _cancel_tile_smooth_timer(self) -> None:
+        timer = self.__dict__.get("_tile_smooth_timer")
+        if timer is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(timer)
+            except (tk.TclError, ValueError):
+                pass
+        self._tile_smooth_timer = None
+
     def _render_tile(self, resample=Image.Resampling.BILINEAR) -> None:
         self._tile_timer = None
+        self._cancel_tile_smooth_timer()
         meta = self.__dict__.get("preview_meta") or {}
         source = self.__dict__.get("_preview_src")
         if not meta or source is None or self.__dict__.get("_preview_canvas_img_id") is None:
@@ -195,12 +205,17 @@ class PreviewCropMixin:
         self._overlay_render_key = None
         if self.__dict__.get("is_edit_mode"):
             self.refresh_preview_overlay(scroll_to_selected=False)
+        if resample != Image.Resampling.LANCZOS and hasattr(self, "after"):
+            self._tile_smooth_timer = self.after(
+                SMOOTH_RERENDER_MS, lambda: self._render_tile(Image.Resampling.LANCZOS)
+            )
 
     def _on_view_changed(self) -> None:
         """After panning or scrolling a very large page, draw the newly visible part."""
         tile = self.__dict__.get("_tile")
         if tile is None or self.__dict__.get("_tile_timer") is not None:
             return
+        self._cancel_tile_smooth_timer()
         canvas, (off_x, off_y), (width, height) = self.img_canvas, self.preview_meta["offset"], self.preview_meta["displayed_size"]
         left, top = max(0, canvas.canvasx(0) - off_x), max(0, canvas.canvasy(0) - off_y)
         right = min(width, canvas.canvasx(0) - off_x + canvas.winfo_width())
@@ -233,6 +248,7 @@ class PreviewCropMixin:
         if not self.image_files:
             return
         self._cancel_overlay_debounce()
+        self._cancel_tile_smooth_timer()
         self._overlay_render_key = None
         img_path = self.image_files[index]
         self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}  ▾")

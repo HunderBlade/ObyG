@@ -25,6 +25,7 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
+from ObyG.core.furigana import strip_ruby
 from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message, format_friendly_api_error
 
 
@@ -190,6 +191,7 @@ class OcrBatchRunner:
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
             use_marks=bool(cfg.use_marks),
             use_furigana=bool(cfg.use_furigana),
+            export_furigana=bool(cfg.export_furigana),
         )
 
     def _log(self, msg: str) -> None:
@@ -326,7 +328,11 @@ class OcrBatchRunner:
         """Append contiguous completed pages starting at _next_flush_index (caller holds _lock)."""
         while self._next_flush_index in self._results:
             res = self._results[self._next_flush_index]
-            plain_text = "\n".join(item["text"] for item in res.items)
+            export_ruby = self._config.export_furigana
+            plain_text = "\n".join(
+                str(item["text"]) if export_ruby else strip_ruby(str(item["text"]))
+                for item in res.items
+            )
             with open(self._output_file, "a", encoding="utf-8") as out:
                 out.write(f"/{res.filename}\n{plain_text}\n\n")
             self._next_flush_index += 1
@@ -349,6 +355,7 @@ class OcrBatchRunner:
         self._done_event.set()
 
     def _worker_loop(self) -> None:
+        in_flight_active = False
         try:
             while True:
                 self._pause_event.wait()
@@ -362,6 +369,7 @@ class OcrBatchRunner:
                         return
                     task = self._pending.popleft()
                     self._in_flight_count += 1
+                    in_flight_active = True
                     cfg_snapshot = self._config
 
                 if self._on_page_started is not None:
@@ -429,6 +437,7 @@ class OcrBatchRunner:
 
                 with self._lock:
                     self._in_flight_count -= 1
+                    in_flight_active = False
                     if self._fatal_error is not None or self._stopped:
                         return
                     self._results[task.page_index] = result
@@ -510,5 +519,5 @@ class OcrBatchRunner:
         finally:
             with self._lock:
                 self._live_workers = max(0, self._live_workers - 1)
-                if self._in_flight_count > 0 and self._fatal_error is not None:
+                if in_flight_active:
                     self._in_flight_count = max(0, self._in_flight_count - 1)

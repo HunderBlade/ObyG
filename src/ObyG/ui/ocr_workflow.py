@@ -230,9 +230,14 @@ class OcrWorkflowMixin:
             self.after(0, lambda index=task.page_index: self._follow_processing(index))
 
     def _on_runner_page_completed(self, result: PageResult):
+        runner = self.batch_runner
+
         def _store():
+            if not self.is_running or self.batch_runner is not runner:
+                return
             self.ocr_results[result.page_index] = result.items
             self.original_ocr_results[result.page_index] = copy.deepcopy(result.items)
+
         self.after(0, _store)
 
     def _on_runner_progress_snapshot(self, snap: ProgressSnapshot):
@@ -252,7 +257,11 @@ class OcrWorkflowMixin:
         self.after(0, _update)
 
     def _on_runner_complete(self, results: dict[int, PageResult]):
+        runner = self.batch_runner
+
         def _finish():
+            if not self.is_running or self.batch_runner is not runner:
+                return
             if isinstance(self, tk.Misc):
                 notify_if_away(self)  # before anything of ours takes the focus
             for idx, res in results.items():

@@ -41,6 +41,17 @@ def draw_boxes_on_thumbnail(thumb: Image.Image, items: list | None) -> Image.Ima
     return thumb
 
 
+def _scroll_listing_to(listing, top: float) -> None:
+    try:
+        if not listing.winfo_exists():
+            return
+        canvas = getattr(listing, "_parent_canvas", None)
+        if canvas is not None:
+            canvas.yview_moveto(top)
+    except (AttributeError, tk.TclError):
+        pass
+
+
 class PagePickerMixin:
     """Mixin adding the page picker window."""
 
@@ -75,7 +86,7 @@ class PagePickerMixin:
             ).pack(fill="x", pady=2)
         if scrolls:  # start with the current page in the middle of the list
             top = max(0, self.current_img_index - PAGE_MENU_ROWS // 2) / count
-            popup.after(30, lambda: listing.winfo_exists() and listing._parent_canvas.yview_moveto(top))
+            popup.after(30, lambda: _scroll_listing_to(listing, top))
 
         def thumbnails() -> None:
             self._close_page_menu()

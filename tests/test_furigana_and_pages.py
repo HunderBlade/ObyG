@@ -71,13 +71,17 @@ class TestFuriganaInOcr(unittest.TestCase):
 
 
 class TestFuriganaConfig(unittest.TestCase):
-    def test_defaults_off_and_persists(self) -> None:
+    def test_defaults_and_persists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(json.dumps({"api_key": "k"}), encoding="utf-8")
-            self.assertFalse(load_config(path).use_furigana)
-            save_config(path, AppConfig(api_key="k", use_furigana=True))
-            self.assertTrue(load_config(path).use_furigana)
+            loaded = load_config(path)
+            self.assertTrue(loaded.use_furigana)
+            self.assertFalse(loaded.export_furigana)
+            save_config(path, AppConfig(api_key="k", use_furigana=True, export_furigana=True))
+            reloaded = load_config(path)
+            self.assertTrue(reloaded.use_furigana)
+            self.assertTrue(reloaded.export_furigana)
 
 
 class _Pages(PreviewCropMixin):

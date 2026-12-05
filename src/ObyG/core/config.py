@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,7 +70,8 @@ class AppConfig:
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
     use_marks: bool = True
-    use_furigana: bool = False
+    use_furigana: bool = True
+    export_furigana: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,8 @@ class RuntimeBatchConfig:
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
     use_marks: bool = True
-    use_furigana: bool = False
+    use_furigana: bool = True
+    export_furigana: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,8 @@ def load_config(
         api_mode=api_mode,
         prompt_mode=prompt_mode,
         use_marks=data.get("use_marks") is not False,
-        use_furigana=data.get("use_furigana") is True,
+        use_furigana=data.get("use_furigana") is not False,
+        export_furigana=data.get("export_furigana") is True,
     )
 
 
@@ -207,6 +209,7 @@ def save_config(
         "num_threads": normalize_num_threads(config.num_threads),
         "use_marks": bool(config.use_marks),
         "use_furigana": bool(config.use_furigana),
+        "export_furigana": bool(config.export_furigana),
     }
     try:
         config_file.parent.mkdir(parents=True, exist_ok=True)
@@ -309,11 +312,9 @@ def clear_checkpoint(
 
 
 def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:
-    """Build project-scoped checkpoint path <slug>_<hash8>.json from chapter_dir."""
-    resolved = os.path.normcase(str(Path(chapter_dir).resolve()))
-    hash8 = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+    """Build project-scoped checkpoint path <slug>_checkpoint.json from chapter_dir."""
     raw_name = Path(chapter_dir).name.strip()
     slug = re.sub(r'[<>:"/\\|?*\s]+', "_", raw_name).strip("._")[:40]
     if not slug:
         slug = "root"
-    return Path(checkpoints_dir) / f"{slug}_{hash8}.json"
+    return Path(checkpoints_dir) / f"{slug}_checkpoint.json"

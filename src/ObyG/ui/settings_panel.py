@@ -313,8 +313,22 @@ class SettingsPanelMixin:
             checkbox_width=18,
             checkbox_height=18,
         )
-        self.check_use_marks.grid(row=4, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="w")
+        self.check_use_marks.grid(row=4, column=0, columnspan=3, padx=15, pady=(0, 6), sticky="w")
         self.check_use_marks.select()
+
+        self.check_export_furigana = ctk.CTkCheckBox(
+            self.frame_options,
+            text="Xuất file .txt kèm furigana (漢字《かんじ》)",
+            font=(FONT_FAMILY_UI, 12),
+            text_color=TEXT_MAIN,
+            fg_color=BTN_PRIMARY,
+            hover_color=BTN_HOVER,
+            border_color=BORDER,
+            corner_radius=CORNER,
+            checkbox_width=18,
+            checkbox_height=18,
+        )
+        self.check_export_furigana.grid(row=5, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="w")
 
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
@@ -467,7 +481,7 @@ class SettingsPanelMixin:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
-        for name in ("check_use_marks",):
+        for name in ("check_use_marks", "check_export_furigana"):
             check = self.__dict__.get(name)
             if check is not None:
                 check.configure(state=state)
@@ -478,6 +492,10 @@ class SettingsPanelMixin:
 
     def _use_furigana_selected(self) -> bool:
         return True  # readings are always asked for; the ふりがな button decides whether they are shown and saved
+
+    def _export_furigana_selected(self) -> bool:
+        check = self.__dict__.get("check_export_furigana")
+        return False if check is None else bool(check.get())
 
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
@@ -496,6 +514,7 @@ class SettingsPanelMixin:
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             use_marks=self._use_marks_selected(),
             use_furigana=self._use_furigana_selected(),
+            export_furigana=self._export_furigana_selected(),
         )
 
     def toggle_pause(self):
@@ -625,6 +644,9 @@ class SettingsPanelMixin:
         check = self.__dict__.get("check_use_marks")
         if check is not None:
             check.select() if cfg.use_marks else check.deselect()
+        export_check = self.__dict__.get("check_export_furigana")
+        if export_check is not None:
+            export_check.select() if cfg.export_furigana else export_check.deselect()
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 
@@ -638,6 +660,7 @@ class SettingsPanelMixin:
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             use_marks=self._use_marks_selected(),
             use_furigana=self._use_furigana_selected(),
+            export_furigana=self._export_furigana_selected(),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 

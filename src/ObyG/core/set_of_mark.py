@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -20,8 +21,15 @@ from ObyG.core import furigana
 from ObyG.core import reading_layout as layout
 from ObyG.core import text_boxes as tb
 from ObyG.core.config import PROMPT_MODE_MANGA_JP_EN, normalize_prompt_mode
-from ObyG.core.image_utils import _load_overlay_font, prepare_image_bytes
-from ObyG.core.prompts import RUBY_PROMPT, SOM_PROMPT, SomOcrItem, SomRubyOcrItem, parse_ocr_response_items
+from ObyG.core.image_utils import _load_overlay_font, get_mime_type
+from ObyG.core.prompts import (
+    RUBY_PROMPT,
+    SOM_PROMPT,
+    SomOcrItem,
+    SomRubyOcrItem,
+    _clean_ocr_text_value,
+    parse_ocr_response_items,
+)
 
 SPIKE_BLACKNESS = 0.1         # an oversized mark paler than this in true black is a burst, not a character
 MARKED_IMAGE_SIDE = 1200      # shortest side of the numbered copy sent to the model
@@ -37,6 +45,7 @@ class _Page:
     small: list[int]
     chains: dict[int, int]        # index in rects -> number of dots, for candidates that are dotted lines
     glued: set[int] = field(default_factory=set)  # candidates cut off a stepped one that still hold 2+ columns
+    wide_chains: list | None = None
 
 
 @dataclass
@@ -55,6 +64,13 @@ class OcrRequest:
 def marks_supported(prompt_mode: str) -> bool:
     """Marks are built for Japanese vertical lettering; other prompt modes keep the plain request."""
     return tb.ink_refine_available() and normalize_prompt_mode(prompt_mode) == PROMPT_MODE_MANGA_JP_EN
+
+
+def _wide_dot_chains(page: _Page) -> list:
+    """Cached dot-chain detection at 2*ch scale (used across multiple blocks per page)."""
+    if page.wide_chains is None:
+        page.wide_chains = find_dot_chains(page.gray, 2 * page.ch)
+    return page.wide_chains
 
 
 # ---------------------------------------------------------------------------
@@ -281,28 +297,59 @@ def build_request(image_path: Any, target_size: int, furigana: bool = False) -> 
     """Prepare the two-image request for a page, or None when no candidate column was found."""
     from google.genai import types
 
-    page = find_columns(tb.load_gray(image_path))
+    with Image.open(image_path) as raw:
+        img = ImageOps.exif_transpose(raw)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(bg, rgba)
+        rgb_img = img.convert("RGB")
+
+    w, h = rgb_img.size
+    gray_img = rgb_img.convert("L")
+    if w * h > tb.MAX_WORK_PIXELS:
+        scale = (tb.MAX_WORK_PIXELS / float(w * h)) ** 0.5
+        gray_img = gray_img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.BILINEAR)
+    gray = tb.np.asarray(gray_img, dtype=tb.np.uint8)
+
+    page = find_columns(gray)
     if not page.rects:
         return None
-    with Image.open(image_path) as raw:
-        img = ImageOps.exif_transpose(raw).convert("RGB")
-    if img.size != (page.gray.shape[1], page.gray.shape[0]):  # load_gray downscales enormous pages
-        img = img.resize((page.gray.shape[1], page.gray.shape[0]), Image.Resampling.BILINEAR)
-    buf = io.BytesIO()
-    draw_marks(img, page.rects).save(buf, format="PNG")
-    clean, mime = prepare_image_bytes(image_path, target_size)
+
+    marked_src = rgb_img
+    if marked_src.size != (page.gray.shape[1], page.gray.shape[0]):
+        marked_src = marked_src.resize((page.gray.shape[1], page.gray.shape[0]), Image.Resampling.BILINEAR)
+    marked_buf = io.BytesIO()
+    draw_marks(marked_src, page.rects).save(marked_buf, format="JPEG", quality=90, subsampling=0, optimize=True)
+
+    if min(w, h) <= target_size:
+        with open(image_path, "rb") as f:
+            clean = f.read()
+        mime = get_mime_type(Path(image_path))
+    else:
+        c_scale = target_size / float(min(w, h))
+        clean_img = rgb_img.resize(
+            (max(1, int(round(w * c_scale))), max(1, int(round(h * c_scale)))),
+            Image.Resampling.LANCZOS,
+        )
+        clean_buf = io.BytesIO()
+        clean_img.save(clean_buf, format="JPEG", quality=92, subsampling=0, optimize=True)
+        clean, mime = clean_buf.getvalue(), "image/jpeg"
+
     contents = [
         "IMAGE 1 (clean page):",
         types.Part.from_bytes(data=clean, mime_type=mime),
         "IMAGE 2 (marked page):",
-        types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png"),
+        types.Part.from_bytes(data=marked_buf.getvalue(), mime_type="image/jpeg"),
         SOM_PROMPT + (RUBY_PROMPT if furigana else ""),
     ]
     return OcrRequest(contents, list[SomRubyOcrItem] if furigana else list[SomOcrItem], page)
 
 
-def save_raw_response(debug_dir: Any, image_path: Any, raw_text: str) -> None:
-    """Keep the model's raw answer per page so box problems can be diagnosed without another API call."""
+def save_raw_response(debug_dir: Any, image_path: Any, raw_text: str, *, force: bool = False) -> None:
+    """Keep the model's raw answer per page when OBYG_DEBUG=1 is set (or force=True)."""
+    if not force and os.environ.get("OBYG_DEBUG", "").strip().lower() not in ("1", "true", "yes"):
+        return
     try:
         folder = Path(debug_dir) / Path(image_path).parent.name
         folder.mkdir(parents=True, exist_ok=True)
@@ -746,7 +793,7 @@ def _dots_in_box(box: tuple, text: str, guess: tuple | None, page: _Page) -> tup
         return box
     chains = [page.rects[i] for i in page.chains if tb._inter(page.rects[i], guess) >= 0.8 * _area(page.rects[i])]
     if not chains:  # shouted pauses are drawn with dots larger than ordinary characters' dots
-        chains = [c[:4] for c in find_dot_chains(page.gray, 2 * page.ch) if tb._inter(c[:4], guess) >= 0.8 * _area(c[:4])]
+        chains = [c[:4] for c in _wide_dot_chains(page) if tb._inter(c[:4], guess) >= 0.8 * _area(c[:4])]
     letters = len(re.sub(r"[…‥・.\s]", "", text))
     if chains and 1 <= letters <= 3 and _LEADING_DOTS.search(text):
         dots = max(chains, key=lambda r: r[3] - r[1])
@@ -836,6 +883,7 @@ class _Block:
     columns: list                            # [(text, [rect indices])] as the model listed them
     box_2d: list[int] | None = None          # set when the box is already final
     keep_guess: bool = False                 # the guess covers text the marks cannot
+    ruby: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _near(a: tuple, b: tuple, reach: float) -> bool:
@@ -1071,7 +1119,16 @@ def _with_loose_dots(block: _Block, parts: list[tuple[str, list]], page: _Page) 
         nearest = min(range(len(parts)), key=lambda n: tb._rect_gap(loose, _union_all(parts[n][1])))
         if loose in chains or tb._rect_gap(loose, _union_all(parts[nearest][1])) <= 3.0 * page.ch:
             parts[nearest][1].append(loose)
-    return [_Block(text, None, rects, []) for text, rects in parts]
+    remaining = list(block.ruby)
+    out: list[_Block] = []
+    for text, rects in parts:
+        part_ruby: list[tuple[str, str]] = []
+        for pair in list(remaining):
+            if pair[0] in text:
+                part_ruby.append(pair)
+                remaining.remove(pair)
+        out.append(_Block(text, None, rects, [], ruby=part_ruby))
+    return out
 
 
 def _iou(a: tuple, b: tuple) -> float:
@@ -1267,7 +1324,7 @@ def _dots_read_off_art(selected: list[int], guess: tuple | None, page: _Page) ->
         return False
     if not any(page.rects[i][2] - page.rects[i][0] > 1.2 * page.ch for i in selected):
         return False
-    return not any(tb._inter(d[:4], guess) >= 0.8 * _area(d[:4]) for d in find_dot_chains(page.gray, 2 * page.ch))
+    return not any(tb._inter(d[:4], guess) >= 0.8 * _area(d[:4]) for d in _wide_dot_chains(page))
 
 
 def _follow_dot_tail(box: tuple, text: str, page: _Page) -> tuple:
@@ -1524,7 +1581,7 @@ def _join_repeated(blocks: list, page: _Page) -> list:
             same = next((k for k in range(min(len(prev.text), len(block.text) - 1), 2, -1) if prev.text.endswith(block.text[:k])), 0)
             if same and tb._rect_gap(a, b) <= 1.5 * page.ch and abs(a[1] - b[1]) <= page.ch:
                 guess = tb._union(prev.guess, block.guess) if prev.guess and block.guess else None
-                result[-1] = _Block(prev.text + block.text[same:], guess, prev.rects + block.rects, [])
+                result[-1] = _Block(prev.text + block.text[same:], guess, prev.rects + block.rects, [], ruby=prev.ruby + block.ruby)
                 continue
         result.append(block)
     return result
@@ -1633,8 +1690,16 @@ def _missing_ellipses(selected: list[int], dotted: list[int], page: _Page) -> tu
     return before, after
 
 
+def _is_latin_block(text: str) -> bool:
+    """True when the block is mostly ASCII Latin letters (English multi-line dialogue)."""
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(c.isascii() for c in letters) >= 0.7 * len(letters)
+
+
 def _is_horizontal(block: _Block) -> bool:
-    """Lettering the model boxed as a wide band, or read a character at a time: not vertical columns."""
+    """Lettering the model boxed as a wide band, read a character at a time, or Latin horizontal lines."""
+    if _is_latin_block(block.text):
+        return True
     if block.guess is not None and block.guess[2] - block.guess[0] > 2.5 * (block.guess[3] - block.guess[1]):
         return True
     single = sum(1 for text, _ in block.columns if tb._text_len(text) <= 1)
@@ -1750,6 +1815,8 @@ def _after_comma(first: _Block, second: _Block, page: _Page) -> bool:
 def _mergeable(first: _Block, second: _Block, panels: list, page: _Page) -> bool:
     if not first.rects or not second.rects or first.box_2d or second.box_2d:
         return False
+    if _is_latin_block(first.text) or _is_latin_block(second.text):
+        return False
     if _DOTS_ONLY.match(first.text) or _DOTS_ONLY.match(second.text):
         return False
     if layout.panel_index(panels, _union_all(first.rects)) != layout.panel_index(panels, _union_all(second.rects)):
@@ -1783,6 +1850,7 @@ def _merge_blocks(blocks: list[_Block], panels: list, page: _Page) -> list[_Bloc
                 blocks[i] = _Block(
                     first.text + second.text, guess, first.rects + second.rects, [],
                     keep_guess=display or first.keep_guess or second.keep_guess,
+                    ruby=first.ruby + second.ruby,
                 )
                 del blocks[j]
                 changed = True
@@ -1816,7 +1884,7 @@ def _choose_text(text: str, columns: list) -> str:
 
 def _in_reading_order(text: str, columns: list, page: _Page) -> tuple[str, list]:
     """Put side-by-side vertical columns right to left when the model listed them out of order."""
-    if len(columns) < 2 or not all(marks for _, marks in columns):
+    if _is_latin_block(text) or len(columns) < 2 or not all(marks for _, marks in columns):
         return text, columns
     boxes = [max((page.rects[i] for i in marks), key=_area) for _, marks in columns]
     if any(b[2] - b[0] < 0.5 * page.ch for b in boxes):
@@ -1888,6 +1956,9 @@ def _absorb_echoes(blocks: list, page: "_Page") -> list:
             kept.append(block)
             continue
         host.rects = host.rects + [r for r in block.rects if r not in host.rects]
+        for pair in block.ruby:
+            if pair not in host.ruby:
+                host.ruby.append(pair)
         if host.guess is not None and block.guess is not None:
             host.guess = tb._union(host.guess, block.guess)
     return kept
@@ -1968,9 +2039,9 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
     decides boxes, where utterances split or join (from column distance) and the panel reading order."""
     parsed, _ = parse_ocr_response_items(raw_text)
     extras = _read_extras(raw_text)
-    extras += [([], False, [])] * (len(parsed) - len(extras))   # (marks, dropped, columns)
+    extras += [([], False, [], [])] * (len(parsed) - len(extras))   # (marks, dropped, columns, ruby)
     H, W = page.gray.shape
-    for k, (entry, (marks, dropped, columns)) in enumerate(zip(parsed, extras)):
+    for k, (entry, (marks, dropped, columns, entry_ruby)) in enumerate(zip(parsed, extras)):
         text = entry["text"].strip()
         if dropped and (
             _POLITE_END.search(text)  # a handwritten remark flagged as incidental
@@ -1979,9 +2050,9 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             or (tb._text_len(text) <= 4 and any(1 <= m <= len(page.rects) for m in marks)
                 and _framed_label(_union_all([page.rects[m - 1] for m in marks if 1 <= m <= len(page.rects)]), page))
         ):
-            extras[k] = (marks, False, columns)
+            extras[k] = (marks, False, columns, entry_ruby)
     claimed = {
-        m - 1 for entry, (marks, dropped, _) in zip(parsed, extras)
+        m - 1 for entry, (marks, dropped, _, _) in zip(parsed, extras)
         if not dropped and not _LONE_KANA.match(entry["text"].strip())
         for m in marks if 1 <= m <= len(page.rects)
         # a dotted line named for a text without dots stays free for the block it belongs to
@@ -1998,17 +2069,18 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         x2, y2 = min(float(W), r[2] + pad), min(float(H), r[3] + pad)
         return [round(y1 / H * 1000), round(x1 / W * 1000), round(y2 / H * 1000), round(x2 / W * 1000)]
 
-    for entry, (marks, dropped, entry_columns) in zip(parsed, extras):
+    for entry, (marks, dropped, entry_columns, entry_ruby) in zip(parsed, extras):
         if dropped or _SCRAWLED_SYMBOLS.match(entry["text"]):  # sound effects, writing on drawn objects
             continue
         entry_columns = _columns_in_text_order(entry_columns, entry["text"], page.rects)
         text = strip_leaked_mark_number(collapse_letter_spacing(_choose_text(entry["text"], entry_columns)))
         if _LATIN_PREFIX.match(text) and len(re.sub(r"\s+", "", _LATIN_PREFIX.sub("", text))) >= 3:
             text = re.sub(r"\s+", "", _LATIN_PREFIX.sub("", text))
-        if _SCRIBBLE.match(text.strip()) or _LONE_KANA.match(text) or _DIGITS_ONLY.match(text) or _LONE_SMALL_KANA.match(re.sub(r"\s+", "", text)):  # scores, page numbers and other figures drawn into the art
+        guess = _px(entry["box_2d"], W, H) if entry["box_2d"] is not None else None
+        is_margin_digits = _DIGITS_ONLY.match(text) and (guess is None or guess[1] < 0.06 * H or guess[3] > 0.94 * H)
+        if _SCRIBBLE.match(text.strip()) or _LONE_KANA.match(text) or is_margin_digits or _LONE_SMALL_KANA.match(re.sub(r"\s+", "", text)):  # scores, page numbers and other figures drawn into the art
             continue
         selected = [m - 1 for m in marks if 1 <= m <= len(page.rects)]
-        guess = _px(entry["box_2d"], W, H) if entry["box_2d"] is not None else None
         columns = [(t, [m - 1 for m in ms if 1 <= m <= len(page.rects)]) for ms, t in entry_columns]
 
         if _DOTS_ONLY.match(text):
@@ -2046,7 +2118,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             claimed.update(selected)
         if not selected:  # nothing usable: fall back to Gemini's own box
             has_invalid = has_invalid or guess is None
-            blocks.append(_Block(text, guess, [], []))
+            blocks.append(_Block(text, guess, [], [], ruby=list(entry_ruby)))
             continue
         text, columns = _in_reading_order(text, [(t, [i for i in ms if i in selected]) for t, ms in columns], page) \
             if all(any(i in selected for i in ms) for _, ms in columns) else (text, columns)
@@ -2054,7 +2126,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         extra += _covered_columns(selected + extra, guess, page, claimed | set(extra))
         extra += _side_dots(selected + extra, text, page, claimed | set(extra))
         claimed.update(extra)
-        block = _Block(text, guess, [page.rects[i] for i in selected + extra], columns)
+        block = _Block(text, guess, [page.rects[i] for i in selected + extra], columns, ruby=list(entry_ruby))
         dotted = [i for i in selected if i in page.chains]
         if dotted and guess is not None and not any(tb._inter(page.rects[i], guess) for i in selected if i not in page.chains):
             # every non-dot mark misses Gemini's box: the lettering itself is invisible to the detector
@@ -2155,7 +2227,10 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         if not swapped:
             break
     ordered = [items[i] for i in order]
-    _annotate_furigana(ordered, raw_text)
+    for idx, item in zip(order, ordered):
+        pairs = blocks[idx].ruby if idx < len(blocks) else []
+        if pairs:
+            item["text"] = furigana.annotate(item["text"], list(pairs))
     return ordered, has_invalid
 
 
@@ -2175,8 +2250,8 @@ def _annotate_furigana(items: list[dict[str, Any]], raw_text: str) -> None:
             item["text"] = furigana.annotate(item["text"], pairs)
 
 
-def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[int], str]]]]:
-    """(marks, dropped, columns) for every element that parse_ocr_response_items keeps, in the same order."""
+def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[int], str]], list[tuple[str, str]]]]:
+    """(marks, dropped, columns, ruby) for every element that parse_ocr_response_items keeps, in the same order."""
     cleaned = (raw_text or "").strip().replace("\x00", "")
     cleaned = re.sub(r"^```json\s*|\s*```$", "", cleaned, flags=re.MULTILINE).strip()
     try:
@@ -2193,7 +2268,7 @@ def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[i
     for elem in data:
         if not isinstance(elem, dict) or "text" not in elem:
             continue
-        if not parse_ocr_response_items(json.dumps([elem]))[0]:
+        if not _clean_ocr_text_value(elem.get("text")):
             continue
         columns = [
             (ints(c.get("marks")), str(c.get("text", "")).strip())
@@ -2204,5 +2279,6 @@ def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[i
         value = str(elem.get("text", ""))
         rest = _LATIN_PREFIX.sub("", value)
         spoken = bool(_SPOKEN.search(value)) or (rest != value and len(rest.replace(" ", "")) >= 3)
-        extras.append((marks, elem.get("sfx") is True or (elem.get("incidental") is True and not spoken), columns))
+        ruby = furigana.clean_pairs(elem.get("ruby"))
+        extras.append((marks, elem.get("sfx") is True or (elem.get("incidental") is True and not spoken), columns, ruby))
     return extras

@@ -98,7 +98,7 @@ def clean_pairs(raw: Iterable[Any]) -> list[tuple[str, str]]:
         if not isinstance(entry, dict):
             continue
         base, reading = str(entry.get("base", "")).strip(), str(entry.get("reading", "")).strip()
-        printed = re.search(f"{_KANJI}|[0-9０-９A-Za-z]", base)  # kana never carries furigana here
+        printed = re.search(rf"{_KANJI}|[\u3040-\u309f\u30a0-\u30ff]|[0-9０-９A-Za-z]", base)
         if base and reading and printed and base != reading and not re.search(r"[《》｜|]", base + reading):
             pairs.append((base, reading))
     return pairs

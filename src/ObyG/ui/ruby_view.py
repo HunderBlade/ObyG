@@ -43,8 +43,11 @@ class RubyViewMixin:
         return store.restore(items) if store else items
 
     def _export_results(self) -> dict:
-        """What gets saved follows the furigana button: on writes 漢字《かんじ》, off writes plain text."""
-        if self.__dict__.get("ruby_view_visible"):
+        """What gets saved follows the furigana button or export setting: on writes 漢字《かんじ》, off writes plain text."""
+        export_ruby = bool(self.__dict__.get("ruby_view_visible")) or (
+            hasattr(self, "_export_furigana_selected") and bool(self._export_furigana_selected())
+        )
+        if export_ruby:
             return {page: self._with_furigana(page, items) for page, items in self.ocr_results.items()}
         return {
             page: [{**item, "text": strip_ruby(str(item.get("text", "")))} for item in items]
@@ -103,7 +106,12 @@ class RubyViewMixin:
             return
         canvas = self.ruby_canvas
         scale = float(ctk.ScalingTracker.get_widget_scaling(self))
-        fonts = {size: tkfont.Font(family=RUBY_FAMILY, size=-int(round(size * scale))) for size in (BASE_SIZE, READING_SIZE, NUMBER_SIZE)}
+        cached_fonts = self.__dict__.get("_ruby_font_cache")
+        if cached_fonts is not None and cached_fonts[0] == scale:
+            fonts = cached_fonts[1]
+        else:
+            fonts = {size: tkfont.Font(family=RUBY_FAMILY, size=-int(round(size * scale))) for size in (BASE_SIZE, READING_SIZE, NUMBER_SIZE)}
+            self._ruby_font_cache = (scale, fonts)
         base, reading, number = fonts[BASE_SIZE], fonts[READING_SIZE], fonts[NUMBER_SIZE]
         self._ruby_fonts = fonts  # keep the Tk fonts alive while the canvas uses them
         canvas.delete("all")
