@@ -107,8 +107,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          $pyproject = Get-Content -Raw pyproject.toml
+          $version = "0.1.0"
+          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          }
           git tag -f latest $env:GITHUB_SHA
-          git push -f origin refs/tags/latest
+          git tag -f "v$version" $env:GITHUB_SHA
+          git push -f origin refs/tags/latest "refs/tags/v$version"
 
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $commitMsg = (git log -1 --pretty=%s).Trim()

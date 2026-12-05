@@ -28,6 +28,7 @@ chapter_ocr.txt
 .env.*
 
 # Internal specs & agent artifacts
+.planning/
 specs/
 .specs
 .specs/
