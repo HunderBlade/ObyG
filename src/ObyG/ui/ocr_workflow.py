@@ -38,6 +38,8 @@ from ObyG.core.gemini_client import (
 )
 from ObyG.core.image_utils import (
     OCR_TARGET_SIZE,
+    build_page_checkpoint_keys,
+    common_image_root,
     enlarge_small_crop,
     normalize_crop_box_to_box_2d,
     prepare_cropped_image_bytes,
@@ -56,6 +58,33 @@ from ObyG.core.prompts import (
     parse_ocr_response_texts,
 )
 from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
+
+
+def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
+    """Execute one Gemini generate_content request, translating fatal errors and rejecting blank text."""
+    config_kwargs = {
+        "temperature": 0.0,
+        "response_mime_type": "application/json",
+        "response_schema": schema,
+        "safety_settings": SAFETY_SETTINGS,
+    }
+    thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
+    if thinking_kwargs:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+    try:
+        response = client.models.generate_content(
+            model=cfg.model,
+            contents=contents,
+            config=types.GenerateContentConfig(**config_kwargs),
+        )
+    except Exception as exc:
+        if is_fatal_api_error(exc):
+            raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
+        raise
+    raw_text = getattr(response, "text", None) or ""
+    if not raw_text.strip():
+        raise ValueError("Empty response from Gemini")
+    return raw_text
 
 
 class OcrWorkflowMixin:
@@ -82,12 +111,13 @@ class OcrWorkflowMixin:
                 return
 
         self._clear_edit_histories()
-        checkpoint_file = build_checkpoint_path(CHECKPOINTS_DIR, self.image_files[0].parent)
+        page_keys = build_page_checkpoint_keys(self.image_files)
+        checkpoint_file = build_checkpoint_path(CHECKPOINTS_DIR, common_image_root(self.image_files))
         self.active_checkpoint_file = checkpoint_file
         initial_completed_pages = None
         if checkpoint_file.exists():
             cp = load_checkpoint(checkpoint_file, on_error=self.log)
-            matched_count = sum(1 for p in self.image_files if p.name in cp.pages)
+            matched_count = sum(1 for key in page_keys if key in cp.pages)
             if matched_count > 0:
                 choice = messagebox.askyesnocancel(
                     "Phát hiện tiến trình cũ",
@@ -99,7 +129,7 @@ class OcrWorkflowMixin:
                 if choice is None:
                     return
                 if choice is True:
-                    initial_completed_pages = {p.name: cp.pages[p.name] for p in self.image_files if p.name in cp.pages}
+                    initial_completed_pages = {key: cp.pages[key] for key in page_keys if key in cp.pages}
                 else:
                     clear_checkpoint(checkpoint_file, on_error=self.log)
 
@@ -128,7 +158,7 @@ class OcrWorkflowMixin:
         try:
             self.batch_runner = OcrBatchRunner(
                 image_files=self.image_files,
-                output_file=self.output_file,
+                output_file=None,
                 initial_config=runtime_cfg,
                 ocr_page_fn=self._ocr_single_page,
                 on_log=self.log,
@@ -142,6 +172,7 @@ class OcrWorkflowMixin:
                 request_delay=REQUEST_DELAY,
                 max_retry_delay=MAX_RETRY_DELAY,
                 clear_on_complete=False,
+                page_keys=page_keys,
             )
             self.batch_runner.start()
             if hasattr(self, "_sync_page_nav"):
@@ -168,7 +199,7 @@ class OcrWorkflowMixin:
         """Return (contents, response_schema, parse) for a full-page call; parse(text) -> (items, has_invalid_box)."""
         if cfg.use_marks and marks_supported(cfg.prompt_mode):
             try:
-                request = build_request(image_path, OCR_TARGET_SIZE, furigana=cfg.use_furigana)
+                request = build_request(image_path, OCR_TARGET_SIZE, furigana=True)
             except Exception as exc:
                 request = None
                 if hasattr(self, "log"):
@@ -194,30 +225,10 @@ class OcrWorkflowMixin:
         contents, schema, parse = self._prepare_page_request(image_path, cfg)
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
-        config_kwargs = {
-            "temperature": 0.0,
-            "response_mime_type": "application/json",
-            "response_schema": schema,
-            "safety_settings": SAFETY_SETTINGS,
-        }
-        thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
-        if thinking_kwargs:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
-
         items: list[dict] = []
         for box_attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=cfg.model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(**config_kwargs),
-                )
-            except Exception as exc:
-                if is_fatal_api_error(exc):
-                    raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
-                raise
-
-            items, has_invalid_box = parse(response.text)
+            raw_text = _call_gemini(client, cfg, contents, schema)
+            items, has_invalid_box = parse(raw_text)
             if not items or not has_invalid_box:
                 break
             if box_attempt == 0 and hasattr(self, "log"):
@@ -473,7 +484,6 @@ class OcrWorkflowMixin:
             api_mode=base_cfg.api_mode,
             prompt_mode=base_cfg.prompt_mode,
             use_marks=base_cfg.use_marks,
-            use_furigana=base_cfg.use_furigana,
         )
         img_path = self.image_files[page_idx]
         self._set_reocr_busy(True)
@@ -486,45 +496,24 @@ class OcrWorkflowMixin:
                     img_bytes, mime_type = prepare_cropped_image_bytes(img_path, crop_box)
                     image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
                     region_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=True)
-                    if cfg.use_furigana:
+                    if marks_supported(cfg.prompt_mode):
                         region_prompt += REGION_RUBY_PROMPT
                     contents = [image_part, region_prompt]
-                    schema, parse = list[str], None
-                else:
-                    contents, schema, parse = self._prepare_page_request(img_path, cfg)
-                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
-                config_kwargs = {
-                    "temperature": 0.0,
-                    "response_mime_type": "application/json",
-                    "response_schema": schema,
-                    "safety_settings": SAFETY_SETTINGS,
-                }
-                thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
-                if thinking_kwargs:
-                    config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+                    client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
-                box_retried = False
                 for attempt in range(3):
                     try:
-                        response = client.models.generate_content(
-                            model=cfg.model,
-                            contents=contents,
-                            config=types.GenerateContentConfig(**config_kwargs),
-                        )
                         if crop_box is not None:
-                            raw_texts = parse_ocr_response_texts(response.text)
+                            raw_text = _call_gemini(client, cfg, contents, list[str])
+                            raw_texts = parse_ocr_response_texts(raw_text)
                             result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
                         else:
-                            items, has_invalid_box = parse(response.text)
-                            if items and has_invalid_box and not box_retried:
-                                box_retried = True
-                                continue
-                            result_items = items
+                            result_items = self._ocr_single_page(img_path, cfg)
                         last_exc = None
                         break
                     except Exception as exc:
                         last_exc = exc
-                        if is_fatal_api_error(exc) or attempt >= 2:
+                        if isinstance(exc, FatalOcrError) or is_fatal_api_error(exc) or attempt >= 2:
                             break
                         time.sleep(float(attempt + 1))
             except Exception as exc:

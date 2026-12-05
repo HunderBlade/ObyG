@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,6 @@ MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
 SLEEP_SLICE_SEC = 0.25
 MAX_RECOMMENDED_BATCH_SIZE = 200
 MAX_LOG_LINES = 500
-CHECKPOINT_FILENAME = ".ObyG_checkpoint.json"
 CHECKPOINT_VERSION = 1
 
 def resolve_data_dir(
@@ -70,7 +70,6 @@ class AppConfig:
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
     use_marks: bool = True
-    use_furigana: bool = True
     export_furigana: bool = False
 
 
@@ -86,7 +85,6 @@ class RuntimeBatchConfig:
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
     use_marks: bool = True
-    use_furigana: bool = True
     export_furigana: bool = False
 
 
@@ -148,6 +146,21 @@ def normalize_num_threads(value: Any) -> int:
     return DEFAULT_THREADS
 
 
+def normalize_box_2d(raw_box: Any) -> list[int] | None:
+    """Normalize and validate [ymin, xmin, ymax, xmax] into clamped 0..1000 ints, or None."""
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        return None
+    coords: list[int] = []
+    for val in raw_box:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        coords.append(max(0, min(1000, int(round(float(val))))))
+    ymin, xmin, ymax, xmax = coords
+    if ymin >= ymax or xmin >= xmax:
+        return None
+    return [ymin, xmin, ymax, xmax]
+
+
 def _emit_error(on_error: Callable[[str], None] | None, message: str) -> None:
     if on_error is not None:
         on_error(message)
@@ -188,7 +201,6 @@ def load_config(
         api_mode=api_mode,
         prompt_mode=prompt_mode,
         use_marks=data.get("use_marks") is not False,
-        use_furigana=data.get("use_furigana") is not False,
         export_furigana=data.get("export_furigana") is True,
     )
 
@@ -208,12 +220,13 @@ def save_config(
         "thinking_level": normalize_thinking_level(config.thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
         "use_marks": bool(config.use_marks),
-        "use_furigana": bool(config.use_furigana),
         "export_furigana": bool(config.export_furigana),
     }
+    tmp_file = config_file.with_name(f"{config_file.name}.tmp")
     try:
         config_file.parent.mkdir(parents=True, exist_ok=True)
-        config_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp_file, config_file)
         return True
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể lưu cấu hình {config_file.name}: {exc}")
@@ -259,17 +272,9 @@ def load_checkpoint(
             except (TypeError, ValueError):
                 item_id = idx + 1
             clean_item: dict[str, Any] = {"id": item_id, "text": str(item.get("text", ""))}
-            raw_box = item.get("box_2d")
-            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
-                coords: list[int] = []
-                valid_nums = True
-                for val in raw_box:
-                    if isinstance(val, bool) or not isinstance(val, (int, float)):
-                        valid_nums = False
-                        break
-                    coords.append(max(0, min(1000, int(round(float(val))))))
-                if valid_nums and coords[0] < coords[2] and coords[1] < coords[3]:
-                    clean_item["box_2d"] = coords
+            norm_box = normalize_box_2d(item.get("box_2d"))
+            if norm_box is not None:
+                clean_item["box_2d"] = norm_box
             clean_items.append(clean_item)
         clean_pages[filename] = clean_items
     return BatchCheckpoint(version=CHECKPOINT_VERSION, pages=clean_pages)
@@ -312,9 +317,15 @@ def clear_checkpoint(
 
 
 def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:
-    """Build project-scoped checkpoint path <slug>_checkpoint.json from chapter_dir."""
+    """Build project-scoped checkpoint path <slug>_<hash8>.json from chapter_dir."""
+    try:
+        resolved = str(Path(chapter_dir).resolve())
+    except OSError:
+        resolved = os.path.abspath(str(chapter_dir))
+    normalized = os.path.normcase(resolved)
+    hash8 = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:8]
     raw_name = Path(chapter_dir).name.strip()
     slug = re.sub(r'[<>:"/\\|?*\s]+', "_", raw_name).strip("._")[:40]
     if not slug:
         slug = "root"
-    return Path(checkpoints_dir) / f"{slug}_checkpoint.json"
+    return Path(checkpoints_dir) / f"{slug}_{hash8}.json"

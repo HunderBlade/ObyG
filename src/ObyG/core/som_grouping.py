@@ -14,9 +14,9 @@ from ObyG.core.prompts import _clean_ocr_text_value
 from ObyG.core.som_candidates import _holds_big_glyphs, _physical_columns, _wide_dot_chains
 from ObyG.core.som_types import (
     SPIKE_BLACKNESS,
-    _ANY_DOTS,
     _DOTS_ONLY,
     _ENDS_WITH_DOTS,
+    _HAS_DOTS,
     _LATIN_PREFIX,
     _LEADING_DOTS,
     _RUNS_ON,
@@ -236,7 +236,7 @@ def _keep_marks(selected: list[int], text: str, guess: tuple | None, page: _Page
         art = [
             i for i in ink if _area(rects[i]) > 3.5 * usual and (
                 guess is None or (_iou(rects[i], guess) < 0.65 and not (
-                    not _ANY_DOTS.search(text)  # a pause inside a burst: there the big shapes are its spikes
+                    not _HAS_DOTS.search(text)  # a pause inside a burst: there the big shapes are its spikes
                     and tb._inter(rects[i], guess) >= 0.85 * _area(rects[i]) and _area(rects[i]) <= 0.7 * _area(guess)))
             )
         ]
@@ -347,7 +347,7 @@ def _drop_outliers(selected: list[int], text: str, guess: tuple | None, page: _P
         if i in inside:
             return False
         r = page.rects[i]
-        if i in page.chains and not _ANY_DOTS.search(text):  # kept when it is the "……" column beside the first
+        if i in page.chains and not _HAS_DOTS.search(text):  # kept when it is the "……" column beside the first
             return not (abs(r[1] - union[1]) <= 1.5 * page.ch and tb._rect_gap(r, union) <= 2.5 * page.ch)
         if any(  # the rest of a column the model's box stops short of: directly under a good mark
             tb._overlap_ratio(r[0], r[2], page.rects[j][0], page.rects[j][2]) >= 0.6
@@ -415,7 +415,7 @@ def _is_art_reading(selected: list[int], text: str, guess: tuple | None, page: _
     ch, rects = page.ch, [page.rects[i] for i in selected]
     letters = len(re.sub(r"[\s…‥・.!?！？、。]", "", text))
     gw, gh = guess[2] - guess[0], guess[3] - guess[1]
-    if letters == 1 and _ANY_DOTS.search(text) and max(gw, gh) <= 5.0 * ch:
+    if letters == 1 and _HAS_DOTS.search(text) and max(gw, gh) <= 5.0 * ch:
         return any(r[2] - r[0] >= 3.0 * ch and r[3] - r[1] >= 3.0 * ch for r in rects)
     if letters == 1 and len(text.strip()) == 2 and len(rects) >= 2 and gw < gh:
         return all(max(r[2] - r[0], r[3] - r[1]) <= 1.6 * ch for r in rects) and all(
@@ -594,7 +594,7 @@ def _run_on(parts: list, page: _Page) -> list:
 
 
 def _split_block(block: _Block, page: _Page) -> list[_Block]:
-    if _ANY_DOTS.search(block.text) and len(re.sub(r"[…‥・.\s!?！？]", "", block.text)) == 1:
+    if _HAS_DOTS.search(block.text) and len(re.sub(r"[…‥・.\s!?！？]", "", block.text)) == 1:
         return [block]  # a long pause and a single syllable
     if _is_horizontal(block):
         return [block]

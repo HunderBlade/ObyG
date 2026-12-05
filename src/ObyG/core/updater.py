@@ -318,6 +318,7 @@ def build_windows_replace_script(
 
     lines = [
         "@echo off",
+        "chcp 65001 >nul",
         "setlocal",
         f'set "TARGET_EXE={cur_str}"',
         f'set "NEW_EXE={new_str}"',

@@ -1,4 +1,4 @@
-"""Application entrypoint, ObyGApp shell (Mixin composition), and backward-compatible facade exports."""
+"""Application entrypoint and ObyGApp shell (Mixin composition)."""
 
 from __future__ import annotations
 
@@ -7,65 +7,17 @@ from pathlib import Path
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from ObyG.core.batch_runner import OcrBatchRunner, format_duration
-from ObyG.core.config import (
-    BASE_DIR,
-    CHECKPOINTS_DIR,
-    CONFIG_FILE,
-    MAX_RETRY_DELAY,
-    REQUEST_DELAY,
-)
-from ObyG.core.editor_state import EditPageHistory
+from ObyG.core.batch_runner import OcrBatchRunner
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
-from ObyG.core.image_utils import (
-    EXTENSIONS,
-    OCR_TARGET_SIZE,
-    box_2d_to_display_rect,
-    get_mime_type,
-    hit_test_box_2d,
-    natural_sort_key,
-    normalize_crop_box_to_box_2d,
-    prepare_image_bytes,
-    render_boxes_overlay,
-)
-from ObyG.core.prompts import (
-    OcrBoxItem,
-    PROMPT,
-    PROMPT_VI,
-    REGION_OCR_PROMPT,
-    REGION_OCR_PROMPT_VI,
-    SAFETY_SETTINGS,
-    extract_all_texts,
-    get_ocr_prompt,
-    normalize_box_2d,
-    parse_ocr_response_items,
-    parse_ocr_response_texts,
-)
 from ObyG.core.updater import is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 from ObyG.ui.page_picker import PagePickerMixin
-from ObyG.ui.ruby_view import RubyViewMixin
 from ObyG.ui.preview_crop import PreviewCropMixin
+from ObyG.ui.ruby_view import RubyViewMixin
 from ObyG.ui.settings_panel import SettingsPanelMixin
+from ObyG.ui.theme import BG_MAIN
 from ObyG.ui.updater_ui import UpdaterUiMixin
-from ObyG.ui.theme import (
-    BG_INPUT,
-    BG_MAIN,
-    BG_PANEL,
-    BORDER,
-    BTN_HOVER,
-    BTN_IDLE,
-    BTN_PRIMARY,
-    BTN_PR_HOVER,
-    CORNER,
-    FONT_EDITOR,
-    FONT_FAMILY_UI,
-    FONT_JP,
-    FONT_VI,
-    TEXT_MAIN,
-    TEXT_MUTED,
-)
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -138,6 +90,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
 
         self.setup_left_panel()
         self.setup_right_panel()
+        self.setup_edit_panel()
         self._setup_edit_shortcuts()
         self.load_settings()
         if is_frozen_executable():

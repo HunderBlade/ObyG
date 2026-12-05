@@ -9,7 +9,6 @@ from ObyG.core import text_boxes as tb
 from ObyG.core.som_candidates import _wide_dot_chains
 from ObyG.core.som_types import (
     DISPLAY_GLYPH_RATIO,
-    _ANY_DOTS,
     _ENDS_WITH_BANG,
     _ENDS_WITH_DOTS,
     _HAS_DOTS,
@@ -544,7 +543,7 @@ def _follow_dot_tail(box: tuple, text: str, page: _Page) -> tuple:
 
 def _whole_dot_lines(box: tuple, text: str, page: _Page) -> tuple:
     """A dotted line the box cuts through is taken in whole."""
-    if not _ANY_DOTS.search(text):
+    if not _HAS_DOTS.search(text):
         return box
     for i in page.chains:
         r = page.rects[i]

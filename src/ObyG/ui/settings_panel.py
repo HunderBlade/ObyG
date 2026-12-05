@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
-import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from ObyG.core.batch_runner import format_duration
 from ObyG.core.config import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
@@ -33,7 +31,6 @@ from ObyG.core.config import (
     normalize_prompt_mode,
     save_config,
 )
-from ObyG.core.editor_state import MOVE_DOWN_ICON, MOVE_UP_ICON, REDO_ICON, UNDO_ICON
 from ObyG.core.export import build_default_export_path
 from ObyG.core.gemini_client import (
     DEFAULT_FALLBACK_MODELS,
@@ -41,7 +38,7 @@ from ObyG.core.gemini_client import (
     _sanitize_error_message,
     fetch_available_models,
 )
-from ObyG.core.image_utils import EXTENSIONS, natural_sort_key
+from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -52,7 +49,6 @@ from ObyG.ui.theme import (
     BTN_PR_HOVER,
     CORNER,
     FONT_FAMILY_UI,
-    menu_style,
     TEXT_MAIN,
     TEXT_MUTED,
 )
@@ -81,105 +77,8 @@ def classify_log_level(message: str) -> str:
 class SettingsPanelMixin:
     """Mixin for main setup UI, API/model/prompt settings, logging, and file/folder loading."""
 
-    def get_elapsed_time(self):
-        if self.batch_start_time > 0:
-            return format_duration(time.time() - self.batch_start_time)
-        return "00m00s"
-
     # ---------------------------------------------------------
-    # PANEL BÊN TRÁI: DỮ LIỆU & XEM TRƯỚC ẢNH
-    # ---------------------------------------------------------
-    def setup_left_panel(self):
-        self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.panel_left.grid(row=0, column=0, padx=(15, 10), pady=15, sticky="nsew")
-
-        self.frame_top_loader = ctk.CTkFrame(self.panel_left, fg_color="transparent")
-        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0))
-
-        self.frame_file_btns = ctk.CTkFrame(self.frame_top_loader, fg_color="transparent")
-        self.frame_file_btns.pack(fill="x", pady=(0, 5))
-
-        self.btn_select_folder = ctk.CTkButton(self.frame_file_btns, text="Chọn Thư Mục", height=32, corner_radius=CORNER,
-                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_folder)
-        self.btn_select_folder.pack(side="left", expand=True, fill="x", padx=(0, 5))
-
-        self.btn_select_images = ctk.CTkButton(self.frame_file_btns, text="Chọn File Ảnh", height=32, corner_radius=CORNER,
-                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_images)
-        self.btn_select_images.pack(side="right", expand=True, fill="x", padx=(5, 0))
-
-        self.lbl_drag_drop = ctk.CTkLabel(self.frame_top_loader, text="Hoặc kéo thả trực tiếp vào giao diện", text_color=TEXT_MUTED, font=("Segoe UI", 11, "italic"))
-        self.lbl_drag_drop.pack(pady=(0, 5))
-
-        self.frame_controls = ctk.CTkFrame(self.panel_left, fg_color="transparent")
-        self.frame_controls.pack(pady=(6, 6))
-
-        self.btn_zoom_out = ctk.CTkButton(self.frame_controls, text="−", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_out)
-        self.btn_zoom_out.pack(side="left", padx=(0, 4))
-
-        self.lbl_zoom = ctk.CTkLabel(self.frame_controls, text=f"{self.zoom_percent}%", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=40)
-        self.lbl_zoom.pack(side="left")
-        self.lbl_zoom.configure(cursor="hand2")
-        self.lbl_zoom.bind("<Button-1>", self.zoom_fit)  # click the % to fit the page again
-
-        self.btn_zoom_in = ctk.CTkButton(self.frame_controls, text="+", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_in)
-        self.btn_zoom_in.pack(side="left", padx=(4, 15))
-
-        self.btn_prev = ctk.CTkButton(self.frame_controls, text="<", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.prev_image, state="disabled")
-        self.btn_prev.pack(side="left", padx=(0, 4))
-
-        self.lbl_page = ctk.CTkLabel(self.frame_controls, text="0 / 0  ▾", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=78, height=24, fg_color=BTN_IDLE, corner_radius=CORNER)
-        self.lbl_page.pack(side="left")
-        self.lbl_page.configure(cursor="hand2")
-        self.lbl_page.bind("<Button-1>", self.open_page_menu)  # "3 / 19 ▾" drops down the list of pages
-        self.bind("<Control-g>", self.open_page_picker)
-
-        self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.next_image, state="disabled")
-        self.btn_next.pack(side="left", padx=(4, 10))
-
-        self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=30, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.toggle_crop_mode, state="disabled")
-        self.btn_crop_ocr.pack(side="left", padx=(0, 6))
-
-        self.btn_toggle_overlay = ctk.CTkButton(self.frame_controls, text="Box", width=46, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.toggle_box_overlay, state="disabled")
-        self.btn_toggle_overlay.pack(side="left", padx=(0, 0))
-
-        self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.canvas_frame.pack(expand=True, fill="both", padx=15, pady=(0, 15))
-        self.canvas_frame.grid_rowconfigure(0, weight=1)
-        self.canvas_frame.grid_columnconfigure(0, weight=1)
-
-        self.img_canvas = tk.Canvas(self.canvas_frame, bg=BG_INPUT, highlightthickness=0)
-        self.img_canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
-
-        self.vbar = ctk.CTkScrollbar(self.canvas_frame, orientation="vertical", command=self.img_canvas.yview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
-        self.vbar.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=2)
-        self.hbar = ctk.CTkScrollbar(self.canvas_frame, orientation="horizontal", command=self.img_canvas.xview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
-        self.hbar.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 2))
-
-        self.img_canvas.configure(
-            yscrollcommand=lambda *view: (self.vbar.set(*view), self._on_view_changed()),
-            xscrollcommand=lambda *view: (self.hbar.set(*view), self._on_view_changed()),
-        )
-        self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13), tags="placeholder")
-        self.img_canvas.bind("<Configure>", self._on_canvas_resize)
-        self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
-        self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
-        self.img_canvas.bind("<B1-Motion>", self._on_canvas_primary_motion)
-        self.img_canvas.bind("<ButtonRelease-1>", self._on_canvas_primary_release)
-        # Wheel zooms at the cursor, touchpad pinch (Ctrl+wheel) zooms, two-finger scroll and middle-drag pan.
-        self.img_canvas.bind("<MouseWheel>", self._on_canvas_wheel)
-        self.img_canvas.bind("<ButtonPress-2>", self._on_canvas_pan_start)
-        self.img_canvas.bind("<B2-Motion>", self._on_canvas_pan_move)
-
-        self.frame_crop_confirm = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BTN_PRIMARY)
-        self.lbl_crop_confirm = ctk.CTkLabel(self.frame_crop_confirm, text="Vùng đã chọn", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN)
-        self.lbl_crop_confirm.pack(side="left", padx=(10, 8), pady=6)
-        self.btn_confirm_crop = ctk.CTkButton(self.frame_crop_confirm, text="OCR vùng này", width=105, height=26, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.confirm_crop_ocr)
-        self.btn_confirm_crop.pack(side="left", padx=(0, 6), pady=6)
-        self.btn_cancel_crop = ctk.CTkButton(self.frame_crop_confirm, text="Hủy", width=60, height=26, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.cancel_crop_selection)
-        self.btn_cancel_crop.pack(side="left", padx=(0, 10), pady=6)
-
-    # ---------------------------------------------------------
-    # PANEL BÊN PHẢI: CẤU HÌNH, LOG & CHỈNH SỬA
+    # PANEL BÊN PHẢI: CẤU HÌNH & LOG
     # ---------------------------------------------------------
     def setup_right_panel(self):
         self.panel_right = ctk.CTkFrame(self, fg_color="transparent")
@@ -400,73 +299,6 @@ class SettingsPanelMixin:
         self.textbox.pack(expand=True, fill="both")
         self._configure_log_tags()
 
-        # === KHUNG 2: CHỈNH SỬA DẠNG DANH SÁCH ===
-        self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-
-        self.frame_toolbar = ctk.CTkFrame(self.frame_edit, fg_color="transparent", height=45)
-        self.frame_toolbar.pack(fill="x", padx=10, pady=(10, 5))
-
-        # Save / cancel get their own row so the narrower editor never clips them. It sits at the top:
-        # on a scaled laptop screen the bottom of the window can fall behind the taskbar.
-        self.frame_actions = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
-        self.frame_actions.pack(fill="x", padx=10, pady=(0, 6))
-
-        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_up)
-        self.btn_move_up.pack(side="left", padx=(0, 5))
-
-        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_down)
-        self.btn_move_down.pack(side="left", padx=(0, 8))
-
-        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.undo_edit, state="disabled")
-        self.btn_undo.pack(side="left", padx=(0, 5))
-
-        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.redo_edit, state="disabled")
-        self.btn_redo.pack(side="left", padx=(0, 8))
-
-        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.add_box)
-        self.btn_add_box.pack(side="left", padx=(0, 5))
-
-        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
-        self.btn_del_box.pack(side="left", padx=(0, 8))
-
-        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12), command=self.reset_page_text)
-        self.btn_reset.pack(side="left", padx=(0, 8))
-
-        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.trigger_reocr_current_page)
-        self.btn_reocr.pack(side="left", padx=(0, 2))
-        self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
-
-        self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.show_reocr_options_menu)
-        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
-
-        self.btn_ruby = ctk.CTkButton(self.frame_toolbar, text="ふりがな", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Yu Gothic UI", 12), command=self.toggle_ruby_view)
-        self.btn_ruby.pack(side="left", padx=(0, 8))
-
-        self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=("Segoe UI", 11, "italic"), text_color=TEXT_MUTED)
-        self.lbl_reocr_status.pack(side="left", padx=(0, 6))
-
-        self.btn_done = ctk.CTkButton(self.frame_actions, text="Done", width=70, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
-        self.btn_done.pack(side="right")
-
-        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Save", width=65, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.save_draft_export)
-        self.btn_save_draft.pack(side="right", padx=(0, 6))
-
-        self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=55, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.cancel_editing)
-        self.btn_cancel_edit.pack(side="right", padx=(0, 6))
-
-        self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
-        self.frame_header.pack(fill="x")
-        self.frame_header.grid_columnconfigure(1, weight=1)
-
-        self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=50)
-        self.lbl_col_box.grid(row=0, column=0, padx=5, pady=3, sticky="w")
-
-        self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN)
-        self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
-
-        self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
-        self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
-
     # ================================
     # XỬ LÝ TẠM DỪNG / TIẾP TỤC
     # ================================
@@ -490,9 +322,6 @@ class SettingsPanelMixin:
         check = self.__dict__.get("check_use_marks")
         return True if check is None else bool(check.get())
 
-    def _use_furigana_selected(self) -> bool:
-        return True  # readings are always asked for; the ふりがな button decides whether they are shown and saved
-
     def _export_furigana_selected(self) -> bool:
         check = self.__dict__.get("check_export_furigana")
         return False if check is None else bool(check.get())
@@ -513,7 +342,6 @@ class SettingsPanelMixin:
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             use_marks=self._use_marks_selected(),
-            use_furigana=self._use_furigana_selected(),
             export_furigana=self._export_furigana_selected(),
         )
 
@@ -544,12 +372,6 @@ class SettingsPanelMixin:
             self.batch_runner.resume(new_cfg)
             if hasattr(self, "_sync_page_nav"):
                 self._sync_page_nav()
-
-    def show_context_menu(self, event, entry):
-        menu = tk.Menu(self, **menu_style(self))
-        menu.add_command(label="Copy", command=lambda: entry._entry.event_generate("<<Copy>>"))
-        menu.add_command(label="Cut", command=lambda: entry._entry.event_generate("<<Cut>>"))
-        menu.tk_popup(event.x_root, event.y_root)
 
     # ================================
     # QUẢN LÝ CẤU HÌNH & LOG
@@ -659,7 +481,6 @@ class SettingsPanelMixin:
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             use_marks=self._use_marks_selected(),
-            use_furigana=self._use_furigana_selected(),
             export_furigana=self._export_furigana_selected(),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
@@ -736,22 +557,15 @@ class SettingsPanelMixin:
     def select_images(self):
         if self.is_running or self.is_edit_mode:
             return
-        file_paths = filedialog.askopenfilenames(title="Chọn ảnh", filetypes=[("Images", "*.png;*.jpg;*.jpeg;*.webp")])
+        file_paths = filedialog.askopenfilenames(
+            title="Chọn ảnh",
+            filetypes=[("Images", build_image_filedialog_pattern())],
+        )
         if file_paths:
             self.process_input_paths(file_paths)
 
     def process_input_paths(self, paths):
-        extracted_files = []
-        for p in paths:
-            path = Path(p)
-            if path.is_dir():
-                for ext in EXTENSIONS:
-                    extracted_files.extend(path.rglob(f"*{ext}"))
-                    extracted_files.extend(path.rglob(f"*{ext.upper()}"))
-            elif path.is_file() and path.suffix.lower() in EXTENSIONS:
-                extracted_files.append(path)
-
-        extracted_files = sorted(list(set(extracted_files)), key=natural_sort_key)
+        extracted_files = collect_image_files(paths)
         if not extracted_files:
             return
 

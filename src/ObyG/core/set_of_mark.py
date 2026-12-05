@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 from ObyG.core import furigana
 from ObyG.core import reading_layout as layout
 from ObyG.core import text_boxes as tb
-from ObyG.core.image_utils import get_mime_type
+from ObyG.core.image_utils import _encode_clean_image_bytes, _open_rgb_with_orientation
 from ObyG.core.prompts import (
     RUBY_PROMPT,
     SOM_PROMPT,
@@ -93,9 +93,9 @@ from ObyG.core.som_types import (
     DISPLAY_GLYPH_RATIO,
     MARKED_IMAGE_SIDE,
     SPIKE_BLACKNESS,
-    _ANY_DOTS,
     _DIGITS_ONLY,
     _DOTS_ONLY,
+    _HAS_DOTS,
     _LATIN_PREFIX,
     _LONE_KANA,
     _LONE_SMALL_KANA,
@@ -132,13 +132,7 @@ def build_request(image_path: Any, target_size: int, furigana: bool = False) -> 
     """Prepare the two-image request for a page, or None when no candidate column was found."""
     from google.genai import types
 
-    with Image.open(image_path) as raw:
-        img = ImageOps.exif_transpose(raw)
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            img = Image.alpha_composite(bg, rgba)
-        rgb_img = img.convert("RGB")
+    rgb_img, orientation = _open_rgb_with_orientation(image_path)
 
     w, h = rgb_img.size
     gray_img = rgb_img.convert("L")
@@ -157,19 +151,7 @@ def build_request(image_path: Any, target_size: int, furigana: bool = False) -> 
     marked_buf = io.BytesIO()
     draw_marks(marked_src, page.rects).save(marked_buf, format="JPEG", quality=90, subsampling=0, optimize=True)
 
-    if min(w, h) <= target_size:
-        with open(image_path, "rb") as f:
-            clean = f.read()
-        mime = get_mime_type(Path(image_path))
-    else:
-        c_scale = target_size / float(min(w, h))
-        clean_img = rgb_img.resize(
-            (max(1, int(round(w * c_scale))), max(1, int(round(h * c_scale)))),
-            Image.Resampling.LANCZOS,
-        )
-        clean_buf = io.BytesIO()
-        clean_img.save(clean_buf, format="JPEG", quality=92, subsampling=0, optimize=True)
-        clean, mime = clean_buf.getvalue(), "image/jpeg"
+    clean, mime = _encode_clean_image_bytes(rgb_img, image_path, orientation, target_size=target_size)
 
     contents = [
         "IMAGE 1 (clean page):",
@@ -203,7 +185,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         if not dropped and not _LONE_KANA.match(entry["text"].strip())
         for m in marks if 1 <= m <= len(page.rects)
         # a dotted line named for a text without dots stays free for the block it belongs to
-        and (m - 1 not in page.chains or _ANY_DOTS.search(entry["text"]) or entry["box_2d"] is None
+        and (m - 1 not in page.chains or _HAS_DOTS.search(entry["text"]) or entry["box_2d"] is None
              or tb._inter(page.rects[m - 1], _px(entry["box_2d"], W, H)) > 0)
     }
     used_dots: set[int] = set()
@@ -279,7 +261,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             # every non-dot mark misses Gemini's box: the lettering itself is invisible to the detector
             block.rects = [r for r in block.rects if any(r == page.rects[i] for i in dotted)]
             block.keep_guess, block.columns = True, []
-        if dotted and not _ANY_DOTS.search(text):  # dotted lines were marked but left out of the text
+        if dotted and not _HAS_DOTS.search(text):  # dotted lines were marked but left out of the text
             before, after = _missing_ellipses(selected, dotted, page)
             if before or after:
                 block.text = before + text + after

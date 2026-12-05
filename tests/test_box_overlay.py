@@ -10,28 +10,46 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import ObyG.app as obyg_app
-import ObyG.engine as ocr_engine
-from ObyG.core.prompts import OcrBoxItem
+from ObyG.core.config import RuntimeBatchConfig, load_checkpoint, normalize_box_2d, save_checkpoint
+from ObyG.core.editor_state import (
+    EditPageHistory,
+    EditSnapshot,
+    append_edit_items,
+    merge_edit_items,
+    reorder_edit_item,
+    split_edit_item_at_cursor,
+)
+from ObyG.core.export import format_chapter_export_text
+from ObyG.core.image_utils import (
+    OCR_TARGET_SIZE,
+    box_2d_to_display_rect,
+    hit_test_box_2d,
+    normalize_crop_box_to_box_2d,
+    render_boxes_overlay,
+)
+from ObyG.core.prompts import PROMPT, PROMPT_VI, OcrBoxItem, parse_ocr_response_items, parse_ocr_response_texts
+from ObyG.ui.editor_panel import EditorPanelMixin
+from ObyG.ui.preview_crop import PreviewCropMixin
 
 
 class TestBox2dSchemaAndParsing(unittest.TestCase):
     def test_normalize_box_2d_clamps_and_rejects_invalid(self) -> None:
-        self.assertEqual(ocr_engine.normalize_box_2d([10, 20, 100, 200]), [10, 20, 100, 200])
-        self.assertEqual(ocr_engine.normalize_box_2d([-5, 10.6, 1020, 999.4]), [0, 11, 1000, 999])
-        self.assertIsNone(ocr_engine.normalize_box_2d(None))
-        self.assertIsNone(ocr_engine.normalize_box_2d([100, 20, 100, 50]))
-        self.assertIsNone(ocr_engine.normalize_box_2d([10, 50, 20, 40]))
-        self.assertIsNone(ocr_engine.normalize_box_2d([True, 10, 20, 30]))
-        self.assertIsNone(ocr_engine.normalize_box_2d([10, 20, 30]))
+        self.assertEqual(normalize_box_2d([10, 20, 100, 200]), [10, 20, 100, 200])
+        self.assertEqual(normalize_box_2d([-5, 10.6, 1020, 999.4]), [0, 11, 1000, 999])
+        self.assertIsNone(normalize_box_2d(None))
+        self.assertIsNone(normalize_box_2d([100, 20, 100, 50]))
+        self.assertIsNone(normalize_box_2d([10, 50, 20, 40]))
+        self.assertIsNone(normalize_box_2d([True, 10, 20, 30]))
+        self.assertIsNone(normalize_box_2d([10, 20, 30]))
 
     def test_parse_ocr_response_items_handles_valid_fenced_and_missing_boxes(self) -> None:
         raw_valid = '[{"text": "Hello", "box_2d": [10, 20, 110, 220]}, {"text": " ", "box_2d": [0, 0, 10, 10]}]'
-        items, has_invalid = ocr_engine.parse_ocr_response_items(raw_valid)
+        items, has_invalid = parse_ocr_response_items(raw_valid)
         self.assertFalse(has_invalid)
         self.assertEqual(items, [{"text": "Hello", "box_2d": [10, 20, 110, 220]}])
 
         raw_mixed = '```json\n[{"text": "Line 1", "box_2d": [10, 20, 30, 40]}, {"text": "Line 2"}]\n```'
-        items2, has_invalid2 = ocr_engine.parse_ocr_response_items(raw_mixed)
+        items2, has_invalid2 = parse_ocr_response_items(raw_mixed)
         self.assertTrue(has_invalid2)
         self.assertEqual(
             items2,
@@ -42,7 +60,7 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
         )
 
         raw_legacy = '["Dòng A", "Dòng B"]'
-        items3, has_invalid3 = ocr_engine.parse_ocr_response_items(raw_legacy)
+        items3, has_invalid3 = parse_ocr_response_items(raw_legacy)
         self.assertTrue(has_invalid3)
         self.assertEqual(
             items3,
@@ -51,14 +69,14 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
                 {"text": "Dòng B", "box_2d": None},
             ],
         )
-        self.assertEqual(ocr_engine.parse_ocr_response_texts(raw_valid), ["Hello"])
-        self.assertEqual(ocr_engine.parse_ocr_response_texts(raw_legacy), ["Dòng A", "Dòng B"])
+        self.assertEqual(parse_ocr_response_texts(raw_valid), ["Hello"])
+        self.assertEqual(parse_ocr_response_texts(raw_legacy), ["Dòng A", "Dòng B"])
 
     def test_ocr_single_page_retries_once_on_missing_box_then_falls_back(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             img_path = Path(tmp) / "001.png"
             Image.new("RGB", (200, 300), "white").save(img_path)
-            cfg = ocr_engine.RuntimeBatchConfig(
+            cfg = RuntimeBatchConfig(
                 api_key="AIzaSyTestKey",
                 model="gemini-3.5-flash-lite",
                 thinking_level="high",
@@ -107,7 +125,7 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
         schema_props = list(OcrBoxItem.model_json_schema()["properties"].keys())
         self.assertEqual(schema_props, ["box_2d", "text"])
 
-        for prompt_text in (ocr_engine.PROMPT, ocr_engine.PROMPT_VI):
+        for prompt_text in (PROMPT, PROMPT_VI):
             self.assertIn("[top, left, bottom, right]", prompt_text)
             self.assertIn("bubble tails", prompt_text)
             box_pos = prompt_text.find('"box_2d": [')
@@ -115,14 +133,14 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
             self.assertGreater(box_pos, -1)
             self.assertGreater(text_pos, box_pos)
 
-        self.assertEqual(ocr_engine.OCR_TARGET_SIZE, 900)
+        self.assertEqual(OCR_TARGET_SIZE, 900)
 
 
 class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
     def test_normalize_crop_box_and_display_rect(self) -> None:
-        box = ocr_engine.normalize_crop_box_to_box_2d((100, 200, 300, 600), (1000, 2000))
+        box = normalize_crop_box_to_box_2d((100, 200, 300, 600), (1000, 2000))
         self.assertEqual(box, [100, 100, 300, 300])
-        rect = ocr_engine.box_2d_to_display_rect(box, (500, 1000), offset=(10.0, 20.0))
+        rect = box_2d_to_display_rect(box, (500, 1000), offset=(10.0, 20.0))
         self.assertEqual(rect, (60.0, 120.0, 160.0, 320.0))
 
     def test_hit_test_box_2d_picks_smallest_overlapping_box(self) -> None:
@@ -132,11 +150,11 @@ class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
             {"id": 3, "text": "NoBox"},
         ]
         # Inside both -> picks smaller Inner (index 1)
-        self.assertEqual(ocr_engine.hit_test_box_2d(items, (250, 250), (1000, 1000)), 1)
+        self.assertEqual(hit_test_box_2d(items, (250, 250), (1000, 1000)), 1)
         # Inside only Outer -> picks Outer (index 0)
-        self.assertEqual(ocr_engine.hit_test_box_2d(items, (120, 120), (1000, 1000)), 0)
+        self.assertEqual(hit_test_box_2d(items, (120, 120), (1000, 1000)), 0)
         # Outside all -> -1
-        self.assertEqual(ocr_engine.hit_test_box_2d(items, (900, 900), (1000, 1000)), -1)
+        self.assertEqual(hit_test_box_2d(items, (900, 900), (1000, 1000)), -1)
 
     def test_render_boxes_overlay_composites_green_and_blue_boxes(self) -> None:
         base = Image.new("RGB", (200, 200), (255, 255, 255))
@@ -145,7 +163,7 @@ class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
             {"id": 2, "text": "B", "box_2d": [500, 500, 850, 850]},
             {"id": 3, "text": "C"},
         ]
-        out = ocr_engine.render_boxes_overlay(base, items, selected_index=1)
+        out = render_boxes_overlay(base, items, selected_index=1)
         self.assertEqual(out.size, (200, 200))
         self.assertEqual(out.mode, "RGB")
         # Box 0 interior (normal green tint): G > R and G > B
@@ -159,7 +177,7 @@ class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
     def test_render_boxes_overlay_uses_outer_stroked_label_without_inner_solid_badge_and_zero_padding(self) -> None:
         base = Image.new("RGB", (200, 200), (255, 255, 255))
         items = [{"id": 7, "text": "Bubble", "box_2d": [200, 200, 600, 600]}]
-        out = ocr_engine.render_boxes_overlay(base, items, selected_index=-1)
+        out = render_boxes_overlay(base, items, selected_index=-1)
 
         # Exact box bounds: (40, 40, 120, 120). Interior top-left (45, 45) must stay light tint (no solid opaque badge)
         r_in, g_in, b_in = out.getpixel((45, 45))
@@ -181,7 +199,7 @@ class TestGeometryHitTestAndOverlayRender(unittest.TestCase):
     def test_render_boxes_overlay_clamps_outer_label_at_top_left_image_edge(self) -> None:
         base = Image.new("RGB", (200, 200), (255, 255, 255))
         items = [{"id": 12, "text": "Edge", "box_2d": [0, 0, 300, 300]}]
-        out = ocr_engine.render_boxes_overlay(base, items, selected_index=0)
+        out = render_boxes_overlay(base, items, selected_index=0)
         self.assertEqual(out.size, (200, 200))
         self.assertEqual(out.mode, "RGB")
 
@@ -204,29 +222,29 @@ class TestEditorStateAndCheckpointBox2d(unittest.TestCase):
         ]
 
         # Split keeps box_2d on upper row, None on lower row
-        split_items, new_idx = ocr_engine.split_edit_item_at_cursor(items, 0, len("First "))
+        split_items, new_idx = split_edit_item_at_cursor(items, 0, len("First "))
         self.assertEqual(new_idx, 1)
         self.assertEqual(split_items[0].get("box_2d"), b1)
         self.assertIsNone(split_items[1].get("box_2d"))
 
         # Reorder preserves sticky id + box_2d
-        reordered, moved_idx = ocr_engine.reorder_edit_item(split_items, 2, 0)
+        reordered, moved_idx = reorder_edit_item(split_items, 2, 0)
         self.assertEqual(moved_idx, 0)
         self.assertEqual(reordered[0], {"id": 2, "text": "Third", "box_2d": b2})
 
         # Smart merge keeps upper row's box_2d
-        merged, _, _ = ocr_engine.merge_edit_items(reordered, 0)
+        merged, _, _ = merge_edit_items(reordered, 0)
         self.assertEqual(merged[0].get("box_2d"), b2)
 
         # Region OCR append attaches crop box_2d
-        appended, first_new = ocr_engine.append_edit_items(merged, ["Cropped"], box_2d=b_crop)
+        appended, first_new = append_edit_items(merged, ["Cropped"], box_2d=b_crop)
         self.assertEqual(first_new, len(merged))
         self.assertEqual(appended[first_new].get("box_2d"), b_crop)
 
         # EditSnapshot Undo/Redo preserves box_2d
-        history = ocr_engine.EditPageHistory()
-        s0 = ocr_engine.EditSnapshot.from_items(items, selected_row=0, cursor_pos=0)
-        s1 = ocr_engine.EditSnapshot.from_items(appended, selected_row=first_new, cursor_pos=0)
+        history = EditPageHistory()
+        s0 = EditSnapshot.from_items(items, selected_row=0, cursor_pos=0)
+        s1 = EditSnapshot.from_items(appended, selected_row=first_new, cursor_pos=0)
         history.reset(s0)
         self.assertTrue(history.push(s1))
         restored_undo = history.undo()
@@ -245,18 +263,18 @@ class TestEditorStateAndCheckpointBox2d(unittest.TestCase):
                     {"id": 2, "text": "NoBox"},
                 ]
             }
-            self.assertTrue(ocr_engine.save_checkpoint(cp_path, pages))
-            loaded = ocr_engine.load_checkpoint(cp_path)
+            self.assertTrue(save_checkpoint(cp_path, pages))
+            loaded = load_checkpoint(cp_path)
             self.assertEqual(loaded.pages["001.png"], pages["001.png"])
 
             # Legacy checkpoint without box_2d
             cp_path.write_text('{"version": 1, "pages": {"002.png": [{"id": 1, "text": "Legacy"}]}}', encoding="utf-8")
-            loaded_legacy = ocr_engine.load_checkpoint(cp_path)
+            loaded_legacy = load_checkpoint(cp_path)
             self.assertEqual(loaded_legacy.pages["002.png"], [{"id": 1, "text": "Legacy"}])
             self.assertIsNone(loaded_legacy.pages["002.png"][0].get("box_2d"))
 
             # Text-only export never leaks coordinates
-            txt = ocr_engine.format_chapter_export_text([Path("001.png")], {0: pages["001.png"]})
+            txt = format_chapter_export_text([Path("001.png")], {0: pages["001.png"]})
             self.assertEqual(txt, "/001.png\nModern\nNoBox\n\n\n".rstrip("\n") + "\n")
             self.assertNotIn("box_2d", txt)
 
@@ -265,19 +283,19 @@ class TestOverlayUiWiring(unittest.TestCase):
     def test_toggle_and_2way_sync_methods_wired(self) -> None:
         import inspect
 
-        settings_src = inspect.getsource(obyg_app.SettingsPanelMixin.setup_left_panel)
+        settings_src = inspect.getsource(PreviewCropMixin.setup_left_panel)
         self.assertIn("btn_toggle_overlay", settings_src)
         self.assertIn("_on_canvas_primary_press", settings_src)
         self.assertIn("<Shift-ButtonPress-1>", settings_src)
 
-        editor_src = inspect.getsource(obyg_app.EditorPanelMixin.select_row)
+        editor_src = inspect.getsource(EditorPanelMixin.select_row)
         self.assertIn("refresh_preview_overlay", editor_src)
 
         # A plain click (press + release without dragging) selects; the hit test lives in _select_box_at.
         self.assertIn("_on_canvas_primary_release", settings_src)
-        release_src = inspect.getsource(obyg_app.PreviewCropMixin._on_canvas_primary_release)
+        release_src = inspect.getsource(PreviewCropMixin._on_canvas_primary_release)
         self.assertIn("_select_box_at", release_src)
-        preview_src = inspect.getsource(obyg_app.PreviewCropMixin._select_box_at)
+        preview_src = inspect.getsource(PreviewCropMixin._select_box_at)
         self.assertIn("hit_test_box_2d", preview_src)
         self.assertIn("select_row(hit_idx, cursor_to_start=True)", preview_src)
 

@@ -5,16 +5,31 @@ import threading
 import time
 import unittest
 
-from ObyG.engine import (
-    AppConfig,
-    DEFAULT_THINKING,
+from ObyG.core.batch_runner import OcrBatchRunner
+from ObyG.core.config import (
     DEFAULT_THREADS,
-    FatalOcrError,
-    OcrBatchRunner,
+    DEFAULT_THINKING,
+    AppConfig,
     RuntimeBatchConfig,
     load_config,
     save_config,
 )
+from ObyG.core.gemini_client import FatalOcrError, is_fatal_api_error
+from ObyG.core.image_utils import (
+    EXTENSIONS,
+    build_image_filedialog_pattern,
+    collect_image_files,
+    prepare_image_bytes,
+)
+from ObyG.core.prompts import (
+    PROMPT,
+    PROMPT_VI,
+    REGION_OCR_PROMPT,
+    REGION_OCR_PROMPT_VI,
+    get_ocr_prompt,
+    parse_ocr_response_texts,
+)
+from ObyG.core import set_of_mark, som_types
 
 
 class TestConfigPersistence(unittest.TestCase):
@@ -289,38 +304,87 @@ class TestOcrBatchRunner(unittest.TestCase):
                     )
 
     def test_get_ocr_prompt_routes_jp_en_and_vi_for_page_and_region(self) -> None:
-        from ObyG import app as obyg_app
-
-        self.assertIs(obyg_app.get_ocr_prompt("manga_jp_en", is_region=False), obyg_app.PROMPT)
-        self.assertIs(obyg_app.get_ocr_prompt("manga_jp_en", is_region=True), obyg_app.REGION_OCR_PROMPT)
-        self.assertIs(obyg_app.get_ocr_prompt("manga_vi", is_region=False), obyg_app.PROMPT_VI)
-        self.assertIs(obyg_app.get_ocr_prompt("manga_vi", is_region=True), obyg_app.REGION_OCR_PROMPT_VI)
-        self.assertIs(obyg_app.get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), obyg_app.PROMPT_VI)
-        self.assertIs(obyg_app.get_ocr_prompt("invalid", is_region=False), obyg_app.PROMPT)
+        self.assertIs(get_ocr_prompt("manga_jp_en", is_region=False), PROMPT)
+        self.assertIs(get_ocr_prompt("manga_jp_en", is_region=True), REGION_OCR_PROMPT)
+        self.assertIs(get_ocr_prompt("manga_vi", is_region=False), PROMPT_VI)
+        self.assertIs(get_ocr_prompt("manga_vi", is_region=True), REGION_OCR_PROMPT_VI)
+        self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
+        self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
         src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py").read_text(encoding="utf-8")
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=True)", src)
 
     def test_parse_ocr_response_texts_decodes_json_and_fenced_json(self) -> None:
-        from ObyG import app as obyg_app
-
         self.assertEqual(
-            obyg_app.parse_ocr_response_texts('["Xin chào", "  Tạm biệt  ", ""]'),
+            parse_ocr_response_texts('["Xin chào", "  Tạm biệt  ", ""]'),
             ["Xin chào", "Tạm biệt"],
         )
         self.assertEqual(
-            obyg_app.parse_ocr_response_texts('```json\n["Dòng 1", "Dòng 2"]\n```'),
+            parse_ocr_response_texts('```json\n["Dòng 1", "Dòng 2"]\n```'),
             ["Dòng 1", "Dòng 2"],
         )
-        self.assertEqual(obyg_app.parse_ocr_response_texts("[]"), [])
+        self.assertEqual(parse_ocr_response_texts("[]"), [])
 
         worker_src = (
             (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py")
             .read_text(encoding="utf-8")
             .split("def _run_single_page_ocr_worker", 1)[1]
         )
-        self.assertIn("parse_ocr_response_texts(response.text)", worker_src)
+        self.assertIn("parse_ocr_response_texts(raw_text)", worker_src)
+
+    def test_extensions_exclude_heic_and_single_pass_collect_handles_mixed_case(self) -> None:
+        self.assertNotIn(".heic", EXTENSIONS)
+        self.assertNotIn(".heif", EXTENSIONS)
+        pattern = build_image_filedialog_pattern()
+        for ext in (".bmp", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".webp"):
+            self.assertIn(f"*{ext}", pattern)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "01.Jpg").write_bytes(b"a")
+            (root / "02.TIFF").write_bytes(b"b")
+            (root / "skip.heic").write_bytes(b"c")
+            files = collect_image_files([root])
+            self.assertEqual([f.name for f in files], ["01.Jpg", "02.TIFF"])
+
+    def test_small_exif_rotated_image_is_transposed_in_prepare_and_som(self) -> None:
+        import io
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "small_exif.jpg"
+            # Wide 400x200 image with EXIF Orientation=6 (rotate 90 CW -> portrait 200x400)
+            base = Image.new("RGB", (400, 200), "white")
+            draw = ImageDraw.Draw(base)
+            for k in range(6):
+                draw.rectangle((40 + k * 25, 40, 55 + k * 25, 65), fill="black")
+            exif = base.getexif()
+            exif[274] = 6
+            base.save(img_path, format="JPEG", exif=exif)
+
+            out_bytes, mime = prepare_image_bytes(img_path, target_size=900)
+            self.assertEqual(mime, "image/jpeg")
+            with Image.open(io.BytesIO(out_bytes)) as prepared:
+                self.assertEqual(prepared.size, (200, 400))
+
+            req = set_of_mark.build_request(img_path, target_size=900)
+            if req is not None:
+                clean_part = req.contents[1]
+                clean_bytes = clean_part.inline_data.data
+                with Image.open(io.BytesIO(clean_bytes)) as som_clean:
+                    self.assertEqual(som_clean.size, (200, 400))
+
+    def test_is_fatal_api_error_ignores_incidental_numbers_in_transient_messages(self) -> None:
+        self.assertFalse(is_fatal_api_error(RuntimeError("Request timed out after 400ms")))
+        self.assertFalse(is_fatal_api_error(RuntimeError("503 Service Unavailable (req-404)")))
+        self.assertTrue(is_fatal_api_error(RuntimeError("HTTP 404 Not Found")))
+        self.assertTrue(is_fatal_api_error(RuntimeError("403 Forbidden")))
+        self.assertTrue(is_fatal_api_error(RuntimeError("Error: 400 Bad Request")))
+
+    def test_som_types_consolidates_dot_regex_without_any_dots(self) -> None:
+        self.assertTrue(hasattr(som_types, "_HAS_DOTS"))
+        self.assertFalse(hasattr(som_types, "_ANY_DOTS"))
 
 
 if __name__ == "__main__":

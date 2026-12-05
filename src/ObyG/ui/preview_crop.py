@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
+import customtkinter as ctk
 from PIL import Image, ImageOps, ImageTk
 
 from ObyG.core.image_utils import (
@@ -12,7 +13,18 @@ from ObyG.core.image_utils import (
     map_canvas_rect_to_image_box,
     render_boxes_overlay,
 )
-from ObyG.ui.theme import BG_PANEL, BTN_IDLE, BTN_PRIMARY, TEXT_MUTED
+from ObyG.ui.theme import (
+    BG_INPUT,
+    BG_PANEL,
+    BORDER,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    BTN_PR_HOVER,
+    CORNER,
+    TEXT_MAIN,
+    TEXT_MUTED,
+)
 
 OVERLAY_REFRESH_DEBOUNCE_MS = 35
 ZOOM_MIN, ZOOM_MAX = 10, 500
@@ -26,6 +38,95 @@ PAN_DRAG_THRESHOLD = 4        # pixels a left-button press must move before it b
 
 class PreviewCropMixin:
     """Mixin for image preview canvas, zoom/page controls, and Region OCR crop selection."""
+
+    def setup_left_panel(self):
+        self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.panel_left.grid(row=0, column=0, padx=(15, 10), pady=15, sticky="nsew")
+
+        self.frame_top_loader = ctk.CTkFrame(self.panel_left, fg_color="transparent")
+        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0))
+
+        self.frame_file_btns = ctk.CTkFrame(self.frame_top_loader, fg_color="transparent")
+        self.frame_file_btns.pack(fill="x", pady=(0, 5))
+
+        self.btn_select_folder = ctk.CTkButton(self.frame_file_btns, text="Chọn Thư Mục", height=32, corner_radius=CORNER,
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_folder)
+        self.btn_select_folder.pack(side="left", expand=True, fill="x", padx=(0, 5))
+
+        self.btn_select_images = ctk.CTkButton(self.frame_file_btns, text="Chọn File Ảnh", height=32, corner_radius=CORNER,
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_images)
+        self.btn_select_images.pack(side="right", expand=True, fill="x", padx=(5, 0))
+
+        self.lbl_drag_drop = ctk.CTkLabel(self.frame_top_loader, text="Hoặc kéo thả trực tiếp vào giao diện", text_color=TEXT_MUTED, font=("Segoe UI", 11, "italic"))
+        self.lbl_drag_drop.pack(pady=(0, 5))
+
+        self.frame_controls = ctk.CTkFrame(self.panel_left, fg_color="transparent")
+        self.frame_controls.pack(pady=(6, 6))
+
+        self.btn_zoom_out = ctk.CTkButton(self.frame_controls, text="−", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_out)
+        self.btn_zoom_out.pack(side="left", padx=(0, 4))
+
+        self.lbl_zoom = ctk.CTkLabel(self.frame_controls, text=f"{self.zoom_percent}%", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=40)
+        self.lbl_zoom.pack(side="left")
+        self.lbl_zoom.configure(cursor="hand2")
+        self.lbl_zoom.bind("<Button-1>", self.zoom_fit)  # click the % to fit the page again
+
+        self.btn_zoom_in = ctk.CTkButton(self.frame_controls, text="+", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_in)
+        self.btn_zoom_in.pack(side="left", padx=(4, 15))
+
+        self.btn_prev = ctk.CTkButton(self.frame_controls, text="<", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.prev_image, state="disabled")
+        self.btn_prev.pack(side="left", padx=(0, 4))
+
+        self.lbl_page = ctk.CTkLabel(self.frame_controls, text="0 / 0  ▾", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=78, height=24, fg_color=BTN_IDLE, corner_radius=CORNER)
+        self.lbl_page.pack(side="left")
+        self.lbl_page.configure(cursor="hand2")
+        self.lbl_page.bind("<Button-1>", self.open_page_menu)  # "3 / 19 ▾" drops down the list of pages
+        self.bind("<Control-g>", self.open_page_picker)
+
+        self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.next_image, state="disabled")
+        self.btn_next.pack(side="left", padx=(4, 10))
+
+        self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=30, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.toggle_crop_mode, state="disabled")
+        self.btn_crop_ocr.pack(side="left", padx=(0, 6))
+
+        self.btn_toggle_overlay = ctk.CTkButton(self.frame_controls, text="Box", width=46, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.toggle_box_overlay, state="disabled")
+        self.btn_toggle_overlay.pack(side="left", padx=(0, 0))
+
+        self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.canvas_frame.pack(expand=True, fill="both", padx=15, pady=(0, 15))
+        self.canvas_frame.grid_rowconfigure(0, weight=1)
+        self.canvas_frame.grid_columnconfigure(0, weight=1)
+
+        self.img_canvas = tk.Canvas(self.canvas_frame, bg=BG_INPUT, highlightthickness=0)
+        self.img_canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
+
+        self.vbar = ctk.CTkScrollbar(self.canvas_frame, orientation="vertical", command=self.img_canvas.yview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
+        self.vbar.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=2)
+        self.hbar = ctk.CTkScrollbar(self.canvas_frame, orientation="horizontal", command=self.img_canvas.xview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
+        self.hbar.grid(row=1, column=0, sticky="ew", padx=2, pady=(0, 2))
+
+        self.img_canvas.configure(
+            yscrollcommand=lambda *view: (self.vbar.set(*view), self._on_view_changed()),
+            xscrollcommand=lambda *view: (self.hbar.set(*view), self._on_view_changed()),
+        )
+        self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13), tags="placeholder")
+        self.img_canvas.bind("<Configure>", self._on_canvas_resize)
+        self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
+        self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
+        self.img_canvas.bind("<B1-Motion>", self._on_canvas_primary_motion)
+        self.img_canvas.bind("<ButtonRelease-1>", self._on_canvas_primary_release)
+        # Wheel zooms at the cursor, touchpad pinch (Ctrl+wheel) zooms, two-finger scroll and middle-drag pan.
+        self.img_canvas.bind("<MouseWheel>", self._on_canvas_wheel)
+        self.img_canvas.bind("<ButtonPress-2>", self._on_canvas_pan_start)
+        self.img_canvas.bind("<B2-Motion>", self._on_canvas_pan_move)
+
+        self.frame_crop_confirm = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BTN_PRIMARY)
+        self.lbl_crop_confirm = ctk.CTkLabel(self.frame_crop_confirm, text="Vùng đã chọn", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN)
+        self.lbl_crop_confirm.pack(side="left", padx=(10, 8), pady=6)
+        self.btn_confirm_crop = ctk.CTkButton(self.frame_crop_confirm, text="OCR vùng này", width=105, height=26, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.confirm_crop_ocr)
+        self.btn_confirm_crop.pack(side="left", padx=(0, 6), pady=6)
+        self.btn_cancel_crop = ctk.CTkButton(self.frame_crop_confirm, text="Hủy", width=60, height=26, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.cancel_crop_selection)
+        self.btn_cancel_crop.pack(side="left", padx=(0, 10), pady=6)
 
     # ================================
     # XỬ LÝ ẢNH & ZOOM TỰ ĐỘNG KHỚP
@@ -261,7 +362,7 @@ class PreviewCropMixin:
             canvas_h = self.img_canvas.winfo_height()
 
             if not self.manual_zoom and canvas_h > 10 and orig_h > 0:
-                self.zoom_percent = max(ZOOM_MIN, int((canvas_h - 20) / orig_h * 100))
+                self.zoom_percent = max(ZOOM_MIN, min(ZOOM_MAX, int((canvas_h - 20) / orig_h * 100)))
                 self.update_zoom_buttons()
 
             new_w = max(10, int(orig_w * (self.zoom_percent / 100.0)))

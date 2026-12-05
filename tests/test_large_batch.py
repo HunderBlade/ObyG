@@ -4,23 +4,26 @@ import tempfile
 import time
 import unittest
 
-from ObyG.engine import (
-    BatchCheckpoint,
-    CHECKPOINT_FILENAME,
-    FatalOcrError,
-    MAX_LOG_LINES,
-    MAX_RECOMMENDED_BATCH_SIZE,
+from ObyG.core.batch_runner import (
     OcrBatchRunner,
     ProgressSnapshot,
+    estimate_remaining_seconds,
+    format_progress_status,
+)
+from ObyG.core.config import (
+    MAX_LOG_LINES,
+    MAX_RECOMMENDED_BATCH_SIZE,
+    BatchCheckpoint,
     RuntimeBatchConfig,
     build_checkpoint_path,
     clear_checkpoint,
-    estimate_remaining_seconds,
-    format_progress_status,
     load_checkpoint,
     save_checkpoint,
-    trim_log_lines,
 )
+from ObyG.core.gemini_client import FatalOcrError
+from ObyG.core.image_utils import build_page_checkpoint_keys, collect_image_files
+
+_TEST_CP_FILE = "test_checkpoint.json"
 
 
 class TestCheckpointPersistence(unittest.TestCase):
@@ -29,11 +32,10 @@ class TestCheckpointPersistence(unittest.TestCase):
     def test_constants_match_contract(self) -> None:
         self.assertEqual(MAX_RECOMMENDED_BATCH_SIZE, 200)
         self.assertEqual(MAX_LOG_LINES, 500)
-        self.assertEqual(CHECKPOINT_FILENAME, ".ObyG_checkpoint.json")
 
     def test_save_load_and_clear_checkpoint_without_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cp_path = Path(tmp) / CHECKPOINT_FILENAME
+            cp_path = Path(tmp) / _TEST_CP_FILE
             errors: list[str] = []
             pages = {
                 "page_001.png": [{"id": 1, "text": "hello"}],
@@ -55,7 +57,7 @@ class TestCheckpointPersistence(unittest.TestCase):
 
     def test_corrupted_or_invalid_version_checkpoint_reports_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            cp_path = Path(tmp) / CHECKPOINT_FILENAME
+            cp_path = Path(tmp) / _TEST_CP_FILE
             cp_path.write_text("{bad json", encoding="utf-8")
 
             errors: list[str] = []
@@ -89,7 +91,7 @@ class TestLargeBatchExecution(unittest.TestCase):
                     root = Path(tmp)
                     images = self._make_images(root, count)
                     out_file = root / "chapter_ocr.txt"
-                    cp_file = root / CHECKPOINT_FILENAME
+                    cp_file = root / _TEST_CP_FILE
 
                     def fast_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                         if count <= 50 and path.name.endswith("1.png"):
@@ -124,7 +126,7 @@ class TestLargeBatchExecution(unittest.TestCase):
                     images = self._make_images(root, total)
                     out_full = root / "full.txt"
                     out_resumed = root / "resumed.txt"
-                    cp_file = root / CHECKPOINT_FILENAME
+                    cp_file = root / _TEST_CP_FILE
 
                     def det_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                         return [{"id": 1, "text": f"text-{path.stem}"}]
@@ -179,7 +181,7 @@ class TestLargeBatchExecution(unittest.TestCase):
             root = Path(tmp)
             images = self._make_images(root, 5)
             out_file = root / "done.txt"
-            cp_file = root / CHECKPOINT_FILENAME
+            cp_file = root / _TEST_CP_FILE
             initial_pages = {img.name: [{"id": 1, "text": f"cached-{img.stem}"}] for img in images}
             save_checkpoint(cp_file, initial_pages)
 
@@ -213,7 +215,7 @@ class TestLargeBatchExecution(unittest.TestCase):
             root = Path(tmp)
             images = self._make_images(root, 6)
             out_file = root / "chapter_ocr.txt"
-            cp_file = root / CHECKPOINT_FILENAME
+            cp_file = root / _TEST_CP_FILE
 
             def fail_later(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                 if path.name in ("page_004.png", "page_005.png", "page_006.png"):
@@ -283,12 +285,42 @@ class TestEtaAndLogLimits(unittest.TestCase):
             self.assertEqual(snapshots[-1].completed_in_session, 2)
             self.assertIsNotNone(snapshots[-1].eta_sec)
 
-    def test_trim_log_lines_caps_to_max_lines(self) -> None:
-        lines = [f"line-{i}" for i in range(700)]
-        trimmed = trim_log_lines(lines, MAX_LOG_LINES)
-        self.assertEqual(len(trimmed), MAX_LOG_LINES)
-        self.assertEqual(trimmed[0], "line-200")
-        self.assertEqual(trimmed[-1], "line-699")
+    def test_pause_duration_is_excluded_from_elapsed_and_eta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = [root / f"p{i}.png" for i in range(1, 4)]
+            for p in images:
+                p.write_bytes(b"img")
+
+            snapshots: list[ProgressSnapshot] = []
+            first_done = __import__("threading").Event()
+
+            def fast_ocr(path: Path, _cfg: RuntimeBatchConfig) -> list[dict]:
+                time.sleep(0.02)
+                if path.name == "p1.png":
+                    first_done.set()
+                return [{"id": 1, "text": path.stem}]
+
+            cfg = RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1)
+            runner = OcrBatchRunner(
+                images,
+                None,
+                cfg,
+                ocr_page_fn=fast_ocr,
+                on_progress_snapshot=snapshots.append,
+                request_delay=0.0,
+                sleep_slice=0.005,
+            )
+            runner.start()
+            self.assertTrue(first_done.wait(timeout=3.0))
+            runner.pause()
+            time.sleep(0.35)
+            runner.resume(cfg)
+            self.assertTrue(runner.wait(timeout=5.0))
+
+            self.assertGreaterEqual(len(snapshots), 2)
+            self.assertLess(snapshots[-1].elapsed_sec, 0.28)
+            self.assertEqual(snapshots[-1].eta_sec, 0.0)
 
 
 class TestProjectScopedCheckpoints(unittest.TestCase):
@@ -296,11 +328,52 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
         cp_dir = Path("D:/Repo/ObyG/ObyG_Data/checkpoints")
         p1 = build_checkpoint_path(cp_dir, Path("D:/Manga/A/Chap 1: Mở đầu?"))
         p2 = build_checkpoint_path(cp_dir, Path("D:/Manga/B/Chap 2"))
+        raw_a = build_checkpoint_path(cp_dir, Path("D:/MangaA/raw"))
+        raw_b = build_checkpoint_path(cp_dir, Path("D:/MangaB/raw"))
         self.assertEqual(p1.parent, cp_dir)
-        self.assertTrue(p1.name.endswith("_checkpoint.json"))
+        self.assertRegex(p1.name, r"^Chap_1_Mở_đầu_[0-9a-f]{8}\.json$")
         self.assertNotIn(":", p1.name)
         self.assertNotIn("?", p1.name)
         self.assertNotEqual(p1.name, p2.name)
+        self.assertNotEqual(raw_a.name, raw_b.name)
+
+    def test_runner_with_output_file_none_preserves_existing_txt_and_supports_nested_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chap1 = root / "Chap1"
+            chap2 = root / "Chap2"
+            chap1.mkdir()
+            chap2.mkdir()
+            for p in (chap1 / "02.png", chap1 / "01.png", chap2 / "02.png", chap2 / "01.png"):
+                p.write_bytes(b"img")
+
+            existing_txt = root / "existing.txt"
+            existing_txt.write_text("KEEP MANUAL EDITS", encoding="utf-8")
+
+            images = collect_image_files([root])
+            keys = build_page_checkpoint_keys(images)
+            self.assertEqual(keys, ["Chap1/01.png", "Chap1/02.png", "Chap2/01.png", "Chap2/02.png"])
+
+            cp_file = root / "checkpoints" / "root_abc12345.json"
+            runner = OcrBatchRunner(
+                images,
+                None,
+                RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
+                ocr_page_fn=lambda p, _c: [{"id": 1, "text": f"{p.parent.name}-{p.name}"}],
+                checkpoint_file=cp_file,
+                request_delay=0.0,
+                sleep_slice=0.005,
+                clear_on_complete=False,
+                page_keys=keys,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(timeout=5.0))
+            self.assertEqual(existing_txt.read_text(encoding="utf-8"), "KEEP MANUAL EDITS")
+
+            loaded = load_checkpoint(cp_file)
+            self.assertEqual(set(loaded.pages.keys()), set(keys))
+            self.assertEqual(loaded.pages["Chap1/01.png"][0]["text"], "Chap1-01.png")
+            self.assertEqual(loaded.pages["Chap2/01.png"][0]["text"], "Chap2-01.png")
 
     def test_runner_with_clear_on_complete_false_preserves_checkpoint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

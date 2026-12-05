@@ -1,5 +1,8 @@
 """While a batch runs the preview cannot be paged by hand; very large pages are drawn by window."""
 
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 from PIL import Image
@@ -29,6 +32,58 @@ class TestRunLockAndZoom(unittest.TestCase):
         self.assertNotEqual(out.getpixel((100, 100)), (255, 255, 255))
         self.assertEqual(out.getpixel((20, 180)), (255, 255, 255))
         self.assertEqual(ZOOM_MAX, 500)
+
+    def test_auto_fit_zoom_clamps_tiny_images_at_zoom_max(self) -> None:
+        class _FakeCanvas:
+            def update_idletasks(self):
+                pass
+
+            def winfo_height(self):
+                return 1000
+
+            def winfo_width(self):
+                return 800
+
+            def delete(self, *_a):
+                pass
+
+            def create_image(self, *_a, **_kw):
+                return 1
+
+            def configure(self, **_kw):
+                pass
+
+            def bbox(self, *_a):
+                return (0, 0, 100, 100)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "tiny.png"
+            Image.new("RGB", (50, 50), "white").save(img_path)
+
+            app = PreviewCropMixin()
+            app.image_files = [img_path]
+            app.manual_zoom = False
+            app.zoom_percent = 50
+            app.is_edit_mode = False
+            app.is_running = False
+            app.is_paused = False
+            app._overlay_debounce_id = None
+            app._tile_smooth_id = None
+            app.img_canvas = _FakeCanvas()
+            app.lbl_page = SimpleNamespace(configure=lambda **_kw: None)
+            app.lbl_zoom = SimpleNamespace(configure=lambda **_kw: None)
+            app.btn_zoom_in = SimpleNamespace(configure=lambda **_kw: None)
+            app.btn_zoom_out = SimpleNamespace(configure=lambda **_kw: None)
+            app.btn_prev = SimpleNamespace(configure=lambda **_kw: None)
+            app.btn_next = SimpleNamespace(configure=lambda **_kw: None)
+            app._clear_pending_crop_ui = lambda: None
+
+            from unittest.mock import patch
+
+            with patch("ObyG.ui.preview_crop.ImageTk.PhotoImage", return_value="fake-tk"):
+                app.load_preview_image(0)
+
+            self.assertEqual(app.zoom_percent, ZOOM_MAX)
 
 
 if __name__ == "__main__":

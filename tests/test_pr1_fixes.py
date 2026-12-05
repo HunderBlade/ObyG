@@ -54,10 +54,11 @@ class _WorkflowHost(OcrWorkflowMixin):
 
 
 class TestCheckpointAndExportFurigana(unittest.TestCase):
-    def test_checkpoint_path_uses_folder_name(self) -> None:
+    def test_checkpoint_path_uses_folder_name_and_path_hash(self) -> None:
         cp_dir = Path("D:/ObyG_Data/checkpoints")
         path = build_checkpoint_path(cp_dir, Path("D:/Manga/One Piece Vol 1"))
-        self.assertEqual(path, cp_dir / "One_Piece_Vol_1_checkpoint.json")
+        self.assertRegex(path.name, r"^One_Piece_Vol_1_[0-9a-f]{8}\.json$")
+        self.assertEqual(path.parent, cp_dir)
 
     def test_batch_flush_respects_export_furigana_while_checkpoint_keeps_ruby(self) -> None:
         for export_ruby, expected_out in ((False, "学校に行く"), (True, "学校《がっこう》に行く")):
@@ -179,6 +180,8 @@ class TestStopRaceAndDebugAndJpeg(unittest.TestCase):
             runner.start()
             runner.stop()
             runner.wait(timeout=2.0)
+            for t in runner._threads:
+                t.join(timeout=2.0)
             self.assertEqual(runner._in_flight_count, 0)
 
     def test_save_raw_response_requires_obyg_debug_env(self) -> None:

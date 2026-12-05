@@ -20,7 +20,6 @@ _HAS_DOTS = re.compile(r"…|‥|\.\.|・・")
 _DOTS_ONLY = re.compile(r"^[\s.…‥・･。．]+$")
 _SPOKEN = re.compile(r"[ぁ-ん].*[。！？!?…]\s*$")  # reads like something said, not a label on an object
 _SENTENCE_CLOSE = re.compile(r"(…|‥|\.\.|[。！？!?])\s*$")
-_ANY_DOTS = re.compile(r"…|‥|\.\.|・・")
 _LEADING_DOTS = re.compile(r"^\s*(…|‥|\.\.|・・)")
 _TRAILING_DOTS = re.compile(r"(…|‥|\.\.|・・)[!?！？。」』\s]*$")
 _LATIN_PREFIX = re.compile(r"^[A-Z]{2,5}\s*(?=[ぁ-んァ-ヶ一-龯])")

@@ -71,16 +71,17 @@ class TestFuriganaInOcr(unittest.TestCase):
 
 
 class TestFuriganaConfig(unittest.TestCase):
-    def test_defaults_and_persists(self) -> None:
+    def test_defaults_persists_and_ignores_legacy_use_furigana_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            path.write_text(json.dumps({"api_key": "k"}), encoding="utf-8")
+            path.write_text(json.dumps({"api_key": "k", "use_furigana": False}), encoding="utf-8")
             loaded = load_config(path)
-            self.assertTrue(loaded.use_furigana)
+            self.assertFalse(hasattr(loaded, "use_furigana"))
             self.assertFalse(loaded.export_furigana)
-            save_config(path, AppConfig(api_key="k", use_furigana=True, export_furigana=True))
+            save_config(path, AppConfig(api_key="k", export_furigana=True))
+            raw_saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertNotIn("use_furigana", raw_saved)
             reloaded = load_config(path)
-            self.assertTrue(reloaded.use_furigana)
             self.assertTrue(reloaded.export_furigana)
 
 

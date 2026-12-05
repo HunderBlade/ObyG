@@ -9,7 +9,7 @@ from typing import Any
 from google.genai import types
 from pydantic import BaseModel
 
-from ObyG.core.config import PROMPT_MODE_MANGA_VI, normalize_prompt_mode
+from ObyG.core.config import PROMPT_MODE_MANGA_VI, normalize_box_2d, normalize_prompt_mode
 
 
 class OcrBoxItem(BaseModel):
@@ -199,22 +199,6 @@ SAFETY_SETTINGS = [
     types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
     types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
 ]
-
-
-def normalize_box_2d(raw_box: Any) -> list[int] | None:
-    """Normalize and validate [ymin, xmin, ymax, xmax] into clamped 0..1000 ints, or None."""
-    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
-        return None
-    coords: list[int] = []
-    for val in raw_box:
-        if isinstance(val, bool) or not isinstance(val, (int, float)):
-            return None
-        clamped = max(0, min(1000, int(round(float(val)))))
-        coords.append(clamped)
-    ymin, xmin, ymax, xmax = coords
-    if ymin >= ymax or xmin >= xmax:
-        return None
-    return [ymin, xmin, ymax, xmax]
 
 
 def _clean_ocr_text_value(raw_val: Any) -> str:

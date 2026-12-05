@@ -213,6 +213,9 @@ def _capacity(box: tuple[float, float, float, float], ch: float) -> float:
     return (along / ch) * max(1.0, across / (1.25 * ch))
 
 
+from ObyG.core.image_utils import load_rgb_image
+
+
 def refine_boxes_on_gray(gray: Any, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return copies of items whose box_2d is snapped onto ink clusters (items without a box are kept)."""
     out = [dict(item) for item in items]
@@ -379,20 +382,14 @@ def load_gray(image_path: Any) -> Any:
     """Load an image as a grayscale uint8 array (EXIF-rotated), downscaled if it is enormous."""
     if not ink_refine_available():
         return None
-    from PIL import Image, ImageOps
+    from PIL import Image
 
-    with Image.open(image_path) as raw:
-        img = ImageOps.exif_transpose(raw)
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            img = Image.alpha_composite(bg, rgba)
-        img = img.convert("L")
-        w, h = img.size
-        if w * h > MAX_WORK_PIXELS:
-            scale = (MAX_WORK_PIXELS / float(w * h)) ** 0.5
-            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.BILINEAR)
-        return np.asarray(img, dtype=np.uint8)
+    img = load_rgb_image(image_path).convert("L")
+    w, h = img.size
+    if w * h > MAX_WORK_PIXELS:
+        scale = (MAX_WORK_PIXELS / float(w * h)) ** 0.5
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.BILINEAR)
+    return np.asarray(img, dtype=np.uint8)
 
 
 def refine_boxes_with_ink(image_path: Any, items: list[dict[str, Any]]) -> list[dict[str, Any]]:

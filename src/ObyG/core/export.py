@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ObyG.core.image_utils import build_page_checkpoint_keys, common_image_root
+
 
 def format_page_export_lines(items: list[dict[str, Any]]) -> list[str]:
     """Return non-empty trimmed text lines for final chapter_ocr.txt export."""
@@ -17,10 +19,10 @@ def format_page_export_lines(items: list[dict[str, Any]]) -> list[str]:
 
 
 def build_default_export_path(image_files: list[Path]) -> Path:
-    """Return default <folder_name>.txt inside the chapter folder (fallback chapter_ocr.txt)."""
+    """Return default <folder_name>.txt inside the chapter root (fallback chapter_ocr.txt)."""
     if not image_files:
         return Path("chapter_ocr.txt")
-    parent = Path(image_files[0]).parent
+    parent = common_image_root(image_files)
     folder_name = parent.name.strip()
     if folder_name:
         return parent / f"{folder_name}.txt"
@@ -34,12 +36,12 @@ def format_chapter_export_text(
     """Format full chapter export text with 2 blank lines (\\n\\n\\n) separating pages."""
     if not image_files:
         return ""
+    keys = build_page_checkpoint_keys(image_files)
     blocks: list[str] = []
-    for i, img_path in enumerate(image_files):
-        filename = Path(img_path).name
+    for i, label in enumerate(keys):
         lines = format_page_export_lines(ocr_results.get(i, []))
         if lines:
-            blocks.append(f"/{filename}\n" + "\n".join(lines))
+            blocks.append(f"/{label}\n" + "\n".join(lines))
         else:
-            blocks.append(f"/{filename}")
+            blocks.append(f"/{label}")
     return "\n\n\n".join(blocks) + "\n"

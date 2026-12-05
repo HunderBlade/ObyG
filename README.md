@@ -33,7 +33,7 @@
   - Tự động chọn dòng đầu tiên (`No. 1`), hỗ trợ điều hướng phím `↑` / `↓` với con trỏ ở đầu dòng (giữ nguyên vị trí nhấp chuột khi click trực tiếp vào văn bản).
   - Nhấn `Enter` tại bất kỳ vị trí con trỏ nào để tách thành ô mới ngay bên dưới; dán văn bản nhiều dòng tự gộp thành một dòng.
   - Sắp xếp thứ tự dòng (kéo-thả trên cột `No.`, `↑` / `↓`), giữ số `No.` cố định (Sticky `No.`), Undo/Redo, gộp dòng thông minh (Smart Merge), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất tệp `.txt`.
-- **Định dạng ảnh hỗ trợ**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`, `.heic`.
+- **Định dạng ảnh hỗ trợ**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`.
 - **Tự động phát hành & Tự cập nhật (`.exe`)**:
   - Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release-latest.yml`) tự động chạy unit test, đóng gói `ObyG.exe` và cập nhật vào bản phát hành `latest` duy nhất trên GitHub kèm `update_manifest.json` (`sha256`).
   - Bản đóng gói `ObyG.exe` tự kiểm tra ngầm khi khởi động (im lặng nếu mất mạng) và có nút **`↻ Cập nhật`** trên giao diện; khi có bản mới sẽ hỏi **Cập nhật ngay / Để sau**, tải có tiến trình, xác thực `sha256`, tự thay thế và mở lại app mà vẫn giữ nguyên `ObyG_Data/`.

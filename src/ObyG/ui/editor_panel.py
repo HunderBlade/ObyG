@@ -12,6 +12,10 @@ from ObyG.core.editor_state import (
     EDIT_TYPING_DEBOUNCE_MS,
     EditPageHistory,
     EditSnapshot,
+    MOVE_DOWN_ICON,
+    MOVE_UP_ICON,
+    REDO_ICON,
+    UNDO_ICON,
     compute_drop_slot_from_y,
     compute_next_selected_row,
     get_default_selected_row,
@@ -24,11 +28,101 @@ from ObyG.core.editor_state import (
     reorder_edit_item,
     split_edit_item_at_cursor,
 )
-from ObyG.ui.theme import BTN_HOVER, BTN_PRIMARY, FONT_EDITOR, TEXT_MAIN
+from ObyG.ui.theme import (
+    BG_INPUT,
+    BG_PANEL,
+    BORDER,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    BTN_PR_HOVER,
+    CORNER,
+    FONT_EDITOR,
+    FONT_FAMILY_UI,
+    TEXT_MAIN,
+    TEXT_MUTED,
+    menu_style,
+)
 
 
 class EditorPanelMixin:
     """Mixin for Post-OCR line-by-line editing, history, drag-drop reorder, and keyboard navigation."""
+
+    def setup_edit_panel(self):
+        self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+
+        self.frame_toolbar = ctk.CTkFrame(self.frame_edit, fg_color="transparent", height=45)
+        self.frame_toolbar.pack(fill="x", padx=10, pady=(10, 5))
+
+        # Save / cancel get their own row so the narrower editor never clips them. It sits at the top:
+        # on a scaled laptop screen the bottom of the window can fall behind the taskbar.
+        self.frame_actions = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
+        self.frame_actions.pack(fill="x", padx=10, pady=(0, 6))
+
+        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_up)
+        self.btn_move_up.pack(side="left", padx=(0, 5))
+
+        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_down)
+        self.btn_move_down.pack(side="left", padx=(0, 8))
+
+        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.undo_edit, state="disabled")
+        self.btn_undo.pack(side="left", padx=(0, 5))
+
+        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.redo_edit, state="disabled")
+        self.btn_redo.pack(side="left", padx=(0, 8))
+
+        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.add_box)
+        self.btn_add_box.pack(side="left", padx=(0, 5))
+
+        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
+        self.btn_del_box.pack(side="left", padx=(0, 8))
+
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12), command=self.reset_page_text)
+        self.btn_reset.pack(side="left", padx=(0, 8))
+
+        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.trigger_reocr_current_page)
+        self.btn_reocr.pack(side="left", padx=(0, 2))
+        self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
+
+        self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.show_reocr_options_menu)
+        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
+
+        self.btn_ruby = ctk.CTkButton(self.frame_toolbar, text="ふりがな", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Yu Gothic UI", 12), command=self.toggle_ruby_view)
+        self.btn_ruby.pack(side="left", padx=(0, 8))
+
+        self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=("Segoe UI", 11, "italic"), text_color=TEXT_MUTED)
+        self.lbl_reocr_status.pack(side="left", padx=(0, 6))
+
+        self.btn_done = ctk.CTkButton(self.frame_actions, text="Done", width=70, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
+        self.btn_done.pack(side="right")
+
+        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Save", width=65, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.save_draft_export)
+        self.btn_save_draft.pack(side="right", padx=(0, 6))
+
+        self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=55, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.cancel_editing)
+        self.btn_cancel_edit.pack(side="right", padx=(0, 6))
+
+        self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
+        self.frame_header.pack(fill="x")
+        self.frame_header.grid_columnconfigure(1, weight=1)
+
+        self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=50)
+        self.lbl_col_box.grid(row=0, column=0, padx=5, pady=3, sticky="w")
+
+        self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN)
+        self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
+
+        self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
+        self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
+
+    def show_context_menu(self, event, entry):
+        menu = tk.Menu(self, **menu_style(self))
+        menu.add_command(label="Copy", command=lambda: entry._entry.event_generate("<<Copy>>"))
+        menu.add_command(label="Cut", command=lambda: entry._entry.event_generate("<<Cut>>"))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     # ================================
     # LOGIC LỊCH SỬ UNDO / REDO & PHÍM TẮT EDIT MODE
@@ -58,24 +152,32 @@ class EditorPanelMixin:
     def _on_shortcut_undo(self):
         if not getattr(self, "is_edit_mode", False):
             return None
+        if getattr(self, "is_reocr_running", False):
+            return "break"
         self.undo_edit()
         return "break"
 
     def _on_shortcut_redo(self):
         if not getattr(self, "is_edit_mode", False):
             return None
+        if getattr(self, "is_reocr_running", False):
+            return "break"
         self.redo_edit()
         return "break"
 
     def _on_shortcut_move_up(self):
         if not getattr(self, "is_edit_mode", False):
             return None
+        if getattr(self, "is_reocr_running", False):
+            return "break"
         self.move_box_up()
         return "break"
 
     def _on_shortcut_move_down(self):
         if not getattr(self, "is_edit_mode", False):
             return None
+        if getattr(self, "is_reocr_running", False):
+            return "break"
         self.move_box_down()
         return "break"
 
@@ -286,8 +388,11 @@ class EditorPanelMixin:
                 default_idx = get_default_selected_row(len(self.edit_rows))
                 if default_idx >= 0:
                     self.select_row(default_idx, cursor_to_start=True)
-                elif self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
-                    self.refresh_preview_overlay(scroll_to_selected=False)
+                elif self.__dict__.get("is_edit_mode", False):
+                    if hasattr(self, "refresh_preview_overlay"):
+                        self.refresh_preview_overlay(scroll_to_selected=False)
+                    if hasattr(self, "refresh_ruby_view"):
+                        self.refresh_ruby_view()
         finally:
             self._restoring_snapshot = False
         self._update_undo_redo_buttons()
@@ -875,8 +980,11 @@ class EditorPanelMixin:
                 self.select_row(new_idx, cursor_to_start=True)
             else:
                 self.selected_row_index = -1
-                if self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
-                    self.refresh_preview_overlay(scroll_to_selected=False)
+                if self.__dict__.get("is_edit_mode", False):
+                    if hasattr(self, "refresh_preview_overlay"):
+                        self.refresh_preview_overlay(scroll_to_selected=False)
+                    if hasattr(self, "refresh_ruby_view"):
+                        self.refresh_ruby_view()
             self._record_structural_snapshot()
 
     def reset_page_text(self):

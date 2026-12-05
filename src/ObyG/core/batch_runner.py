@@ -13,7 +13,6 @@ from ObyG.core.config import (
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
     DEFAULT_REQUEST_DELAY_SEC,
-    MAX_LOG_LINES,
     MAX_PAGE_RETRIES,
     RuntimeBatchConfig,
     SLEEP_SLICE_SEC,
@@ -94,22 +93,13 @@ def format_progress_status(
     return f"Processing {completed}/{total} ({active_threads} luồng) — {pct}% | ETA: {eta_str}"
 
 
-def trim_log_lines(lines: list[str], max_lines: int = MAX_LOG_LINES) -> list[str]:
-    """Keep at most the newest max_lines entries."""
-    if max_lines <= 0:
-        return []
-    if len(lines) <= max_lines:
-        return list(lines)
-    return list(lines[-max_lines:])
-
-
 class OcrBatchRunner:
     """Dynamic multi-threaded batch OCR coordinator with strict page-order output."""
 
     def __init__(
         self,
         image_files: list[Path],
-        output_file: Path,
+        output_file: Path | None,
         initial_config: RuntimeBatchConfig,
         ocr_page_fn: Callable[[Path, RuntimeBatchConfig], list[dict[str, Any]]],
         on_log: Callable[[str], None] | None = None,
@@ -126,9 +116,14 @@ class OcrBatchRunner:
         sleep_slice: float = SLEEP_SLICE_SEC,
         clear_on_complete: bool = True,
         max_page_retries: int = MAX_PAGE_RETRIES,
+        page_keys: list[str] | None = None,
     ) -> None:
         self._image_files = list(image_files)
-        self._output_file = Path(output_file)
+        self._output_file = Path(output_file) if output_file is not None else None
+        if page_keys is not None and len(page_keys) == len(self._image_files):
+            self._page_keys = list(page_keys)
+        else:
+            self._page_keys = [Path(p).name for p in self._image_files]
         self._config = self._validate_config(initial_config)
         self._ocr_page_fn = ocr_page_fn
         self._on_log = on_log
@@ -161,6 +156,8 @@ class OcrBatchRunner:
         self._live_workers = 0
         self._desired_workers = 0
         self._batch_start_time = 0.0
+        self._paused_at: float | None = None
+        self._paused_total = 0.0
         self._fatal_error: Exception | None = None
         self._stopped = False
         self._finished_notified = False
@@ -190,7 +187,6 @@ class OcrBatchRunner:
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
             use_marks=bool(cfg.use_marks),
-            use_furigana=bool(cfg.use_furigana),
             export_furigana=bool(cfg.export_furigana),
         )
 
@@ -209,10 +205,23 @@ class OcrBatchRunner:
         self._threads.append(worker)
         worker.start()
 
+    def _elapsed_sec_locked(self, now: float | None = None) -> float:
+        """Compute elapsed processing seconds excluding paused duration (caller holds _lock)."""
+        if self._batch_start_time <= 0.0:
+            return 0.0
+        ref = self._paused_at if self._paused_at is not None else (time.time() if now is None else now)
+        return max(0.0, ref - self._batch_start_time - self._paused_total)
+
+    def _elapsed_sec(self) -> float:
+        with self._lock:
+            return self._elapsed_sec_locked()
+
     def start(self) -> None:
         """Start the batch run, pre-populating any resumed checkpoint pages."""
         self._batch_start_time = time.time()
-        if self._output_file.exists():
+        self._paused_at = None
+        self._paused_total = 0.0
+        if self._output_file is not None and self._output_file.exists():
             self._output_file.unlink()
 
         if self._total == 0:
@@ -223,12 +232,12 @@ class OcrBatchRunner:
 
         restored_results: list[PageResult] = []
         with self._lock:
-            for i, path in enumerate(self._image_files):
-                if path.name in self._initial_completed_pages:
+            for i, (path, page_key) in enumerate(zip(self._image_files, self._page_keys)):
+                if page_key in self._initial_completed_pages:
                     res = PageResult(
                         page_index=i,
-                        filename=path.name,
-                        items=self._initial_completed_pages[path.name],
+                        filename=page_key,
+                        items=self._initial_completed_pages[page_key],
                         attempts=0,
                         elapsed_sec=0.0,
                     )
@@ -236,7 +245,7 @@ class OcrBatchRunner:
                     self._completed_count += 1
                     restored_results.append(res)
                 else:
-                    self._pending.append(PageTask(page_index=i, image_path=path, filename=path.name))
+                    self._pending.append(PageTask(page_index=i, image_path=path, filename=page_key))
 
             self._flush_contiguous_locked()
             completed_now = self._completed_count
@@ -278,11 +287,17 @@ class OcrBatchRunner:
 
     def pause(self) -> None:
         """Pause all workers before next page, during request_delay, and during retry sleeps."""
+        with self._lock:
+            if self._paused_at is None:
+                self._paused_at = time.time()
         self._pause_event.clear()
 
     def stop(self) -> dict[int, PageResult]:
         """Abandon pending and in-flight pages and return the finished ones; the checkpoint is kept."""
         with self._lock:
+            if self._paused_at is not None:
+                self._paused_total += max(0.0, time.time() - self._paused_at)
+                self._paused_at = None
             self._stopped = True
             self._pending.clear()
             self._desired_workers = 0
@@ -295,6 +310,9 @@ class OcrBatchRunner:
         """Apply updated config and resume all workers, scaling worker count dynamically."""
         validated = self._validate_config(new_config)
         with self._lock:
+            if self._paused_at is not None:
+                self._paused_total += max(0.0, time.time() - self._paused_at)
+                self._paused_at = None
             self._config = validated
             remaining_work = len(self._pending) + self._in_flight_count
             if remaining_work > 0 and self._fatal_error is None:
@@ -328,13 +346,14 @@ class OcrBatchRunner:
         """Append contiguous completed pages starting at _next_flush_index (caller holds _lock)."""
         while self._next_flush_index in self._results:
             res = self._results[self._next_flush_index]
-            export_ruby = self._config.export_furigana
-            plain_text = "\n".join(
-                str(item["text"]) if export_ruby else strip_ruby(str(item["text"]))
-                for item in res.items
-            )
-            with open(self._output_file, "a", encoding="utf-8") as out:
-                out.write(f"/{res.filename}\n{plain_text}\n\n")
+            if self._output_file is not None:
+                export_ruby = self._config.export_furigana
+                plain_text = "\n".join(
+                    str(item["text"]) if export_ruby else strip_ruby(str(item["text"]))
+                    for item in res.items
+                )
+                with open(self._output_file, "a", encoding="utf-8") as out:
+                    out.write(f"/{res.filename}\n{plain_text}\n\n")
             self._next_flush_index += 1
 
     def _abort_fatal(self, exc: Exception) -> None:
@@ -375,7 +394,7 @@ class OcrBatchRunner:
                 if self._on_page_started is not None:
                     self._on_page_started(task)
 
-                start_elapsed = time.time() - self._batch_start_time
+                start_elapsed = self._elapsed_sec()
                 self._log(
                     f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
                     f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
@@ -401,7 +420,7 @@ class OcrBatchRunner:
                             return
                         if attempt >= self._max_page_retries:
                             page_failed = True
-                            current_elapsed = time.time() - self._batch_start_time
+                            current_elapsed = self._elapsed_sec()
                             self._log(
                                 f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
                                 f"❌ Bỏ qua ảnh {task.filename} sau {attempt} lần retry "
@@ -410,7 +429,7 @@ class OcrBatchRunner:
                             break
                         attempt += 1
                         wait_time = min(2 ** attempt, self._max_retry_delay)
-                        current_elapsed = time.time() - self._batch_start_time
+                        current_elapsed = self._elapsed_sec()
                         err_msg = format_friendly_api_error(exc, cfg_snapshot.api_key)
                         self._log(
                             f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
@@ -418,7 +437,7 @@ class OcrBatchRunner:
                         )
                         self._interruptible_sleep(wait_time)
 
-                end_elapsed = time.time() - self._batch_start_time
+                end_elapsed = self._elapsed_sec()
                 result = PageResult(
                     page_index=task.page_index,
                     filename=task.filename,

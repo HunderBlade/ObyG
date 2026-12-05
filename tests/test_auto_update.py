@@ -12,7 +12,8 @@ from urllib.error import URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import ObyG.app as obyg_app
-import ObyG.engine as ocr_engine
+from ObyG.core import updater as ocr_engine
+from ObyG.ui.settings_panel import SettingsPanelMixin
 
 
 class _FakeHttpResponse:
@@ -207,6 +208,18 @@ class TestDownloadIntegrityAndReplaceScript(unittest.TestCase):
         self.assertIn('start "" /D', script)
         self.assertNotIn("ObyG_Data", script)
 
+    def test_build_windows_replace_script_sets_utf8_codepage_for_unicode_paths(self) -> None:
+        script = ocr_engine.build_windows_replace_script(
+            Path(r"D:\Truyện\ObyG.exe"),
+            Path(r"C:\Users\Đức\Downloads\ObyG.exe.new"),
+            wait_pid=5150,
+        )
+        lines = script.splitlines()
+        self.assertEqual(lines[0], "@echo off")
+        self.assertEqual(lines[1], "chcp 65001 >nul")
+        self.assertIn(r'set "TARGET_EXE=D:\Truyện\ObyG.exe"', script)
+        self.assertIn(r'set "NEW_EXE=C:\Users\Đức\Downloads\ObyG.exe.new"', script)
+
 
 class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
     def test_can_run_update_blocks_during_ocr_reocr_and_edit_mode(self) -> None:
@@ -231,7 +244,7 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
         self.assertFalse(app._can_run_update()[0])
 
     def test_ui_and_workflow_files_wire_auto_update(self) -> None:
-        settings_src = inspect.getsource(obyg_app.SettingsPanelMixin.setup_right_panel)
+        settings_src = inspect.getsource(SettingsPanelMixin.setup_right_panel)
         self.assertIn("btn_check_update", settings_src)
         self.assertIn("check_updates_async(manual=True)", settings_src)
 

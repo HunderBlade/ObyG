@@ -7,7 +7,6 @@ import re
 from typing import Any, Callable, Iterable
 
 from ObyG.core.config import (
-    API_PROVIDER_AI_STUDIO,
     API_PROVIDER_VERTEX_EXPRESS,
     DEFAULT_API_MODE,
     EXCLUDED_MODEL_MARKERS,
@@ -72,11 +71,6 @@ def filter_and_sort_models(raw_models: Iterable[Any]) -> list[ModelOption]:
     return prioritized + others
 
 
-def detect_api_provider(api_key: str) -> str:
-    """Detect whether api_key belongs to Vertex AI Express ('AQ.') or Google AI Studio."""
-    return API_PROVIDER_VERTEX_EXPRESS if is_vertex_express_key(api_key) else API_PROVIDER_AI_STUDIO
-
-
 def create_genai_client(
     api_key: str,
     api_mode: str = DEFAULT_API_MODE,
@@ -119,11 +113,9 @@ _FATAL_ERROR_MARKERS = (
     "NOT_FOUND",
     "INVALID_ARGUMENT",
 )
-
-
-def is_vertex_express_key(api_key: str) -> bool:
-    """Return True when the API key uses the Vertex AI Express 'AQ.' prefix."""
-    return isinstance(api_key, str) and api_key.strip().startswith("AQ.")
+_FATAL_HTTP_STATUS_RE = re.compile(
+    r"(?:^|(?:HTTP(?:/\d(?:\.\d)?)?|STATUS(?:_CODE)?|CODE|ERROR)[\s:=(\['\"]+)\b(400|401|403|404)\b"
+)
 
 
 def is_fatal_api_error(exc: Exception) -> bool:
@@ -136,7 +128,7 @@ def is_fatal_api_error(exc: Exception) -> bool:
     upper_msg = str(exc).upper()
     if any(marker in upper_msg for marker in _FATAL_ERROR_MARKERS):
         return True
-    return any(re.search(rf"\b{code}\b", upper_msg) for code in _FATAL_STATUS_CODES)
+    return bool(_FATAL_HTTP_STATUS_RE.search(upper_msg))
 
 
 def _sanitize_error_message(exc: Exception | str, api_key: str) -> str:

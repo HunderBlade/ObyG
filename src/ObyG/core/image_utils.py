@@ -3,26 +3,104 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Iterable, Sequence
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from ObyG.core.prompts import normalize_box_2d
 
-EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".heic"}
+EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
 OCR_TARGET_SIZE = 900
+
+
+def build_image_filedialog_pattern() -> str:
+    """Return semicolon-separated glob pattern derived directly from EXTENSIONS."""
+    return ";".join(f"*{ext}" for ext in sorted(EXTENSIONS))
+
+
+def _natural_tokens(text: str) -> list[int | str]:
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", text)]
 
 
 def natural_sort_key(path):
     """Return a natural-sort key splitting numeric runs for filename ordering."""
-    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", path.name)]
+    return _natural_tokens(Path(path).name)
+
+
+def common_image_root(image_files: Sequence[Path]) -> Path:
+    """Return the deepest shared directory across image_files, falling back to first parent."""
+    if not image_files:
+        return Path(".")
+    parents = [Path(p).parent for p in image_files]
+    if len(parents) == 1:
+        return parents[0]
+    try:
+        return Path(os.path.commonpath([str(p) for p in parents]))
+    except ValueError:
+        return parents[0]
+
+
+def natural_path_sort_key(path: Path, root: Path | None = None) -> list[list[int | str]]:
+    """Return a per-segment natural-sort key relative to root for nested folder ordering."""
+    p = Path(path)
+    if root is not None:
+        try:
+            parts = p.relative_to(root).parts
+            if parts:
+                return [_natural_tokens(part) for part in parts]
+        except ValueError:
+            pass
+    return [_natural_tokens(p.name)]
+
+
+def build_page_checkpoint_keys(image_files: Sequence[Path]) -> list[str]:
+    """Use basename for flat single-folder chapters and POSIX relative paths for nested folders."""
+    if not image_files:
+        return []
+    paths = [Path(p) for p in image_files]
+    if len({p.parent for p in paths}) <= 1:
+        return [p.name for p in paths]
+    root = common_image_root(paths)
+    keys: list[str] = []
+    for p in paths:
+        try:
+            keys.append(p.relative_to(root).as_posix())
+        except ValueError:
+            keys.append(p.name)
+    return keys
+
+
+def collect_image_files(paths: Iterable[str | Path]) -> list[Path]:
+    """Collect supported images from files/folders in a single case-insensitive pass, naturally sorted."""
+    collected: list[Path] = []
+    seen: set[Path] = set()
+    dir_roots: list[Path] = []
+    for raw_path in paths:
+        path = Path(raw_path)
+        if path.is_dir():
+            dir_roots.append(path)
+            for candidate in path.rglob("*"):
+                if candidate.is_file() and candidate.suffix.lower() in EXTENSIONS and candidate not in seen:
+                    seen.add(candidate)
+                    collected.append(candidate)
+        elif path.is_file() and path.suffix.lower() in EXTENSIONS and path not in seen:
+            seen.add(path)
+            collected.append(path)
+    if not collected:
+        return []
+    if len(dir_roots) == 1 and len(list(paths)) == 1:
+        sort_root = dir_roots[0]
+    else:
+        sort_root = common_image_root(collected)
+    return sorted(collected, key=lambda p: natural_path_sort_key(p, sort_root))
 
 
 def get_mime_type(path):
     """Return MIME type string for a supported image file path."""
-    ext = path.suffix.lower()
+    ext = Path(path).suffix.lower()
     mimes = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
@@ -31,38 +109,59 @@ def get_mime_type(path):
         ".bmp": "image/bmp",
         ".tiff": "image/tiff",
         ".tif": "image/tiff",
-        ".heic": "image/heic",
-        ".heif": "image/heic",
     }
     return mimes.get(ext, "application/octet-stream")
 
 
-def prepare_image_bytes(image_path, target_size=OCR_TARGET_SIZE):
-    """Load an image, resize shortest side to target_size if larger, and return (bytes, mime)."""
-    with Image.open(image_path) as img:
-        img = ImageOps.exif_transpose(img)
-        w, h = img.size
+def _open_rgb_with_orientation(image_path: Path | str) -> tuple[Image.Image, int]:
+    """Open an image, apply EXIF rotation, composite transparency onto white, and return (RGB Image, orientation)."""
+    with Image.open(image_path) as raw:
+        try:
+            orientation = int(raw.getexif().get(274, 1) or 1)
+        except Exception:
+            orientation = 1
+        img = ImageOps.exif_transpose(raw)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(bg, rgba)
+        return img.convert("RGB"), orientation
 
-        if min(w, h) <= target_size:
-            with open(image_path, "rb") as f:
-                return f.read(), get_mime_type(image_path)
 
+def load_rgb_image(image_path: Path | str) -> Image.Image:
+    """Open an image, apply EXIF orientation, and composite any transparency onto a white RGB background."""
+    rgb_img, _ = _open_rgb_with_orientation(image_path)
+    return rgb_img
+
+
+def _encode_clean_image_bytes(
+    rgb_img: Image.Image,
+    image_path: Path | str,
+    orientation: int,
+    target_size: int = OCR_TARGET_SIZE,
+) -> tuple[bytes, str]:
+    """Return raw disk bytes only for unrotated small images; otherwise downscale and JPEG-encode."""
+    w, h = rgb_img.size
+    if min(w, h) <= target_size and orientation == 1:
+        with open(image_path, "rb") as f:
+            return f.read(), get_mime_type(image_path)
+
+    img = rgb_img
+    if min(w, h) > target_size:
         scale = target_size / float(min(w, h))
         new_w = max(1, int(round(w * scale)))
         new_h = max(1, int(round(h * scale)))
-        img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        img = rgb_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-            bg = Image.new("RGB", img.size, (255, 255, 255))
-            rgba = img.convert("RGBA")
-            bg.paste(rgba, mask=rgba.split()[3])
-            img = bg
-        elif img.mode != "RGB":
-            img = img.convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
+    return buf.getvalue(), "image/jpeg"
 
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
-        return buf.getvalue(), "image/jpeg"
+
+def prepare_image_bytes(image_path, target_size=OCR_TARGET_SIZE):
+    """Load an image, resize shortest side to target_size if larger, and return (bytes, mime)."""
+    rgb_img, orientation = _open_rgb_with_orientation(image_path)
+    return _encode_clean_image_bytes(rgb_img, image_path, orientation, target_size=target_size)
 
 
 def map_canvas_rect_to_image_box(
