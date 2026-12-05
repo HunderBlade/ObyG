@@ -327,7 +327,7 @@ def render_boxes_overlay(
     displayed_size: tuple[int, int] | None = None,
     offset: tuple[float, float] = (0.0, 0.0),
 ) -> Image.Image:
-    """Composite semi-transparent green/blue box_2d overlays with outer white-stroked Sticky No. labels.
+    """Composite semi-transparent green/blue box_2d overlays with outer white-stroked No. labels.
     When base_image is only a window onto a larger page, give the page's displayed size and the window's
     negated origin as offset."""
     base_rgba = base_image.convert("RGBA")

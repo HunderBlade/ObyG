@@ -18,21 +18,21 @@
   - Nút **↻ Tải Model** nạp động danh sách model Gemini hỗ trợ tạo nội dung ở luồng nền (có danh sách mặc định dự phòng khi ngoại tuyến hoặc không liệt kê được).
   - **Thinking Level**: Tự động đồng bộ theo năng lực model — đủ 5 mức `minimal`, `low`, `medium`, `high`, `xhigh` (mặc định `high`) cho model hỗ trợ suy luận, hoặc tự khóa ở `none` cho model không hỗ trợ.
 - **Chế độ Prompt (`Prompt Mode`)**: Chọn giữa **Manga (JP / EN)** (mặc định) và **Manga Tiếng Việt (VI)** (đọc đúng trình tự Phải → Trái, Trên → Dưới, tách bóng ghép, giữ chính xác dấu tiếng Việt, chuẩn hóa `ALL CAPS` về sentence case, loại bỏ SFX tiếng Việt & credit nhóm dịch; tự động lưu vào `config.json`, đổi được khi `Pause` và đồng bộ cả Khoanh vùng OCR).
-- **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang (tách biệt theo dấu vân tay đường dẫn, hỗ trợ thư mục nhiều chương lồng nhau theo đường dẫn tương đối và không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga và không xóa hay ghi đè tệp `.txt` hiện có cho tới khi bạn lưu/xuất tường minh. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
+- **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang (tách biệt theo dấu vân tay đường dẫn, hỗ trợ thư mục nhiều chương lồng nhau theo đường dẫn tương đối và không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga và không xóa hay ghi đè tệp `.txt` hiện có cho tới khi bạn lưu/xuất tường minh. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Lưu & Đóng`).
 - **Re-OCR & Khoanh vùng OCR (Region OCR)**: Nút **Re-OCR** chạy lại 1 click cho trang hiện tại (kèm menu `▾`/chuột phải chọn tạm Model & Thinking Level); nút **✂** (hoặc `Shift + kéo` trên ảnh) cho phép khoanh vùng cắt ảnh gốc full-res, xác nhận rồi nối kết quả vào cuối danh sách `No.`.
-- **Xuất file linh hoạt (`Save`, `Save As`, `Done`, `Hủy`)**: Mặc định gợi ý `<tên_thư_mục>.txt` trong thư mục chương (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu nháp `Save` (`Ctrl+S` / `Ctrl+Shift+S`) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
+- **Xuất file linh hoạt (`Lưu`, `Lưu & Đóng`, `Hủy`)**: Mở cả thư mục thì `Lưu` / `Lưu & Đóng` ghi thẳng vào `<tên_thư_mục>.txt` trong thư mục chương (nếu file đã có từ trước sẽ hỏi trước khi ghi đè); chọn ảnh lẻ thì hỏi nơi lưu (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu giữa chừng bằng `Lưu` (`Ctrl+S`; `Ctrl+Shift+S` để chọn tên khác) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
 - **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`, loại trừ hoàn toàn thời gian tạm dừng). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** hoặc **Threads** (tăng/giảm luồng an toàn không treo lô) rồi nhấn **Resume**; tự động lưu nguyên tử cấu hình vào `config.json`. Mọi phiên kết nối API đều được đóng sạch sau mỗi lượt gọi. Nút **Stop** dừng lô và mở các trang đã xong để xem/sửa, giữ checkpoint để chạy tiếp. Khi xong cả lô mà bạn đang ở cửa sổ khác, app phát âm báo.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
   - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`). Ảnh xem trước: lăn chuột để zoom quanh con trỏ, pinch trên touchpad để zoom, kéo chuột trái/chuột giữa hoặc vuốt 2 ngón để di chuyển ảnh; click vào ô `%` để trở về vừa khung.
-  - **Furigana (luôn đọc khi bật Đánh số khung)**: dòng sửa là chữ thuần; bật nút **ふりがな** để xem chữ nhỏ phía trên, bôi đen và copy (`Ctrl+C` giữ `漢字《かんじ》`), và khi đó file `.txt` lưu ra cũng giữ ký hiệu này.
-  - **Đánh số khung (ô bật/tắt, mặc định bật, chỉ cho Manga JP / EN)**: app tự tìm các cột chữ, đánh số lên một bản sao của trang và gửi kèm ảnh gốc; Gemini đọc chữ rồi chỉ ra số khung của từng câu, nên khung lấy từ nét chữ thật. Mỗi trang vẫn 1 lượt gọi. Mục được model nhận là SFX hoặc chữ lặt vặt thuộc đồ vật trong tranh (điểm số, chữ trên bài kiểm tra…) sẽ bị loại. Việc gộp/tách thoại do code quyết định theo khoảng cách giữa các cột, và thứ tự đọc theo khung tranh (trên → dưới, phải → trái).
+  - **Furigana (luôn đọc ở chế độ Manga JP / EN)**: dòng sửa là chữ thuần; bật nút **ふりがな** để xem chữ nhỏ phía trên, bôi đen và copy (`Ctrl+C` giữ `漢字《かんじ》`). Cạnh nút lưu chọn **Chữ thuần** hoặc **Kèm furigana** cho file `.txt` (app nhớ lựa chọn).
+  - **Đánh số khung (luôn dùng ở chế độ Manga JP / EN)**: app tự tìm các cột chữ, đánh số lên một bản sao của trang và gửi kèm ảnh gốc; Gemini đọc chữ rồi chỉ ra số khung của từng câu, nên khung lấy từ nét chữ thật. Mỗi trang vẫn 1 lượt gọi. Mục được model nhận là SFX hoặc chữ lặt vặt thuộc đồ vật trong tranh (điểm số, chữ trên bài kiểm tra…) sẽ bị loại. Việc gộp/tách thoại do code quyết định theo khoảng cách giữa các cột, và thứ tự đọc theo khung tranh (trên → dưới, phải → trái).
   - **Trang lỗi không chặn cả lô**: lỗi tạm thời (503, 429, mạng) được thử lại tối đa 10 lần trên cùng model; quá số đó thì bỏ qua trang, liệt kê trong nhật ký và hộp thoại để Re-OCR thủ công.
   - **Khung chữ chính xác hơn**: Gemini đọc chữ tốt nhưng đặt khung lỏng (chỉ phủ 1 cột, lệch vài % trang). Sau mỗi lần OCR, app dò các cụm nét mực chữ thật trên ảnh gốc bằng xử lý ảnh (OpenCV, không dùng model AI nào, không tốn thêm lượt API) và "hút" khung của từng dòng vào đúng cụm chữ đó — gồm đủ các cột, furigana và dấu `…！？` cuối câu. Chỗ không chắc chắn thì giữ nguyên khung của Gemini.
-  - **Hiển thị khung OCR (`box_2d`) & tương tác 2 chiều**: Mặc định bật lớp phủ bán trong suốt (khung thường xanh lá, khung đang chọn xanh dương, nhãn số góc trên-trái khớp Sticky `No.`) kèm nút **Box** bật/tắt nhanh. Chọn dòng ở bảng Edit tự highlight & cuộn ảnh tới khung; click vào khung trên ảnh (khi không bật Crop) tự cuộn bảng Edit, chọn & đặt con trỏ ở đầu dòng.
+  - **Hiển thị khung OCR (`box_2d`) & tương tác 2 chiều**: Mặc định bật lớp phủ bán trong suốt (khung thường xanh lá, khung đang chọn xanh dương, nhãn số góc trên-trái khớp số `No.`) kèm nút **Box** bật/tắt nhanh. Chọn dòng ở bảng Edit tự highlight & cuộn ảnh tới khung; click vào khung trên ảnh (khi không bật Crop) tự cuộn bảng Edit, chọn & đặt con trỏ ở đầu dòng.
   - Tự động chọn dòng đầu tiên (`No. 1`), hỗ trợ điều hướng phím `↑` / `↓` với con trỏ ở đầu dòng (giữ nguyên vị trí nhấp chuột khi click trực tiếp vào văn bản).
   - Nhấn `Enter` tại bất kỳ vị trí con trỏ nào để tách thành ô mới ngay bên dưới; dán văn bản nhiều dòng tự gộp thành một dòng.
-  - Sắp xếp thứ tự dòng (kéo-thả trên cột `No.`, `↑` / `↓`), giữ số `No.` cố định (Sticky `No.`), Undo/Redo, gộp dòng thông minh (Smart Merge), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất tệp `.txt`.
+  - Sắp xếp thứ tự dòng (kéo-thả trên cột `No.`, `↑` / `↓`), số `No.` luôn theo vị trí trong bảng, Undo/Redo, gộp dòng thông minh (Smart Merge), thêm/xóa/khôi phục (`+`, `🗑`, `↺ Reset All`), tự động bỏ qua các ô trống khi xuất tệp `.txt`.
 - **Định dạng ảnh hỗ trợ**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`.
 - **Tự động phát hành & Tự cập nhật (`.exe`)**:
   - Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release-latest.yml`) tự động chạy unit test, đóng gói `ObyG.exe` và cập nhật vào bản phát hành `latest` duy nhất trên GitHub kèm `update_manifest.json` (`sha256`).
@@ -65,7 +65,7 @@ uv run ObyG
 2. Kéo-thả thư mục chứa ảnh chương truyện (hoặc chọn **Chọn Thư Mục** / **Chọn File Ảnh**).
 3. Nhấn **Start OCR** để chạy; có thể **Pause**, điều chỉnh cấu hình và **Resume** bất kỳ lúc nào.
 4. Sau khi hoàn tất, ứng dụng tự mở màn hình **Edit Mode** để rà soát từng dòng văn bản bên cạnh ảnh gốc.
-5. Nhấn **Done** để xuất kết quả sạch ra tệp `<tên_thư_mục>.txt` trong thư mục chương truyện (hoặc dùng **Save** / `Ctrl+S` để lưu nháp mà không thoát Edit Mode).
+5. Nhấn **Lưu & Đóng** để xuất kết quả sạch ra tệp `<tên_thư_mục>.txt` trong thư mục chương truyện (hoặc dùng **Lưu** / `Ctrl+S` để lưu mà không thoát Edit Mode).
 
 ### Thao tác nhanh trong màn hình chỉnh sửa
 
@@ -88,13 +88,13 @@ uv run ObyG
 | Lăn chuột / pinch touchpad trên ảnh | Zoom quanh vị trí con trỏ (10–500%); click ô `%` để về vừa khung |
 | Kéo chuột trái / chuột giữa / vuốt 2 ngón | Di chuyển ảnh đang zoom (click không kéo vẫn chọn khung như cũ) |
 | Click số trang `3 / 19 ▾` | Xổ danh sách trang để nhảy tới (khoá khi đang chạy OCR; preview tự theo trang đang xử lý) |
-| `Ctrl+G` (hoặc nút cuối danh sách) | Mở bảng ảnh thu nhỏ; trong Edit Mode có vẽ khung chữ khi nút **Box** đang bật |
-| Nút `ふりがな` | Đổi giữa bảng sửa và chế độ xem có furigana (kéo chuột để bôi đen, chuột phải để copy; double-click một dòng để quay lại sửa) |
+| `Ctrl+G` (hoặc nút `▦` cạnh số trang) | Mở bảng ảnh thu nhỏ; trong Edit Mode có vẽ khung chữ khi nút **Box** đang bật |
+| Nút `ふりがな` | Hiện cách đọc ngay trên bảng sửa, bố cục giữ nguyên (chế độ xem: kéo chuột để bôi đen, chuột phải để copy; double-click một dòng để quay lại sửa). Chế độ được nhớ qua các trang; trang không có furigana thì nút mờ đi |
 | `Box` (trên thanh điều khiển ảnh) | Bật/tắt lớp phủ khung `box_2d` trên ảnh xem trước (mặc định bật, giữ xuyên suốt phiên Edit Mode) |
-| `Save` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp (lần đầu mở Save As rồi ghi nhớ đường dẫn) mà vẫn ở lại Edit Mode |
-| `Done` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Thoát`, `Thoát không xuất`, `Quay lại`) |
+| `Lưu` (`Ctrl+S`) / `Ctrl+Shift+S` | Lưu nháp mà vẫn ở lại Edit Mode (thư mục: ghi vào file của thư mục; ảnh lẻ: lần đầu hỏi nơi lưu) / Save As |
+| `Lưu & Đóng` / `Hủy` | Xuất file `<tên_thư_mục>.txt`, xóa checkpoint & thoát / Hộp thoại 3 lựa chọn (`Lưu & Đóng`, `Thoát không xuất`, `Quay lại`) |
 | `+` / `🗑` (`Ctrl+Backspace` / `Ctrl+Del`) / `↺ Reset All` | Thêm dòng mới / Xóa dòng đang chọn / Khôi phục kết quả OCR gốc |
-| Số `No.` cố định (Sticky `No.`) | Số `No.` bám cố định theo từng dòng khi di chuyển, kéo-thả, xóa, tách hay gộp; dòng mới luôn nhận `max(No.) + 1` (xuất `.txt` theo thứ tự hiển thị từ trên xuống) |
+| Số `No.` | Luôn là vị trí của dòng trong bảng; bấm vào số để chọn dòng (con trỏ ở cuối chữ), nhấn `Del` để xóa dòng đó |
 
 ---
 

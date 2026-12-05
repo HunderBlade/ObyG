@@ -227,10 +227,10 @@ class TestEditorStateAndCheckpointBox2d(unittest.TestCase):
         self.assertEqual(split_items[0].get("box_2d"), b1)
         self.assertIsNone(split_items[1].get("box_2d"))
 
-        # Reorder preserves sticky id + box_2d
+        # Reorder carries box_2d along; No. follows the new position
         reordered, moved_idx = reorder_edit_item(split_items, 2, 0)
         self.assertEqual(moved_idx, 0)
-        self.assertEqual(reordered[0], {"id": 2, "text": "Third", "box_2d": b2})
+        self.assertEqual(reordered[0], {"id": 1, "text": "Third", "box_2d": b2})
 
         # Smart merge keeps upper row's box_2d
         merged, _, _ = merge_edit_items(reordered, 0)

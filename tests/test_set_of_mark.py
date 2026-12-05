@@ -207,15 +207,5 @@ class TestSkipFailingPage(unittest.TestCase):
         self.assertTrue(any("Trang lỗi" in line and "1.png" in line for line in logs))
 
 
-class TestUseMarksConfig(unittest.TestCase):
-    def test_use_marks_persists_and_defaults_on(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "config.json"
-            path.write_text('{"api_key": "k"}', encoding="utf-8")
-            self.assertTrue(load_config(path).use_marks)
-            save_config(path, AppConfig(api_key="k", use_marks=False))
-            self.assertFalse(load_config(path).use_marks)
-
-
 if __name__ == "__main__":
     unittest.main()

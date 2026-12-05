@@ -7,11 +7,11 @@ from tkinter import font as tkfont
 
 import customtkinter as ctk
 
-from ObyG.core.furigana import PageRuby, join_segments, layout_ruby, parse_segments, strip_ruby
-from ObyG.ui.theme import BG_INPUT, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, TEXT_MAIN, TEXT_MUTED, menu_style
+from ObyG.core.furigana import PageRuby, join_segments, parse_segments, strip_ruby
+from ObyG.ui.theme import BG_INPUT, BG_PANEL, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
 
 RUBY_FAMILY = "Yu Gothic UI"
-BASE_SIZE, READING_SIZE, NUMBER_SIZE = 17, 10, 13
+READING_SIZE = 10
 SELECTION_FILL = "#2f5f9e"
 
 
@@ -21,6 +21,20 @@ def selected_text(units: list, first: int, last: int, furigana: bool = True) -> 
     for row, _, base, reading in units[min(first, last):max(first, last) + 1]:
         rows.setdefault(row, []).append((base, reading if furigana else None))
     return "\n".join(join_segments(pieces) for pieces in rows.values())
+
+
+def place_units(text: str, measure) -> list[tuple[float, float, str, str | None]]:
+    """(x, width, base, reading) of an annotated line. x comes from the plain text alone, so adding the
+    readings never moves a character; plain stretches are split so each character can be selected."""
+    units: list[tuple[str, str | None]] = []
+    for base, reading in parse_segments(text):
+        units.extend([(base, reading)] if reading is not None else [(char, None) for char in base])
+    placed, before = [], ""
+    for base, reading in units:
+        x = measure(before)
+        before += base
+        placed.append((x, measure(before) - x, base, reading))
+    return placed
 
 
 def parse_has_ruby(text: str) -> bool:
@@ -43,11 +57,8 @@ class RubyViewMixin:
         return store.restore(items) if store else items
 
     def _export_results(self) -> dict:
-        """What gets saved follows the furigana button or export setting: on writes 漢字《かんじ》, off writes plain text."""
-        export_ruby = bool(self.__dict__.get("ruby_view_visible")) or (
-            hasattr(self, "_export_furigana_selected") and bool(self._export_furigana_selected())
-        )
-        if export_ruby:
+        """What gets saved follows the export checkbox alone: the furigana view only changes what is shown."""
+        if hasattr(self, "_export_furigana_selected") and self._export_furigana_selected():
             return {page: self._with_furigana(page, items) for page, items in self.ocr_results.items()}
         return {
             page: [{**item, "text": strip_ruby(str(item.get("text", "")))} for item in items]
@@ -55,119 +66,138 @@ class RubyViewMixin:
         }
 
     def toggle_ruby_view(self) -> None:
-        if not self.is_edit_mode or getattr(self, "is_reocr_running", False):
+        if not self.is_edit_mode or getattr(self, "is_reocr_running", False) or not self._page_has_ruby():
             return
-        if self.__dict__.get("ruby_view_visible"):
-            self._hide_ruby_view()
-        else:
-            self._show_ruby_view()
-
-    def _show_ruby_view(self) -> None:
         self._flush_typing_snapshot()
         self.save_current_edit_text()
-        if self.__dict__.get("ruby_frame") is None:
-            self.ruby_frame = ctk.CTkFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0)
-            self.ruby_canvas = tk.Canvas(self.ruby_frame, bg=BG_INPUT, highlightthickness=0)
-            bar = ctk.CTkScrollbar(self.ruby_frame, orientation="vertical", command=self.ruby_canvas.yview)
-            self.ruby_canvas.configure(yscrollcommand=bar.set)
-            bar.pack(side="right", fill="y")
-            self.ruby_canvas.pack(side="left", expand=True, fill="both")
-            self.ruby_canvas.bind("<Configure>", lambda e: self.refresh_ruby_view())
-            self.ruby_canvas.bind("<Button-1>", self._on_ruby_click)
-            self.ruby_canvas.bind("<B1-Motion>", self._on_ruby_drag)
-            self.ruby_canvas.bind("<Button-3>", self._on_ruby_menu)
-            self.ruby_canvas.bind("<Control-c>", self.copy_ruby_selection)
-            self.ruby_canvas.bind("<Control-C>", self.copy_ruby_selection)
-            self.ruby_canvas.bind("<Control-a>", self.select_all_ruby)
-            self.ruby_canvas.bind("<Control-A>", self.select_all_ruby)
-            self.ruby_canvas.configure(cursor="xterm")
-            self.ruby_canvas.bind("<Double-Button-1>", self._on_ruby_double_click)
-            self.ruby_canvas.bind("<MouseWheel>", lambda e: self.ruby_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-            self.ruby_canvas.configure(yscrollincrement=30)
-        self.frame_header.pack_forget()
-        self.scroll_list.pack_forget()
-        self.ruby_frame.pack(expand=True, fill="both")
+        self.ruby_wanted = not self.__dict__.get("ruby_view_visible")
+        self._sync_ruby_view()
+
+    def _page_has_ruby(self) -> bool:
+        items = self.__dict__.get("ocr_results", {}).get(self.__dict__.get("current_img_index"), [])
+        return any(parse_has_ruby(str(item.get("text", "")))
+                   for item in self._with_furigana(self.__dict__.get("current_img_index"), items))
+
+    def _sync_ruby_view(self) -> None:
+        """The chosen mode is remembered across pages; a page without furigana is shown in the table and
+        its button greyed out, and the next page with furigana comes back in the furigana view."""
+        button = self.__dict__.get("btn_ruby")
+        if button is None:
+            return
+        usable = bool(self.__dict__.get("is_edit_mode")) and self._page_has_ruby()
+        wanted = bool(self.__dict__.get("ruby_wanted"))
+        if not (usable and wanted):
+            self._hide_ruby_view()
+        elif self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
+        else:
+            self._show_ruby_view()
+        colour = BG_PANEL if not usable else BTN_PRIMARY if wanted else BTN_IDLE
+        button.configure(state="normal" if usable else "disabled", fg_color=colour)
+
+    # The furigana view is a read-only picture of the edit table laid exactly over it: same header, rows,
+    # fonts and scroll position, with the readings drawn into the strip every row keeps free above its text.
+    def _show_ruby_view(self) -> None:
+        table = self.scroll_list._parent_canvas
+        if self.__dict__.get("ruby_canvas") is None:
+            self.ruby_canvas = tk.Canvas(self.frame_edit, bg=BG_INPUT, highlightthickness=0, cursor="xterm")
+            for sequence, handler in (
+                ("<Configure>", lambda e: self.refresh_ruby_view()),
+                ("<Button-1>", self._on_ruby_click),
+                ("<B1-Motion>", self._on_ruby_drag),
+                ("<ButtonRelease-1>", self._on_ruby_release),
+                ("<Motion>", self._on_ruby_motion),
+                ("<Leave>", lambda e: self._hover_ruby_number(-1)),
+                ("<Button-3>", self._on_ruby_menu),
+                ("<Control-c>", self.copy_ruby_selection),
+                ("<Control-C>", self.copy_ruby_selection),
+                ("<Control-a>", self.select_all_ruby),
+                ("<Control-A>", self.select_all_ruby),
+                ("<Double-Button-1>", self._on_ruby_double_click),
+                ("<Delete>", lambda e: self.delete_box()),
+                ("<Up>", lambda e: self.navigate_edit_row(-1)),
+                ("<Down>", lambda e: self.navigate_edit_row(1)),
+                ("<MouseWheel>", lambda e: table.yview_scroll(-int(e.delta / 6), "units")),
+            ):
+                self.ruby_canvas.bind(sequence, handler)
+            table.configure(yscrollcommand=self._on_table_scrolled)
         self.ruby_view_visible = True
-        self.btn_ruby.configure(fg_color=BTN_PRIMARY)
+        self.ruby_canvas.delete("all")
+        self.refresh_ruby_view()  # drawn before it appears, so the first frame is already the new one
+        self.ruby_canvas.place(in_=table, x=0, y=0, relwidth=1, relheight=1)
+        tk.Misc.tkraise(self.ruby_canvas)
         self.ruby_canvas.focus_set()
-        self.after(30, self.refresh_ruby_view)
 
     def _hide_ruby_view(self) -> None:
         if not self.__dict__.get("ruby_view_visible"):
             return
         self.ruby_view_visible = False
-        self.ruby_frame.pack_forget()
-        self.frame_header.pack(fill="x")
-        self.scroll_list.pack(expand=True, fill="both")
+        self.update_idletasks()  # bring the table underneath up to date while it is still covered
+        self.ruby_canvas.place_forget()
+        self.ruby_canvas.delete("all")  # nothing old to flash the next time it is shown
+        self.update_idletasks()
         self.btn_ruby.configure(fg_color=BTN_IDLE)
 
+    def _on_table_scrolled(self, first, last) -> None:
+        self.scroll_list._scrollbar.set(first, last)
+        if self.__dict__.get("ruby_view_visible") and self.__dict__.get("_ruby_scrolled") != (first, last):
+            self._ruby_scrolled = (first, last)
+            self.after_idle(self.refresh_ruby_view)
+
     def refresh_ruby_view(self) -> None:
-        if not self.__dict__.get("ruby_view_visible"):
+        if not self.__dict__.get("ruby_view_visible") or self.__dict__.get("_ruby_drawing"):
             return
+        self._ruby_drawing = True
+        try:
+            self.update_idletasks()  # rows rebuilt a moment ago have no geometry yet
+            self._draw_ruby_rows()
+        finally:
+            self._ruby_drawing = False
+
+    def _draw_ruby_rows(self) -> None:
         canvas = self.ruby_canvas
         scale = float(ctk.ScalingTracker.get_widget_scaling(self))
-        cached_fonts = self.__dict__.get("_ruby_font_cache")
-        if cached_fonts is not None and cached_fonts[0] == scale:
-            fonts = cached_fonts[1]
-        else:
-            fonts = {size: tkfont.Font(family=RUBY_FAMILY, size=-int(round(size * scale))) for size in (BASE_SIZE, READING_SIZE, NUMBER_SIZE)}
-            self._ruby_font_cache = (scale, fonts)
-        base, reading, number = fonts[BASE_SIZE], fonts[READING_SIZE], fonts[NUMBER_SIZE]
-        self._ruby_fonts = fonts  # keep the Tk fonts alive while the canvas uses them
+        reading_font = tkfont.Font(family=RUBY_FAMILY, size=-int(round(READING_SIZE * scale)))
         canvas.delete("all")
         if self.__dict__.get("_ruby_page") != self.current_img_index:
             self._ruby_page, self._ruby_selection = self.current_img_index, None
-        self._ruby_units = []
-        width = max(200, canvas.winfo_width())
-        left = int(56 * scale)
-        base_h, reading_h, pad = base.metrics("linespace"), reading.metrics("linespace"), int(7 * scale)
+        self._ruby_units, self._ruby_rows, self._ruby_numbers = [], [], []
+        scrolled = self.scroll_list._parent_canvas.canvasy(0)
+        width = max(200, self.scroll_list._parent_canvas.winfo_width())
         items = self._with_furigana(self.current_img_index, getattr(self, "ocr_results", {}).get(self.current_img_index, []))
-        self._ruby_rows = []
-        y = 0
-        if items and not any(parse_has_ruby(str(item.get("text", ""))) for item in items):
-            y = self._draw_missing_furigana_notice(canvas, width, pad, number, scale)
-        for index, item in enumerate(items):
-            lines = layout_ruby(str(item.get("text", "")), width - left - pad, base.measure, reading.measure)
-            height = pad * 2 + len(lines) * (reading_h + base_h)
+        for index, (item, row) in enumerate(zip(items, getattr(self, "edit_rows", []))):
+            frame, label, entry = row["frame"], row["lbl"], row["entry"]
+            inner = entry._entry
+            # the widgets' own font descriptions: a Font object built from them rounds to another size
+            base, number = inner.cget("font"), label._label.cget("font")
+            measure = lambda text, font=base: int(canvas.tk.call("font", "measure", font, text))
+            top = frame.winfo_y() - scrolled
+            bottom = top + frame.winfo_height()
             selected = index == self.selected_row_index
-            canvas.create_rectangle(0, y, width, y + height, width=0, fill=BTN_PRIMARY if selected else BG_INPUT)
-            canvas.create_text(left // 2, y + pad + reading_h + base_h // 2, text=str(item.get("id", index + 1)), fill=TEXT_MAIN, font=number)
-            line_y = y + pad
-            for line in lines:
-                for x, unit_width, chunk, ruby in line:
-                    center = left + x + unit_width / 2
-                    if ruby:
-                        canvas.create_text(center, line_y, text=ruby, anchor="n", fill=TEXT_MUTED if not selected else TEXT_MAIN, font=reading, tags="rubytext")
-                    canvas.create_text(center, line_y + reading_h, text=chunk, anchor="n", fill=TEXT_MAIN, font=base, tags="rubytext")
-                    self._ruby_units.append((index, (left + x, line_y, left + x + unit_width, line_y + reading_h + base_h), chunk, ruby))
-                line_y += reading_h + base_h
-            canvas.create_line(0, y + height, width, y + height, fill=BTN_HOVER)
-            self._ruby_rows.append((y, y + height))
-            y += height
-        canvas.configure(scrollregion=(0, 0, width, max(y, canvas.winfo_height())))
+            if selected:
+                canvas.create_rectangle(
+                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=BTN_PRIMARY)
+            canvas.create_text(
+                frame.winfo_x() + label.winfo_x() + label.winfo_width() / 2, top + label.winfo_y() + label.winfo_height() / 2,
+                text=label.cget("text"), fill=TEXT_MAIN, font=number, tags="number")
+            x1, y1 = frame.winfo_x() + label.winfo_x(), top + label.winfo_y()
+            self._ruby_numbers.append((x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height()))
+            text = str(item.get("text", ""))
+            plain = strip_ruby(text)
+            left = frame.winfo_x() + entry.winfo_x() + inner.winfo_x() + 1 - measure(plain[:inner.index("@0")])
+            middle = top + entry.winfo_y() + inner.winfo_y() + inner.winfo_height() / 2
+            half = int(canvas.tk.call("font", "metrics", base, "-linespace")) / 2
+            for x, unit_width, chunk, ruby in place_units(text, measure):
+                canvas.create_text(left + x, middle, text=chunk, anchor="w", fill=TEXT_MAIN, font=base, tags="rubytext")
+                if ruby:
+                    canvas.create_text(
+                        left + x + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
+                        fill=TEXT_MAIN if selected else TEXT_MUTED, font=reading_font, tags="rubytext")
+                self._ruby_units.append((index, (left + x, top, left + x + unit_width, bottom), chunk, ruby))
+            self._ruby_rows.append((top, bottom))
+        self._ruby_fonts = [reading_font]  # keep the Tk font alive while the canvas uses it
         self._paint_ruby_selection()
-
-    def _draw_missing_furigana_notice(self, canvas, width: int, pad: int, font, scale: float) -> int:
-        """Say why nothing small is drawn above the text, and offer to read this page again with furigana."""
-        text = canvas.create_text(
-            pad * 2, pad * 2, anchor="nw", width=width - pad * 4, fill=TEXT_MAIN, font=font,
-            text="Trang này không có furigana nào (trang không in furigana, hoặc được OCR khi chưa bật \"Đánh số khung\").",
-        )
-        bottom = canvas.bbox(text)[3] + pad
-        if getattr(self, "_ruby_button", None) is None or not self._ruby_button.winfo_exists():
-            self._ruby_button = ctk.CTkButton(
-                canvas, text="Re-OCR trang này kèm furigana", height=30, corner_radius=CORNER,
-                fg_color=BTN_PRIMARY, hover_color=BTN_HOVER, text_color=TEXT_MAIN, command=self.reocr_with_furigana,
-            )
-        canvas.create_window(pad * 2, bottom, anchor="nw", window=self._ruby_button)
-        return int(bottom + 30 * scale + pad * 2)
-
-    def reocr_with_furigana(self) -> None:
-        """Switch on the numbered boxes furigana needs, then read the current page again."""
-        check = self.__dict__.get("check_use_marks")
-        if check is not None:
-            check.select()
-        self.trigger_reocr_current_page()
+        self._hover_ruby_number(self.__dict__.get("_ruby_hover", -1))
 
     def _ruby_row_at(self, event) -> int:
         y = self.ruby_canvas.canvasy(event.y)
@@ -189,7 +219,33 @@ class RubyViewMixin:
 
         return min(range(len(units)), key=distance)
 
+    def _ruby_number_at(self, event) -> int:
+        for index, (x1, y1, x2, y2) in enumerate(self.__dict__.get("_ruby_numbers", [])):
+            if x1 <= event.x < x2 and y1 <= event.y < y2:
+                return index
+        return -1
+
+    def _hover_ruby_number(self, index: int) -> None:
+        boxes = self.__dict__.get("_ruby_numbers", [])
+        self._ruby_hover = index if 0 <= index < len(boxes) else -1
+        canvas = self.ruby_canvas
+        canvas.delete("hover")
+        if self._ruby_hover >= 0:
+            canvas.create_rectangle(*boxes[index], fill=BTN_HOVER, width=0, tags="hover")
+            canvas.tag_raise("number")
+        canvas.configure(cursor="hand2" if self._ruby_hover >= 0 else "xterm")
+
+    def _on_ruby_motion(self, event) -> None:
+        index = self._ruby_number_at(event)
+        if index != self.__dict__.get("_ruby_hover", -1):
+            self._hover_ruby_number(index)
+
     def _on_ruby_click(self, event) -> None:
+        number = self._ruby_number_at(event)
+        self._ruby_dragged = self.edit_rows[number] if 0 <= number < len(self.edit_rows) else None
+        if self._ruby_dragged is not None:
+            self._on_drag_start(event, self._ruby_dragged)
+            return
         self._ruby_anchor = (self._ruby_unit_at(event), event.x, event.y)
         self._ruby_selection = None
         index = self._ruby_row_at(event)
@@ -199,12 +255,33 @@ class RubyViewMixin:
         self._paint_ruby_selection()
 
     def _on_ruby_drag(self, event) -> None:
+        if self.__dict__.get("_ruby_dragged") is not None:
+            self._on_drag_motion(event, self._ruby_dragged)
+            self._paint_ruby_drop_line()
+            return
         anchor, x, y = self.__dict__.get("_ruby_anchor", (-1, 0, 0))
         current = self._ruby_unit_at(event)
         if anchor < 0 or current < 0 or (current == anchor and abs(event.x - x) + abs(event.y - y) < 4):
             return
         self._ruby_selection = (anchor, current)
         self._paint_ruby_selection()
+
+    def _paint_ruby_drop_line(self) -> None:
+        canvas, rows = self.ruby_canvas, self.__dict__.get("_ruby_rows", [])
+        canvas.delete("drop")
+        state = self.__dict__.get("_drag_state") or {}
+        slot, source = state.get("target_slot", -1), state.get("source_idx", -1)
+        if rows and 0 <= slot <= len(rows) and slot not in (source, source + 1):
+            y = rows[slot][0] if slot < len(rows) else rows[-1][1]
+            canvas.create_line(0, y, canvas.winfo_width(), y, fill=TEXT_MAIN, width=2, tags="drop")
+
+    def _on_ruby_release(self, event) -> None:
+        row, self._ruby_dragged = self.__dict__.get("_ruby_dragged"), None
+        if row is None:
+            return
+        self.ruby_canvas.delete("drop")
+        self._on_drag_release(event, row)
+        self.ruby_canvas.focus_set()
 
     def _paint_ruby_selection(self) -> None:
         canvas = self.ruby_canvas
@@ -248,6 +325,7 @@ class RubyViewMixin:
 
     def _on_ruby_double_click(self, event) -> None:
         index = self._ruby_row_at(event)
-        if index >= 0:
-            self._hide_ruby_view()
+        if index >= 0 and self._ruby_number_at(event) < 0:
+            self.ruby_wanted = False  # back to the table to edit this line
+            self._sync_ruby_view()
             self.select_row(index, cursor_to_start=True)

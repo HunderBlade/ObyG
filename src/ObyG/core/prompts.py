@@ -50,7 +50,11 @@ class SomRubyOcrItem(SomOcrItem):
 
 
 RUBY_PROMPT = r"""
-FURIGANA: for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. "base" is exactly the characters of "text" that carry the reading, "reading" is the small kana as printed. Check every item with kanji and do not skip any printed furigana. Only report furigana that is really printed on the page; never invent readings. Keep "text" and "columns" free of furigana. Use [] if the block has none.
+FURIGANA: for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. Check every item and do not skip any printed furigana.
+- Add an entry only when small characters are actually printed next to the base (to the right in vertical text, above in horizontal text). Nothing printed there means no entry: never supply a reading from your own knowledge of the word, and never turn katakana into hiragana to fill one in.
+- The base may be kanji, kana or Latin letters, and the printed reading may say anything (authors play with words): copy it exactly as printed, even if it differs from the normal reading.
+- "base" is exactly the characters of "text" that the small characters stand beside, no more. When separate small readings sit beside separate characters, return one entry per character; a single reading spread across a whole word stays one entry.
+Keep "text" and "columns" free of furigana. Use [] if the block has none.
 """
 
 
@@ -181,7 +185,7 @@ Return ONLY a JSON array of strings (e.g. ["văn bản"]). Return [] if no reada
 
 
 REGION_RUBY_PROMPT = r"""
-FURIGANA (this overrides the rule about ignoring furigana): where small furigana is printed beside characters, write it inline right after them as 漢字《かんじ》. Never invent readings that are not printed.
+FURIGANA (this overrides the rule about ignoring furigana): write a reading inline right after its characters as 漢字《かんじ》, only when small characters are actually printed next to them; never supply a reading from your own knowledge. Copy it exactly as printed, even when it sits on kana or differs from the normal reading. Separate readings beside separate characters get one entry per character (夏《な》葉《ば》).
 """
 
 

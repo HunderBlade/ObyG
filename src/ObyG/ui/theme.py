@@ -16,6 +16,8 @@ FONT_FAMILY_UI = "Segoe UI"
 FONT_VI = (FONT_FAMILY_UI, 14)
 FONT_EDITOR = (FONT_FAMILY_UI, 17)   # same size as the lines in the furigana view
 FONT_JP = FONT_EDITOR
+EXPORT_CHOICES = ("Chữ thuần", "Kèm furigana")   # what the saved .txt holds; chosen beside the save buttons
+RUBY_STRIP = 11   # room every edit row keeps above its text, so showing furigana moves nothing
 # tk.Menu is not scaled by CustomTkinter, so popup menus get an explicit font scaled like the rest of the UI.
 FONT_MENU_SIZE = 13
 

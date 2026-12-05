@@ -52,6 +52,48 @@ def _scroll_listing_to(listing, top: float) -> None:
         pass
 
 
+class HoverTip:
+    """A short explanation shown under a widget while the pointer rests on it."""
+
+    DELAY_MS = 400
+
+    def __init__(self, widget, text: str) -> None:
+        self.widget, self.text = widget, text
+        self._timer = self._window = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self.hide()
+        self._timer = self.widget.after(self.DELAY_MS, self.show)
+
+    def show(self) -> None:
+        self._timer = None
+        window = self._window = tk.Toplevel(self.widget)
+        window.withdraw()
+        window.overrideredirect(True)
+        window.configure(bg=BORDER)
+        ctk.CTkLabel(
+            window, text=self.text, justify="left", fg_color=BG_PANEL, text_color=TEXT_MAIN, corner_radius=0,
+            font=(FONT_FAMILY_UI, 11), padx=10, pady=6,
+        ).pack(padx=1, pady=1)
+        window.update_idletasks()
+        x = self.widget.winfo_rootx() + (self.widget.winfo_width() - window.winfo_reqwidth()) // 2
+        window.geometry(f"+{max(0, x)}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
+        window.deiconify()
+        window.attributes("-topmost", True)
+
+    def hide(self, _event=None) -> None:
+        if self._timer is not None:
+            self.widget.after_cancel(self._timer)
+            self._timer = None
+        if self._window is not None:
+            if self._window.winfo_exists():
+                self._window.destroy()
+            self._window = None
+
+
 class PagePickerMixin:
     """Mixin adding the page picker window."""
 
@@ -75,7 +117,7 @@ class PagePickerMixin:
             listing = ctk.CTkScrollableFrame(body, fg_color="transparent", width=PAGE_MENU_WIDTH, height=PAGE_MENU_ROWS * 32)
         else:
             listing = ctk.CTkFrame(body, fg_color="transparent")
-        listing.pack(padx=6, pady=(6, 4), fill="x")
+        listing.pack(padx=6, pady=6, fill="x")
         for index in range(count):
             current = index == self.current_img_index
             ctk.CTkButton(
@@ -87,16 +129,6 @@ class PagePickerMixin:
         if scrolls:  # start with the current page in the middle of the list
             top = max(0, self.current_img_index - PAGE_MENU_ROWS // 2) / count
             popup.after(30, lambda: _scroll_listing_to(listing, top))
-
-        def thumbnails() -> None:
-            self._close_page_menu()
-            self.open_page_picker()
-
-        ctk.CTkButton(
-            body, text="Xem ảnh thu nhỏ  (Ctrl+G)", height=28, corner_radius=CORNER, fg_color="transparent",
-            border_width=1, border_color=BORDER, hover_color=BTN_HOVER, text_color=TEXT_MAIN,
-            font=(FONT_FAMILY_UI, 11), command=thumbnails,
-        ).pack(fill="x", padx=8, pady=(0, 8))
 
         popup.update_idletasks()
         anchor = self.lbl_page

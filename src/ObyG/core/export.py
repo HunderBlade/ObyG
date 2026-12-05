@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from ObyG.core.image_utils import build_page_checkpoint_keys, common_image_root
 
@@ -27,6 +27,13 @@ def build_default_export_path(image_files: list[Path]) -> Path:
     if folder_name:
         return parent / f"{folder_name}.txt"
     return parent / "chapter_ocr.txt"
+
+
+def folder_export_path(opened: Sequence[Any], image_files: list[Path]) -> Path | None:
+    """The file an opened folder saves to without asking; None for loose images or several folders."""
+    if len(opened) != 1 or not image_files or not Path(opened[0]).is_dir():
+        return None
+    return build_default_export_path(image_files)
 
 
 def format_chapter_export_text(

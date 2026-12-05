@@ -4,7 +4,7 @@ base is not simply the preceding run of kanji."""
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 
 _KANJI = r"[\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]"
 _RUBY = re.compile(rf"[｜|]([^《》｜|]+)《([^《》]+)》|({_KANJI}+)《([^《》]+)》")
@@ -99,28 +99,6 @@ def clean_pairs(raw: Iterable[Any]) -> list[tuple[str, str]]:
             continue
         base, reading = str(entry.get("base", "")).strip(), str(entry.get("reading", "")).strip()
         printed = re.search(rf"{_KANJI}|[\u3040-\u309f\u30a0-\u30ff]|[0-9０-９A-Za-z]", base)
-        if base and reading and printed and base != reading and not re.search(r"[《》｜|]", base + reading):
+        if base and reading and printed and not re.search(r"[《》｜|]", base + reading):
             pairs.append((base, reading))
     return pairs
-
-
-def layout_ruby(
-    text: str,
-    max_width: float,
-    measure_base: Callable[[str], float],
-    measure_ruby: Callable[[str], float],
-) -> list[list[tuple[float, float, str, str | None]]]:
-    """Wrap annotated text into lines of (x, width, base, reading). A base with a reading never breaks."""
-    units: list[tuple[str, str | None]] = []
-    for base, reading in parse_segments(text):
-        units.extend([(base, reading)] if reading is not None else [(ch, None) for ch in base])
-    lines: list[list[tuple[float, float, str, str | None]]] = [[]]
-    x = 0.0
-    for base, reading in units:
-        width = max(measure_base(base), measure_ruby(reading) if reading else 0.0)
-        if lines[-1] and x + width > max_width:
-            lines.append([])
-            x = 0.0
-        lines[-1].append((x, width, base, reading))
-        x += width
-    return lines

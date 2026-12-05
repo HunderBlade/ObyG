@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -215,7 +216,8 @@ def _with_loose_dots(block: _Block, parts: list[tuple[str, list]], page: _Page) 
     for text, rects in parts:
         part_ruby: list[tuple[str, str]] = []
         for pair in list(remaining):
-            if pair[0] in text:
+            # one reading per printed occurrence: 勉強 in both halves leaves the second reading for the second
+            if text.count(pair[0]) > sum(base == pair[0] for base, _ in part_ruby):
                 part_ruby.append(pair)
                 remaining.remove(pair)
         out.append(_Block(text, None, rects, [], ruby=part_ruby))
@@ -466,6 +468,41 @@ def _keep_named_columns(before: list[int], after: list[int], columns: list, gues
     return [i for i in before if i in after or i in restore]
 
 
+def _keep_column_tails(before: list[int], after: list[int], columns: list, page: _Page) -> list[int]:
+    """よくな / !!: what the model listed in a column, standing right under a part of it that was kept while
+    that part is too short for the column's text, is the rest of the column even outside the model's box."""
+    restore: set[int] = set()
+    for text, marks in columns:
+        kept = [page.rects[i] for i in marks if i in after and i not in page.chains]
+        if not kept or _char_capacity(kept) >= tb._text_len(text):
+            continue
+        for i in marks:
+            if i not in before or i in after or i in page.chains:
+                continue
+            r = page.rects[i]
+            if any(
+                min(r[2], k[2]) - max(r[0], k[0]) >= 0.5 * (r[2] - r[0]) and r[2] - r[0] <= 1.2 * (k[2] - k[0])
+                and 0 <= r[1] - k[3] <= 3.0 * page.ch
+                for k in kept
+            ):
+                restore.add(i)
+    return [i for i in before if i in after or i in restore]
+
+
+def _own_numbers(named: list[int], others: set[int], text: str, guess: tuple, page: _Page) -> list[int]:
+    """The model's box has slid sideways, onto a neighbouring item or onto blank paper: the numbers only
+    this item names, level with that box, close to it and big enough for its text, are the better witness."""
+    mine = [
+        i for i in named if i not in others and i not in page.chains
+        and min(page.rects[i][3], guess[3]) - max(page.rects[i][1], guess[1]) >= 0.5 * (page.rects[i][3] - page.rects[i][1])
+    ]
+    under = [j for j, r in enumerate(page.rects) if tb._inter(r, guess) >= 0.5 * _area(r)]
+    slid = not under or any(j in others and tb._inter(page.rects[j], guess) >= 0.6 * _area(page.rects[j]) for j in under)
+    if not mine or not slid or any(tb._rect_gap(page.rects[i], guess) > 4.0 * page.ch for i in mine):
+        return []
+    return mine if _char_capacity([page.rects[i] for i in mine]) >= 0.7 * tb._text_len(text) else []
+
+
 def _drop_beyond_wall(selected: list[int], text: str, page: _Page) -> list[int]:
     """A short exclamation whose marks are separated by a bubble outline: the first (rightmost) column is
     the text, what lies past the outline is a sound effect drawn beside the bubble."""
@@ -593,12 +630,28 @@ def _run_on(parts: list, page: _Page) -> list:
     return result
 
 
+def _drop_faint_columns(block: _Block, page: _Page) -> None:
+    """A thin drawn stroke named along with the text shows up as one ink column too many and spoils the
+    pairing. It goes only when, without the faint candidates, the ink still shows every column the model read."""
+    if len(block.columns) < 2 or len(_ink_columns(block, page)) <= len(block.columns):
+        return
+    chains = {page.rects[i] for i in page.chains}
+    shades = sorted(_blackness(r, page) for r in block.rects if r not in chains)
+    if not shades:
+        return
+    limit = min(SPIKE_BLACKNESS, 0.6 * shades[len(shades) // 2])  # faint beside the block's own lettering
+    solid = [r for r in block.rects if r in chains or _blackness(r, page) >= limit]
+    if len(solid) < len(block.rects) and len(_ink_columns(replace(block, rects=solid), page)) >= len(block.columns):
+        block.rects = solid
+
+
 def _split_block(block: _Block, page: _Page) -> list[_Block]:
     if _HAS_DOTS.search(block.text) and len(re.sub(r"[…‥・.\s!?！？]", "", block.text)) == 1:
         return [block]  # a long pause and a single syllable
     if _is_horizontal(block):
         return [block]
     block.columns = _join_stacked_entries(block.columns, page)
+    _drop_faint_columns(block, page)
     paired = len(_ink_columns(block, page)) == len(block.columns)
     if not paired:  # judge distances on the real ink columns first
         parts = _split_by_length(block, page)

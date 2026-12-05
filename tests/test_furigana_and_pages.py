@@ -38,13 +38,6 @@ class TestFuriganaText(unittest.TestCase):
         raw = [{"base": "本", "reading": "ほん"}, {"base": "", "reading": "x"}, {"base": "a《", "reading": "b"}, "z"]
         self.assertEqual(furigana.clean_pairs(raw), [("本", "ほん")])
 
-    def test_layout_wraps_and_never_splits_a_ruby_base(self) -> None:
-        lines = furigana.layout_ruby("あい成績《せいせき》", 30, lambda s: 10 * len(s), lambda s: 5 * len(s))
-        self.assertEqual([[u[2] for u in line] for line in lines], [["あ", "い"], ["成績"]])
-        self.assertEqual(lines[1][0][3], "せいせき")
-
-
-@unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
 class TestFuriganaInOcr(unittest.TestCase):
     def test_readings_are_added_to_the_final_text_without_moving_boxes(self) -> None:
         img = blank()

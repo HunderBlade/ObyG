@@ -13,6 +13,7 @@ from ObyG.core.image_utils import (
     map_canvas_rect_to_image_box,
     render_boxes_overlay,
 )
+from ObyG.ui.page_picker import HoverTip
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -84,7 +85,11 @@ class PreviewCropMixin:
         self.bind("<Control-g>", self.open_page_picker)
 
         self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.next_image, state="disabled")
-        self.btn_next.pack(side="left", padx=(4, 10))
+        self.btn_next.pack(side="left", padx=(4, 4))
+
+        self.btn_thumbnails = ctk.CTkButton(self.frame_controls, text="▦", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI Symbol", 13), command=self.open_page_picker)
+        self.btn_thumbnails.pack(side="left", padx=(0, 10))
+        HoverTip(self.btn_thumbnails, "Xem ảnh thu nhỏ (Ctrl+G)\nXem mọi trang cùng lúc, bấm một trang để nhảy tới.\nĐang OCR thì chỉ xem.")
 
         self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=30, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.toggle_crop_mode, state="disabled")
         self.btn_crop_ocr.pack(side="left", padx=(0, 6))
@@ -169,24 +174,25 @@ class PreviewCropMixin:
         self.manual_zoom = True
         self.zoom_percent = new_percent
         self.update_zoom_buttons()
-        self.load_preview_image(self.current_img_index, fast=fast)
+        def keep_anchor() -> None:
+            meta = getattr(self, "preview_meta", {}) or {}
+            disp_w, disp_h = meta.get("displayed_size", (0, 0))
+            off_x, off_y = meta.get("offset", (0, 0))
+            try:
+                region = self._page_region()
+                if not region or not disp_w or not disp_h:
+                    return
+                total_w, total_h = region[2] - region[0], region[3] - region[1]
+                left = off_x + fx * disp_w - ax
+                top = off_y + fy * disp_h - ay
+                if total_w > canvas.winfo_width():
+                    canvas.xview_moveto(max(0.0, min(1.0, (left - region[0]) / total_w)))
+                if total_h > canvas.winfo_height():
+                    canvas.yview_moveto(max(0.0, min(1.0, (top - region[1]) / total_h)))
+            except (tk.TclError, AttributeError):
+                pass
 
-        meta = getattr(self, "preview_meta", {}) or {}
-        disp_w, disp_h = meta.get("displayed_size", (0, 0))
-        off_x, off_y = meta.get("offset", (0, 0))
-        try:
-            region = self._page_region()
-            if not region or not disp_w or not disp_h:
-                return
-            total_w, total_h = region[2] - region[0], region[3] - region[1]
-            left = off_x + fx * disp_w - ax
-            top = off_y + fy * disp_h - ay
-            if total_w > canvas.winfo_width():
-                canvas.xview_moveto(max(0.0, min(1.0, (left - region[0]) / total_w)))
-            if total_h > canvas.winfo_height():
-                canvas.yview_moveto(max(0.0, min(1.0, (top - region[1]) / total_h)))
-        except (tk.TclError, AttributeError):
-            pass
+        self.load_preview_image(self.current_img_index, fast=fast, place_view=keep_anchor)
 
         if fast:  # redraw sharply once the wheel/pinch stops
             pending = self.__dict__.get("_smooth_rerender_id")
@@ -203,12 +209,15 @@ class PreviewCropMixin:
             return
         canvas = self.img_canvas
         xv, yv = canvas.xview(), canvas.yview()
-        self.load_preview_image(self.current_img_index)
-        try:
-            canvas.xview_moveto(xv[0])
-            canvas.yview_moveto(yv[0])
-        except (tk.TclError, AttributeError):
-            pass
+
+        def stay() -> None:
+            try:
+                canvas.xview_moveto(xv[0])
+                canvas.yview_moveto(yv[0])
+            except (tk.TclError, AttributeError):
+                pass
+
+        self.load_preview_image(self.current_img_index, place_view=stay)
 
     def _on_canvas_wheel(self, event) -> str:
         """Mouse wheel zooms around the cursor; touchpad pinch (Ctrl+wheel) zooms; touchpad
@@ -331,13 +340,17 @@ class PreviewCropMixin:
     def _pages_locked(self) -> bool:
         return self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused")
 
-    def _sync_page_nav(self) -> None:
+    def _sync_page_nav(self, index: int | None = None) -> None:
         if "btn_prev" not in self.__dict__ or not self.__dict__.get("image_files"):
             return
-        index, locked = self.current_img_index, self._pages_locked()
+        index = self.current_img_index if index is None else index
+        locked = self._pages_locked()
         for button, possible in ((self.btn_prev, index > 0), (self.btn_next, index < len(self.image_files) - 1)):
             usable = possible and not locked
             button.configure(state="normal" if usable else "disabled", fg_color=BTN_IDLE if usable else BG_PANEL)
+        self.lbl_page.configure(
+            text_color=TEXT_MUTED if locked else TEXT_MAIN, fg_color=BG_PANEL if locked else BTN_IDLE,
+            cursor="" if locked else "hand2")
 
     def _follow_processing(self, index: int) -> None:
         if not self._pages_locked() or not (0 <= index < len(self.image_files)):
@@ -345,7 +358,9 @@ class PreviewCropMixin:
         self.current_img_index = index
         self.load_preview_image(index)
 
-    def load_preview_image(self, index, fast: bool = False):
+    def load_preview_image(self, index, fast: bool = False, place_view=None):
+        """Show page index. place_view() scrolls to the part wanted once the page has its size; a very large
+        page is drawn only after that, so the screen is never painted with the wrong part (a blank flash)."""
         if not self.image_files:
             return
         self._cancel_overlay_debounce()
@@ -392,9 +407,12 @@ class PreviewCropMixin:
             }
             if tiled:
                 self.img_canvas.configure(scrollregion=(x_offset, y_offset, x_offset + new_w, y_offset + new_h))
-                self._render_tile(resample)
             else:
                 self.img_canvas.configure(scrollregion=self.img_canvas.bbox("all"))
+            if place_view is not None:
+                place_view()
+            if tiled:
+                self._render_tile(resample)
 
         except Exception:
             self.img_canvas.delete("all")
@@ -408,10 +426,7 @@ class PreviewCropMixin:
 
         self._clear_pending_crop_ui()
 
-        locked = self._pages_locked()
-        back, forward = index > 0 and not locked, index < len(self.image_files) - 1 and not locked
-        self.btn_prev.configure(state="normal" if back else "disabled", fg_color=BTN_IDLE if back else BG_PANEL)
-        self.btn_next.configure(state="normal" if forward else "disabled", fg_color=BTN_IDLE if forward else BG_PANEL)
+        self._sync_page_nav(index)
 
         if self.is_edit_mode:
             if not self.edit_rows:

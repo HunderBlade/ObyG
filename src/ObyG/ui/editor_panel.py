@@ -22,12 +22,12 @@ from ObyG.core.editor_state import (
     map_drop_slot_to_target_index,
     merge_edit_items,
     move_edit_item,
-    next_edit_item_id,
     normalize_pasted_single_line,
     renumber_edit_items,
     reorder_edit_item,
     split_edit_item_at_cursor,
 )
+from ObyG.ui.page_picker import HoverTip
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -37,8 +37,10 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    EXPORT_CHOICES,
     FONT_EDITOR,
     FONT_FAMILY_UI,
+    RUBY_STRIP,
     TEXT_MAIN,
     TEXT_MUTED,
     menu_style,
@@ -77,6 +79,16 @@ class EditorPanelMixin:
         self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
         self.btn_del_box.pack(side="left", padx=(0, 8))
 
+        for button, hint in (
+            (self.btn_move_up, "Đưa dòng đang chọn lên trên (Ctrl+↑)"),
+            (self.btn_move_down, "Đưa dòng đang chọn xuống dưới (Ctrl+↓)"),
+            (self.btn_undo, "Hoàn tác thao tác vừa làm (Ctrl+Z)"),
+            (self.btn_redo, "Làm lại thao tác vừa hoàn tác (Ctrl+Y)"),
+            (self.btn_add_box, "Thêm một dòng mới"),
+            (self.btn_del_box, "Xóa dòng đang chọn (bấm số No. rồi nhấn Del)"),
+        ):
+            HoverTip(button, hint)
+
         self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12), command=self.reset_page_text)
         self.btn_reset.pack(side="left", padx=(0, 8))
 
@@ -93,14 +105,18 @@ class EditorPanelMixin:
         self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=("Segoe UI", 11, "italic"), text_color=TEXT_MUTED)
         self.lbl_reocr_status.pack(side="left", padx=(0, 6))
 
-        self.btn_done = ctk.CTkButton(self.frame_actions, text="Done", width=70, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
+        self.btn_done = ctk.CTkButton(self.frame_actions, text="Lưu & Đóng", width=96, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
         self.btn_done.pack(side="right")
 
-        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Save", width=65, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.save_draft_export)
+        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Lưu", width=60, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.save_draft_export)
         self.btn_save_draft.pack(side="right", padx=(0, 6))
 
         self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=55, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.cancel_editing)
         self.btn_cancel_edit.pack(side="right", padx=(0, 6))
+
+        self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BTN_IDLE, selected_color=BTN_PRIMARY, selected_hover_color=BTN_PR_HOVER, unselected_color=BTN_IDLE, unselected_hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=lambda _choice: self.save_settings())
+        self.seg_export.set(EXPORT_CHOICES[0])
+        self.seg_export.pack(side="left")
 
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")
@@ -339,6 +355,7 @@ class EditorPanelMixin:
         self._update_undo_redo_buttons()
 
     def _record_structural_snapshot(self) -> None:
+        self._renumber_rows()
         self._cancel_typing_debounce()
         if getattr(self, "_restoring_snapshot", False) or not getattr(self, "is_edit_mode", False):
             return
@@ -346,6 +363,7 @@ class EditorPanelMixin:
         self.ocr_results[self.current_img_index] = snapshot.to_items()
         history = self._get_page_history(self.current_img_index)
         history.push(snapshot)
+        self._sync_ruby_view()  # the change may have brought or removed the page's furigana
         self._update_undo_redo_buttons()
 
     def _sync_edit_rows_in_place(self, items: list[dict]) -> None:
@@ -395,6 +413,7 @@ class EditorPanelMixin:
                         self.refresh_ruby_view()
         finally:
             self._restoring_snapshot = False
+        self._sync_ruby_view()
         self._update_undo_redo_buttons()
 
     def undo_edit(self) -> None:
@@ -445,6 +464,7 @@ class EditorPanelMixin:
             self.add_row_ui(i, item)
 
         self._get_page_history(index)
+        self._sync_ruby_view()
         if select_default:
             default_idx = get_default_selected_row(len(self.edit_rows))
             if default_idx >= 0:
@@ -454,8 +474,6 @@ class EditorPanelMixin:
         elif not self.edit_rows and self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
-        if self.__dict__.get("ruby_view_visible"):
-            self.refresh_ruby_view()
 
     def add_row_ui(self, index, item, insert_at: int | None = None):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
@@ -468,10 +486,10 @@ class EditorPanelMixin:
         row_frame.grid_columnconfigure(1, weight=1)
 
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
-        lbl_num.grid(row=0, column=0, padx=(5, 5), pady=2, sticky="ns")
+        lbl_num.grid(row=0, column=0, padx=(5, 5), pady=(RUBY_STRIP, 1), sticky="ns")
 
         entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-        entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
+        entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 1), sticky="ew")
         entry.insert(0, item["text"])
 
         row_data = {
@@ -522,13 +540,14 @@ class EditorPanelMixin:
         entry.bind("<FocusOut>", lambda e: self._flush_typing_snapshot())
         entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
         entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
+        entry.bind("<Button-1>", lambda e: setattr(self, "_picked_row", None), add="+")  # now editing the text
         entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
         entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
         entry.bind("<Return>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
         entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
         entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r, e))
-        entry.bind("<Delete>", lambda e, r=row_data: self.handle_smart_merge_delete(r, e))
+        entry.bind("<Delete>", lambda e, r=row_data: self._on_delete_key(r, e))
         self._bind_edit_shortcuts_to_widget(entry)
 
     def _ensure_drag_indicator(self):
@@ -638,14 +657,56 @@ class EditorPanelMixin:
             return
         source_idx = int(state["source_idx"])
         if not state["active"]:
-            self.select_row(source_idx, cursor_to_start=True)
+            self._pick_row(source_idx)
             return
         target_slot = int(state.get("target_slot", -1))
         to_index = map_drop_slot_to_target_index(source_idx, target_slot, len(self.edit_rows))
         if 0 <= source_idx < len(self.edit_rows) and to_index != source_idx:
             self.reorder_row_to(source_idx, to_index)
         else:
-            self.select_row(source_idx, cursor_to_start=True)
+            self._pick_row(source_idx)
+
+    def _pick_row(self, index: int) -> None:
+        """Select a row by its number: the cursor goes after its text, and Delete removes the whole row."""
+        if not (0 <= index < len(self.edit_rows)):
+            return
+        row = self.edit_rows[index]
+        self.select_row(index, cursor_pos=len(row["entry"].get()))
+        self._picked_row = row
+
+    def _row_is_picked(self, row_data) -> bool:
+        if self.__dict__.get("_picked_row") is not row_data:
+            return False
+        entry = row_data["entry"]
+        inner = getattr(entry, "_entry", entry)
+        try:  # once the cursor has moved or text is highlighted, Delete edits the text again
+            return not inner.selection_present() and inner.index(tk.INSERT) == len(entry.get())
+        except (tk.TclError, AttributeError):
+            return False
+
+    def _on_delete_key(self, row_data, event=None):
+        if not self._row_is_picked(row_data) or self.__dict__.get("is_reocr_running"):
+            return self.handle_smart_merge_delete(row_data, event)
+        self.delete_picked_row()
+        return "break"
+
+    def delete_picked_row(self) -> None:
+        """Delete the selected row and keep the one that takes its place picked, as the bin button does."""
+        self.delete_box()
+        self._pick_row(self.selected_row_index)
+
+    def _renumber_rows(self) -> None:
+        """No. is the place in the table: renumber after rows were added, removed or moved."""
+        changed = False
+        for number, item in enumerate(self.__dict__.get("ocr_results", {}).get(self.__dict__.get("current_img_index"), []), 1):
+            item["id"] = number
+        for number, row in enumerate(self.__dict__.get("edit_rows", []), 1):
+            if row.get("id") != number:
+                row["id"] = number
+                row["lbl"].configure(text=str(number))
+                changed = True
+        if changed and self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
 
     def reorder_row_to(self, from_index: int, to_index: int) -> None:
         self._flush_typing_snapshot()
@@ -667,7 +728,7 @@ class EditorPanelMixin:
                     entry.insert(0, new_text)
         else:
             self.populate_edit_table(self.current_img_index, select_default=False)
-        self.select_row(new_idx, cursor_to_start=True)
+        self._pick_row(new_idx)
         self._record_structural_snapshot()
 
     def _perform_smart_merge(self, target_index: int) -> None:
@@ -873,6 +934,7 @@ class EditorPanelMixin:
             pass
 
     def select_row(self, index: int, cursor_to_start: bool = False, cursor_pos: int | None = None):
+        self._picked_row = None
         if not (0 <= index < len(self.edit_rows)):
             self.selected_row_index = -1
             return
@@ -895,6 +957,8 @@ class EditorPanelMixin:
             self._scroll_row_into_view(index)
         if self.__dict__.get("ruby_view_visible"):
             self.refresh_ruby_view()
+            if self.__dict__.get("ruby_canvas") is not None:
+                self.ruby_canvas.focus_set()  # keys must not edit the row hidden under the furigana view
         if self.__dict__.get("is_edit_mode", False):
             if hasattr(self, "_schedule_preview_overlay_refresh"):
                 self._schedule_preview_overlay_refresh(scroll_to_selected=True)
@@ -948,7 +1012,7 @@ class EditorPanelMixin:
         self._flush_typing_snapshot()
         self.save_current_edit_text()
         data_list = self.ocr_results.get(self.current_img_index, [])
-        new_item = {"id": next_edit_item_id(data_list), "text": "Text mới..."}
+        new_item = {"id": len(data_list) + 1, "text": "Text mới..."}
 
         insert_idx = len(data_list)
         if self.selected_row_index >= 0:

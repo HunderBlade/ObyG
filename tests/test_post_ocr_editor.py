@@ -18,7 +18,6 @@ from ObyG.core.editor_state import (
     map_drop_slot_to_target_index,
     merge_edit_items,
     move_edit_item,
-    next_edit_item_id,
     normalize_pasted_single_line,
     renumber_edit_items,
     reorder_edit_item,
@@ -56,8 +55,8 @@ class TestSplitAndPaste(unittest.TestCase):
             updated,
             [
                 {"id": 1, "text": "Xin chào"},
-                {"id": 3, "text": "thế giới"},
-                {"id": 2, "text": "Câu tiếp theo"},
+                {"id": 2, "text": "thế giới"},
+                {"id": 3, "text": "Câu tiếp theo"},
             ],
         )
 
@@ -117,14 +116,14 @@ class TestMoveArrowsRegression(unittest.TestCase):
         self.assertEqual(new_idx_up, 0)
         self.assertEqual(
             moved_up,
-            [{"id": 2, "text": "B"}, {"id": 1, "text": "A"}, {"id": 3, "text": "C"}],
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "A"}, {"id": 3, "text": "C"}],
         )
 
         moved_down, new_idx_down = move_edit_item(moved_up, 1, 1)
         self.assertEqual(new_idx_down, 2)
         self.assertEqual(
             moved_down,
-            [{"id": 2, "text": "B"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}],
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "C"}, {"id": 3, "text": "A"}],
         )
 
         at_top, idx_top = move_edit_item(items, 0, -1)
@@ -287,7 +286,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
         self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
         self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)
-        self.assertIn("self.select_row(source_idx, cursor_to_start=True)", src)
+        self.assertIn("self._pick_row(source_idx)", src)
         self.assertIn("self.select_row(idx, cursor_to_start=False)", src)
         self.assertIn("self._scroll_row_into_view(index)", src)
 
@@ -369,7 +368,7 @@ class TestSmartMergeAndReorder(unittest.TestCase):
         updated, target_idx, cursor_pos = merge_edit_items(items, 0)
         self.assertEqual(target_idx, 0)
         self.assertEqual(cursor_pos, 6)
-        self.assertEqual(updated, [{"id": 1, "text": "Hello world"}, {"id": 3, "text": "Next"}])
+        self.assertEqual(updated, [{"id": 1, "text": "Hello world"}, {"id": 2, "text": "Next"}])
 
         with self.assertRaises(IndexError):
             merge_edit_items(items, -1)
@@ -387,14 +386,14 @@ class TestSmartMergeAndReorder(unittest.TestCase):
         self.assertEqual(new_idx, 2)
         self.assertEqual(
             moved_down,
-            [{"id": 2, "text": "B"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}, {"id": 4, "text": "D"}],
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "C"}, {"id": 3, "text": "A"}, {"id": 4, "text": "D"}],
         )
 
         moved_up, new_idx2 = reorder_edit_item(moved_down, 3, 1)
         self.assertEqual(new_idx2, 1)
         self.assertEqual(
             moved_up,
-            [{"id": 2, "text": "B"}, {"id": 4, "text": "D"}, {"id": 3, "text": "C"}, {"id": 1, "text": "A"}],
+            [{"id": 1, "text": "B"}, {"id": 2, "text": "D"}, {"id": 3, "text": "C"}, {"id": 4, "text": "A"}],
         )
 
         same, same_idx = reorder_edit_item(items, 1, 1)
@@ -614,48 +613,44 @@ class TestEditorHandlersAndBindings(unittest.TestCase):
         app.undo_edit()
         self.assertEqual([r["entry"].text for r in app.edit_rows], ["A", "B", "C"])
 
-    def test_multiple_drag_reorders_preserve_sticky_ids_and_undo_redo(self) -> None:
+    def test_delete_removes_a_row_picked_by_its_number_only_while_the_cursor_stays_at_the_end(self) -> None:
+        app, _ = self._make_headless_editor(["A", "BB", "C"])
+        inner = SimpleNamespace(cursor=2, selection_present=lambda: False, index=lambda _what: inner.cursor)
+        row = {"entry": SimpleNamespace(get=lambda: "BB", _entry=inner)}
+        deleted, merged = [], []
+        app.delete_picked_row = lambda: deleted.append(1)
+        app.handle_smart_merge_delete = lambda r, e: merged.append(1)
+        app._on_delete_key(row)                    # not picked: the usual Delete at the end of a line
+        app._picked_row = row
+        app._on_delete_key(row)
+        inner.cursor = 1                           # arrow key or click moved the cursor into the text
+        app._on_delete_key(row)
+        self.assertEqual((len(deleted), len(merged)), (1, 2))
+
+    def test_numbers_follow_the_position_through_drag_reorders_and_undo_redo(self) -> None:
         app, _ = self._make_headless_editor(["A", "B", "C", "D", "E"])
 
-        # Drag #1: move row 4 (id=5, "E") to index 0 -> [5, 1, 2, 3, 4]
+        def check(texts: list) -> None:
+            numbers = list(range(1, len(texts) + 1))
+            self.assertEqual([x["text"] for x in app.ocr_results[0]], texts)
+            self.assertEqual([x["id"] for x in app.ocr_results[0]], numbers)
+            self.assertEqual([r["id"] for r in app.edit_rows], numbers)
+            self.assertEqual([r["lbl"].text for r in app.edit_rows], [str(n) for n in numbers])
+
         app.reorder_row_to(4, 0)
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 2, 3, 4])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "B", "C", "D"])
-        self.assertEqual([r["id"] for r in app.edit_rows], [5, 1, 2, 3, 4])
-        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "1", "2", "3", "4"])
-
-        # Drag #2: move row 2 (id=2, "B") to index 4 -> [5, 1, 3, 4, 2]
+        check(["E", "A", "B", "C", "D"])
         app.reorder_row_to(2, 4)
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 3, 4, 2])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "C", "D", "B"])
-        self.assertEqual([r["id"] for r in app.edit_rows], [5, 1, 3, 4, 2])
-        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "1", "3", "4", "2"])
-
-        # Drag #3: move row 3 (id=4, "D") to index 1 -> [5, 4, 1, 3, 2]
-        app.reorder_row_to(3, 1)
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 4, 1, 3, 2])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
-        self.assertEqual([r["id"] for r in app.edit_rows], [5, 4, 1, 3, 2])
-        self.assertEqual([r["lbl"].text for r in app.edit_rows], ["5", "4", "1", "3", "2"])
-
-        # Undo 3 times restores each intermediate sticky ID order
+        check(["E", "A", "C", "D", "B"])
         app.undo_edit()
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 3, 4, 2])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "C", "D", "B"])
-
-        app.undo_edit()
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [5, 1, 2, 3, 4])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "A", "B", "C", "D"])
-
-        app.undo_edit()
-        self.assertEqual([x["id"] for x in app.ocr_results[0]], [1, 2, 3, 4, 5])
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["A", "B", "C", "D", "E"])
-
-        # Redo 3 times restores back to [5, 4, 1, 3, 2]
-        for expected_ids in ([5, 1, 2, 3, 4], [5, 1, 3, 4, 2], [5, 4, 1, 3, 2]):
-            app.redo_edit()
-            self.assertEqual([x["id"] for x in app.ocr_results[0]], expected_ids)
-        self.assertEqual([x["text"] for x in app.ocr_results[0]], ["E", "D", "A", "C", "B"])
+        check(["E", "A", "B", "C", "D"])
+        app.redo_edit()
+        check(["E", "A", "C", "D", "B"])
+        app.selected_row_index = 1
+        app.delete_box()
+        check(["E", "C", "D", "B"])
+        app.selected_row_index = 0
+        app.add_box()
+        check(["E", "Text mới...", "C", "D", "B"])
 
     def test_split_merge_add_and_undo_redo_update_in_place_without_populate(self) -> None:
         app, _ = self._make_headless_editor(["Hello world", "Next"])
@@ -762,57 +757,11 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
             appended,
             [
                 {"id": 1, "text": "One"},
-                {"id": 3, "text": "Three"},
-                {"id": 4, "text": "Four"},
-                {"id": 5, "text": "Five"},
+                {"id": 2, "text": "Three"},
+                {"id": 3, "text": "Four"},
+                {"id": 4, "text": "Five"},
             ],
         )
-
-    def test_next_edit_item_id_and_sticky_no_end_to_end_sequence(self) -> None:
-        self.assertEqual(next_edit_item_id([]), 1)
-        self.assertEqual(next_edit_item_id([{"id": 1, "text": "a"}, {"id": 3, "text": "c"}]), 4)
-
-        items = [
-            {"id": 1, "text": "Line 1"},
-            {"id": 2, "text": "Line 2"},
-            {"id": 3, "text": "Line 3A Line 3B"},
-        ]
-        history = EditPageHistory(max_steps=50)
-
-        # Move 3 up to front: [3, 1, 2]
-        history.push(EditSnapshot.from_items(items, selected_row=2, cursor_pos=0))
-        items, _ = reorder_edit_item(items, 2, 0)
-        self.assertEqual([x["id"] for x in items], [3, 1, 2])
-
-        # Delete 1: [3, 2]
-        items.pop(1)
-        self.assertEqual([x["id"] for x in items], [3, 2])
-
-        # Add new line: [3, 2, 4]
-        items.append({"id": next_edit_item_id(items), "text": "Line 4"})
-        self.assertEqual([x["id"] for x in items], [3, 2, 4])
-
-        # Split line 3: [3, 5, 2, 4]
-        items, _ = split_edit_item_at_cursor(items, 0, len("Line 3A "))
-        self.assertEqual([x["id"] for x in items], [3, 5, 2, 4])
-        history.push(EditSnapshot.from_items(items, selected_row=1, cursor_pos=0))
-
-        # Merge 2 into 5: [3, 5, 4]
-        items, _, _ = merge_edit_items(items, 1)
-        self.assertEqual([x["id"] for x in items], [3, 5, 4])
-        history.push(EditSnapshot.from_items(items, selected_row=1, cursor_pos=0))
-
-        # Undo/Redo preserves sticky IDs
-        prev = history.undo()
-        self.assertIsNotNone(prev)
-        self.assertEqual([x["id"] for x in prev.to_items()], [3, 5, 2, 4])
-        redone = history.redo()
-        self.assertIsNotNone(redone)
-        self.assertEqual([x["id"] for x in redone.to_items()], [3, 5, 4])
-
-        # Export writes strictly in display order without No. prefixes
-        exported = format_chapter_export_text([Path("001.png")], {0: items})
-        self.assertEqual(exported, "/001.png\nLine 3A\nLine 3B Line 2\nLine 4\n")
 
     def test_map_canvas_rect_to_image_box_across_zoom_offset_and_bounds(self) -> None:
         # 50% zoom: displayed 500x400 for orig 1000x800, offset (20, 10)

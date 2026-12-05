@@ -57,6 +57,7 @@ from ObyG.core.prompts import (
     parse_ocr_response_items,
     parse_ocr_response_texts,
 )
+from ObyG.ui.dialogs import ask_choice
 from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
 
 
@@ -119,16 +120,17 @@ class OcrWorkflowMixin:
             cp = load_checkpoint(checkpoint_file, on_error=self.log)
             matched_count = sum(1 for key in page_keys if key in cp.pages)
             if matched_count > 0:
-                choice = messagebox.askyesnocancel(
-                    "Phát hiện tiến trình cũ",
-                    f"Đã hoàn tất {matched_count}/{total_images} ảnh trước đó.\n\n"
-                    "- Yes: Tiếp tục từ chỗ dừng\n"
-                    "- No: Chạy lại từ đầu\n"
-                    "- Cancel: Hủy",
+                finished = matched_count == total_images
+                choice = ask_choice(
+                    self,
+                    "Đã có kết quả cũ",
+                    f"Chương này đã OCR xong {matched_count}/{total_images} ảnh ở lần chạy trước.",
+                    [("Mở kết quả cũ" if finished else "Chạy tiếp phần còn lại", "resume"),
+                     ("OCR lại từ đầu", "restart"), ("Quay lại", None)],
                 )
                 if choice is None:
                     return
-                if choice is True:
+                if choice == "resume":
                     initial_completed_pages = {key: cp.pages[key] for key in page_keys if key in cp.pages}
                 else:
                     clear_checkpoint(checkpoint_file, on_error=self.log)
@@ -197,7 +199,7 @@ class OcrWorkflowMixin:
 
     def _prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
         """Return (contents, response_schema, parse) for a full-page call; parse(text) -> (items, has_invalid_box)."""
-        if cfg.use_marks and marks_supported(cfg.prompt_mode):
+        if marks_supported(cfg.prompt_mode):
             try:
                 request = build_request(image_path, OCR_TARGET_SIZE, furigana=True)
             except Exception as exc:
@@ -318,11 +320,12 @@ class OcrWorkflowMixin:
         runner = self.batch_runner
         if not self.is_running or runner is None:
             return
-        if not messagebox.askyesno(
-            "Dừng OCR",
+        if ask_choice(
+            self, "Dừng OCR",
             "Dừng lô đang chạy và mở các trang đã xong?\n\n"
-            "Tiến trình được giữ lại: lần sau bấm Start OCR rồi chọn Yes để chạy tiếp các trang còn lại.",
-        ):
+            "Tiến trình được giữ lại: lần sau bấm Start OCR rồi chọn \"Chạy tiếp phần còn lại\".",
+            [("Dừng và xem", "stop"), ("Cứ chạy tiếp", None)],
+        ) != "stop":
             return
         if self.batch_runner is not runner:
             return  # the batch ended while the question was open
@@ -430,7 +433,7 @@ class OcrWorkflowMixin:
             self.lbl_reocr_status.configure(text="Đang OCR..." if busy else "")
         for attr in (
             "btn_move_up", "btn_move_down", "btn_add_box", "btn_del_box", "btn_reset",
-            "btn_reocr", "btn_reocr_menu", "btn_save_draft", "btn_cancel_edit", "btn_done",
+            "btn_reocr", "btn_reocr_menu", "btn_save_draft", "btn_cancel_edit", "btn_done", "seg_export",
             "btn_crop_ocr", "btn_prev", "btn_next",
         ):
             widget = getattr(self, attr, None)
@@ -487,7 +490,6 @@ class OcrWorkflowMixin:
             supports_thinking=supports_thinking,
             api_mode=base_cfg.api_mode,
             prompt_mode=base_cfg.prompt_mode,
-            use_marks=base_cfg.use_marks,
         )
         img_path = self.image_files[page_idx]
         self._set_reocr_busy(True)
@@ -581,7 +583,10 @@ class OcrWorkflowMixin:
             return False
         self._flush_typing_snapshot()
         self.save_current_edit_text()
-        if force_save_as or self.saved_output_path is None:
+        chosen = None if force_save_as else self.saved_output_path or self._folder_target()
+        if chosen is False:
+            return False
+        if chosen is None:
             default_path = self.output_file or build_default_export_path(self.image_files)
             selected = filedialog.asksaveasfilename(
                 title="Lưu kết quả OCR",
@@ -593,21 +598,34 @@ class OcrWorkflowMixin:
             if not selected:
                 return False
             chosen = Path(selected)
-        else:
-            chosen = self.saved_output_path
 
         try:
             content = format_chapter_export_text(self.image_files, self._export_results() if hasattr(self, "_export_results") else self.ocr_results)
             chosen.write_text(content, encoding="utf-8")
+            if chosen != self.saved_output_path:
+                self.log(f"💾 Đã lưu: {chosen}")
             self.saved_output_path = chosen
             self.output_file = chosen
             if hasattr(self, "btn_save_draft"):
-                self.btn_save_draft.configure(text="Saved ✓")
-                self.after(1500, lambda: self.btn_save_draft.configure(text="Save") if hasattr(self, "btn_save_draft") else None)
+                self.btn_save_draft.configure(text="Đã lưu ✓")
+                self.after(1500, lambda: self.btn_save_draft.configure(text="Lưu") if hasattr(self, "btn_save_draft") else None)
             return True
         except Exception as exc:
-            messagebox.showerror("Save Error", str(exc))
+            messagebox.showerror("Lỗi lưu file", str(exc))
             return False
+
+    def _folder_target(self) -> Path | bool | None:
+        """The opened folder's own file; None to ask for a name instead, False to not save at all."""
+        target = self.__dict__.get("folder_output_path")
+        if target is None or not target.exists():
+            return target
+        choice = ask_choice(
+            self, "File đã tồn tại", f"Đã có file:\n{target}",
+            [("Ghi đè", "replace"), ("Chọn tên khác", "rename"), ("Quay lại", None)],
+        )
+        if choice is None:
+            return False
+        return target if choice == "replace" else None
 
     def finish_editing(self):
         if self.is_reocr_running:
@@ -615,7 +633,7 @@ class OcrWorkflowMixin:
         self._flush_typing_snapshot()
         self.save_current_edit_text()
         if self.saved_output_path is None:
-            if not self.save_draft_export(force_save_as=True):
+            if not self.save_draft_export():
                 return
         else:
             try:
@@ -623,14 +641,14 @@ class OcrWorkflowMixin:
                 self.saved_output_path.write_text(content, encoding="utf-8")
                 self.output_file = self.saved_output_path
             except Exception as e:
-                messagebox.showerror("Save Error", str(e))
+                messagebox.showerror("Lỗi lưu file", str(e))
                 return
 
         if getattr(self, "active_checkpoint_file", None) is not None:
             clear_checkpoint(self.active_checkpoint_file, on_error=self.log)
             self.active_checkpoint_file = None
 
-        messagebox.showinfo("Thành công", f"File saved: {self.output_file}")
+        messagebox.showinfo("Thành công", f"Đã lưu file: {self.output_file}")
         if self.output_file.parent.exists():
             os.startfile(self.output_file.parent)
         self.exit_edit_mode(cancelled=False)
@@ -640,16 +658,13 @@ class OcrWorkflowMixin:
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
-        choice = messagebox.askyesnocancel(
-            "Hủy xuất file",
-            "Bạn muốn xử lý kết quả chỉnh sửa như thế nào?\n\n"
-            "• Yes: Lưu & Thoát\n"
-            "• No: Thoát không xuất\n"
-            "• Cancel: Quay lại",
+        choice = ask_choice(
+            self, "Thoát chỉnh sửa", "Bạn muốn làm gì với kết quả đang sửa?",
+            [("Lưu & Đóng", "save"), ("Đóng, không lưu", "discard"), ("Quay lại", None)],
         )
-        if choice is True:
+        if choice == "save":
             self.finish_editing()
-        elif choice is False:
+        elif choice == "discard":
             self.exit_edit_mode(cancelled=True)
 
     def exit_edit_mode(self, cancelled: bool = False):

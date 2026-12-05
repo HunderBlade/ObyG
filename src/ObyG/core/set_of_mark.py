@@ -79,9 +79,11 @@ from ObyG.core.som_grouping import (
     _is_art_reading,
     _join_repeated,
     _join_split_pauses,
+    _keep_column_tails,
     _keep_marks,
     _keep_named_columns,
     _marks_in_box,
+    _own_numbers,
     _merge_blocks,
     _missing_ellipses,
     _read_extras,
@@ -198,7 +200,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         x2, y2 = min(float(W), r[2] + pad), min(float(H), r[3] + pad)
         return [round(y1 / H * 1000), round(x1 / W * 1000), round(y2 / H * 1000), round(x2 / W * 1000)]
 
-    for entry, (marks, dropped, entry_columns, entry_ruby) in zip(parsed, extras):
+    for index, (entry, (marks, dropped, entry_columns, entry_ruby)) in enumerate(zip(parsed, extras)):
         if dropped or _SCRAWLED_SYMBOLS.match(entry["text"]):  # sound effects, writing on drawn objects
             continue
         entry_columns = _columns_in_text_order(entry_columns, entry["text"], page.rects)
@@ -241,7 +243,13 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         kept = _drop_beyond_wall(selected, text, page)
         if len(kept) < len(selected) and guess is not None:
             guess = (max(guess[0], page.rects[kept[0]][0] - 0.5 * page.ch), guess[1], guess[2], guess[3])
-        selected = kept
+        selected = _keep_column_tails(named, kept, columns, page) if kept else kept
+        if not selected and guess is not None and named:
+            others = {
+                m - 1 for k, (ms, gone, _, _) in enumerate(extras[:len(parsed)]) if k != index and not gone
+                for m in ms if 1 <= m <= len(page.rects)
+            }
+            selected = _own_numbers(named, others, text, guess, page)
         if not selected and guess is not None:
             selected = _marks_in_box(text, guess, page, claimed)
             claimed.update(selected)

@@ -186,7 +186,6 @@ class OcrBatchRunner:
             supports_thinking=supports_thinking,
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
-            use_marks=bool(cfg.use_marks),
             export_furigana=bool(cfg.export_furigana),
         )
 
