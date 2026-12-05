@@ -34,6 +34,7 @@ PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
 THREAD_OPTIONS = ("1", "2", "3", "4")
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
+MAX_PAGE_RETRIES = 10  # after this many failed retries a page is skipped and reported
 REQUEST_DELAY = DEFAULT_REQUEST_DELAY_SEC
 MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
 SLEEP_SLICE_SEC = 0.25
@@ -69,6 +70,8 @@ class AppConfig:
     model: str = DEFAULT_MODEL
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
+    use_marks: bool = True
+    use_furigana: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,8 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
+    use_marks: bool = True
+    use_furigana: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,6 +186,8 @@ def load_config(
         model=model,
         api_mode=api_mode,
         prompt_mode=prompt_mode,
+        use_marks=data.get("use_marks") is not False,
+        use_furigana=data.get("use_furigana") is True,
     )
 
 
@@ -198,6 +205,8 @@ def save_config(
         "model": clean_model,
         "thinking_level": normalize_thinking_level(config.thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
+        "use_marks": bool(config.use_marks),
+        "use_furigana": bool(config.use_furigana),
     }
     try:
         config_file.parent.mkdir(parents=True, exist_ok=True)

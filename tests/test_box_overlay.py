@@ -84,6 +84,7 @@ class TestBox2dSchemaAndParsing(unittest.TestCase):
             )
 
             with patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=fake_client):
+                dummy_self._prepare_page_request = lambda p, c: obyg_app.ObyGApp._prepare_page_request(dummy_self, p, c)
                 res = obyg_app.ObyGApp._ocr_single_page(dummy_self, img_path, cfg)
 
             self.assertEqual(len(calls), 2)
@@ -272,7 +273,11 @@ class TestOverlayUiWiring(unittest.TestCase):
         editor_src = inspect.getsource(obyg_app.EditorPanelMixin.select_row)
         self.assertIn("refresh_preview_overlay", editor_src)
 
-        preview_src = inspect.getsource(obyg_app.PreviewCropMixin._on_canvas_primary_press)
+        # A plain click (press + release without dragging) selects; the hit test lives in _select_box_at.
+        self.assertIn("_on_canvas_primary_release", settings_src)
+        release_src = inspect.getsource(obyg_app.PreviewCropMixin._on_canvas_primary_release)
+        self.assertIn("_select_box_at", release_src)
+        preview_src = inspect.getsource(obyg_app.PreviewCropMixin._select_box_at)
         self.assertIn("hit_test_box_2d", preview_src)
         self.assertIn("select_row(hit_idx, cursor_to_start=True)", preview_src)
 

@@ -20,6 +20,7 @@ from ObyG.core.updater import (
     check_for_update,
     download_update_file,
     ensure_directory_writable,
+    get_local_build_identity,
     is_frozen_executable,
     launch_windows_updater,
 )
@@ -54,6 +55,13 @@ class UpdaterUiMixin:
 
     def check_updates_async(self, manual: bool = False) -> None:
         if not manual and not is_frozen_executable():
+            return
+        if is_frozen_executable() and get_local_build_identity().build_sha.lower() == "dev":
+            if manual:
+                messagebox.showinfo(
+                    "Cập nhật ObyG",
+                    "Bản ObyG.exe này là bản build cục bộ (dev), đã tắt tự cập nhật từ GitHub để tránh ghi đè.",
+                )
             return
         if getattr(self, "is_checking_update", False) or getattr(self, "is_downloading_update", False):
             return

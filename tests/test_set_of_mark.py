@@ -1,0 +1,221 @@
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ObyG.core import set_of_mark as som  # noqa: E402
+from ObyG.core import text_boxes  # noqa: E402
+from ObyG.core.batch_runner import OcrBatchRunner  # noqa: E402
+from ObyG.core.config import AppConfig, RuntimeBatchConfig, load_config, save_config  # noqa: E402
+from test_text_boxes import H, W, blank, covers, draw_column, px, to_box_2d  # noqa: E402
+
+
+def answer(*entries) -> str:
+    return json.dumps(list(entries), ensure_ascii=False)
+
+
+@unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
+class TestSetOfMark(unittest.TestCase):
+    def setUp(self) -> None:
+        img = blank()
+        self.cols = [draw_column(img, 700 - i * 40, 200, 5) for i in range(2)]
+        self.other = draw_column(img, 200, 900, 5)
+        self.page = som.find_columns(img)
+
+    def mark_of(self, col) -> int:
+        for n, r in enumerate(self.page.rects, 1):
+            if r[0] <= col[0] + 2 and r[2] >= col[2] - 2 and r[1] <= col[1] + 2:
+                return n
+        self.fail(f"no mark for {col}: {self.page.rects}")
+
+    def test_each_column_gets_a_mark_and_selected_marks_make_the_box(self) -> None:
+        marks = [self.mark_of(c) for c in self.cols]
+        self.assertEqual(len(set(marks)), 2)
+        raw = answer({"marks": marks, "box_2d": [0, 0, 10, 10], "text": "あ" * 10, "sfx": False})
+        items, invalid = som.resolve_response(raw, self.page)
+        self.assertFalse(invalid)
+        got = px(items[0]["box_2d"])
+        for c in self.cols:
+            self.assertTrue(covers(got, c), (got, c))
+        self.assertLess(got[3], self.other[1])
+
+    def test_sound_effects_are_dropped_and_marks_stay_aligned_with_their_item(self) -> None:
+        raw = answer(
+            {"marks": [], "box_2d": [0, 0, 100, 900], "text": "うわあ", "sfx": True},
+            {"marks": [self.mark_of(self.other)], "box_2d": [0, 0, 10, 10], "text": "かきくけこ", "sfx": False},
+        )
+        items, _ = som.resolve_response(raw, self.page)
+        self.assertEqual([i["text"] for i in items], ["かきくけこ"])
+        self.assertTrue(covers(px(items[0]["box_2d"]), self.other))
+
+    def test_leaked_mark_number_is_removed_but_real_digits_stay(self) -> None:
+        self.assertEqual(som.strip_leaked_mark_number("寂しかった！！３"), "寂しかった！！")
+        self.assertEqual(som.strip_leaked_mark_number("点数は34"), "点数は34")
+        self.assertEqual(som.strip_leaked_mark_number("第10話"), "第10話")
+
+    def test_unmarked_item_without_box_is_reported_invalid(self) -> None:
+        items, invalid = som.resolve_response(answer({"marks": [999], "text": "x"}), self.page)
+        self.assertTrue(invalid)
+        self.assertIsNone(items[0]["box_2d"])
+
+    def test_build_request_sends_clean_and_marked_images(self) -> None:
+        img = blank()
+        draw_column(img, 500, 300, 5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.png"
+            Image.fromarray(img).save(path)
+            request = som.build_request(path, 900)
+            self.assertEqual(len(request.contents), 5)
+            Image.fromarray(blank()).save(path)
+            self.assertIsNone(som.build_request(path, 900))  # no text found: caller falls back
+
+
+def draw_dots(img, x: int, y: int, n: int, size: int = 6, step: int = 12) -> tuple[int, int, int, int]:
+    for k in range(n):
+        img[y + k * step:y + k * step + size, x:x + size] = 0
+    return (x, y, x + size, y + (n - 1) * step + size)
+
+
+@unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
+class TestDotsAndGroups(unittest.TestCase):
+    @staticmethod
+    def number(page, box) -> int:
+        for n, r in enumerate(page.rects, 1):
+            if r[0] <= box[0] + 3 and r[2] >= box[2] - 3 and r[1] <= box[1] + 3 and r[3] >= box[3] - 3:
+                return n
+        raise AssertionError(f"no mark for {box}: {page.rects}")
+
+    def test_dot_columns_become_marks_but_screentone_does_not(self) -> None:
+        img = blank()
+        draw_column(img, 800, 100, 5)
+        chains = [draw_dots(img, 400 + i * 45, 600, 9) for i in range(3)]
+        for yy in range(1000, 1200, 12):  # screentone lattice
+            for xx in range(100, 400, 12):
+                img[yy:yy + 5, xx:xx + 5] = 0
+        found = som.find_dot_chains(img, 24)
+        self.assertEqual(sorted((int(c[0]), c[4]) for c in found), [(400, 9), (445, 9), (490, 9)])
+        page = som.find_columns(img)
+        self.assertEqual(sorted(page.chains.values()), [9, 9, 9])
+        for chain in chains:
+            self.number(page, chain)
+
+    def test_bubble_of_dot_columns_gives_one_item_per_column_even_with_a_loose_answer(self) -> None:
+        img = blank()
+        draw_column(img, 800, 100, 5)
+        chains = [draw_dots(img, 400 + i * 45, 600, 9) for i in range(3)]
+        page = som.find_columns(img)
+        guess = to_box_2d(360, 560, 540, 760)  # the model boxed the whole bubble and named no mark
+        items, _ = som.resolve_response(answer({"marks": [], "box_2d": guess, "text": ".........", "sfx": False}), page)
+        self.assertEqual([i["text"] for i in items], ["………"] * 3)
+        lefts = [px(i["box_2d"])[0] for i in items]
+        self.assertEqual(lefts, sorted(lefts, reverse=True))  # right to left
+        for item, chain in zip(items, reversed(chains)):
+            self.assertTrue(covers(px(item["box_2d"]), chain), (px(item["box_2d"]), chain))
+            self.assertLess(px(item["box_2d"])[2] - px(item["box_2d"])[0], 30)
+
+    def test_interjection_set_apart_in_the_same_bubble_is_split(self) -> None:
+        img = blank()
+        head = draw_column(img, 700, 200, 2)                      # short interjection, top right
+        body = [draw_column(img, 640 - i * 34, 262, 6) for i in range(2)]  # starts below it
+        page = som.find_columns(img)
+        columns = [{"marks": [self.number(page, head)], "text": "あら"}] + [
+            {"marks": [self.number(page, c)], "text": t} for c, t in zip(body, ["かきくけこさ", "しすせそたち"])
+        ]
+        marks = [m for c in columns for m in c["marks"]]
+        raw = answer({"marks": marks, "box_2d": [0, 0, 500, 900], "text": "あらかきくけこさしすせそたち", "columns": columns, "sfx": False})
+        items, _ = som.resolve_response(raw, page)
+        self.assertEqual([i["text"] for i in items], ["あら", "かきくけこさしすせそたち"])
+        self.assertLessEqual(px(items[0]["box_2d"])[3], px(items[1]["box_2d"])[1] + 6)
+
+    def test_second_cluster_after_a_wide_gap_and_a_step_down_is_split(self) -> None:
+        img = blank()
+        first = [draw_column(img, 800 - i * 34, 200, 5) for i in range(2)]
+        second = [draw_column(img, 702 - i * 34, 262, 5) for i in range(3)]
+        page = som.find_columns(img)
+        texts = ["あいうえお"] * 2 + ["かきくけこ"] * 3
+        columns = [{"marks": [self.number(page, c)], "text": t} for c, t in zip(first + second, texts)]
+        raw = answer({"marks": [], "box_2d": [0, 0, 500, 900], "text": "".join(texts), "columns": columns, "sfx": False})
+        items, _ = som.resolve_response(raw, page)
+        self.assertEqual([i["text"] for i in items], ["あいうえお" * 2, "かきくけこ" * 3])
+
+    def test_ordinary_block_and_mismatching_columns_stay_whole(self) -> None:
+        img = blank()
+        cols = [draw_column(img, 700 - i * 32, 200, 6) for i in range(3)]
+        page = som.find_columns(img)
+        columns = [{"marks": [self.number(page, c)], "text": "あいうえおか"} for c in cols]
+        whole = answer({"marks": [], "box_2d": [0, 0, 500, 900], "text": "あいうえおか" * 3, "columns": columns, "sfx": False})
+        self.assertEqual(len(som.resolve_response(whole, page)[0]), 1)
+        wrong = answer({"marks": [], "box_2d": [0, 0, 500, 900], "text": "べつの文", "columns": columns, "sfx": False})
+        self.assertEqual(len(som.resolve_response(wrong, page)[0]), 1)
+
+    def test_forgotten_column_is_taken_back(self) -> None:
+        img = blank()
+        cols = [draw_column(img, 700 - i * 32, 200, 6) for i in range(3)]
+        page = som.find_columns(img)
+        marks = [self.number(page, c) for c in cols[1:]]
+        raw = answer({"marks": marks, "box_2d": to_box_2d(600, 200, 700, 360), "text": "あ" * 18, "sfx": False})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertTrue(covers(got, cols[0]), (got, cols[0]))
+
+    def test_trailing_and_leading_dots_are_boxed_in_a_wide_block(self) -> None:
+        img = blank()
+        cols = [draw_column(img, 700 - i * 32, 300, 4) for i in range(5)]  # wider than tall
+        last = cols[-1]
+        tail = draw_dots(img, last[0] + 9, last[3] + 10, 3, size=5, step=9)
+        lead = draw_dots(img, cols[0][2] + 14, 300, 6)
+        page = som.find_columns(img)
+        marks = [self.number(page, (c[0], c[1], c[2], c[3])) for c in cols]
+        raw = answer({"marks": marks, "box_2d": to_box_2d(560, 300, 730, 410), "text": "……" + "あいうえ" * 5 + "…", "sfx": False})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertTrue(covers(got, tail), (got, tail))
+        self.assertTrue(covers(got, lead), (got, lead))
+
+
+class TestSkipFailingPage(unittest.TestCase):
+    def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:
+        calls: dict[str, int] = {}
+
+        def ocr(path, cfg):
+            calls[path.name] = calls.get(path.name, 0) + 1
+            if path.name == "1.png":
+                raise RuntimeError("503 UNAVAILABLE")
+            return [{"id": 1, "text": "ok"}]
+
+        logs: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / "1.png", Path(tmp) / "2.png"]
+            cp = Path(tmp) / "cp.json"
+            done: dict = {}
+            runner = OcrBatchRunner(
+                files, Path(tmp) / "out.txt", RuntimeBatchConfig("k", "m", "high", 1), ocr,
+                on_log=logs.append, on_complete=done.update, checkpoint_file=cp,
+                request_delay=0, max_retry_delay=0.1, sleep_slice=0.005, max_page_retries=2,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(10))
+            saved = json.loads(cp.read_text(encoding="utf-8"))["pages"]
+        self.assertEqual(calls, {"1.png": 3, "2.png": 1})  # first try + 2 retries
+        self.assertTrue(done[0].failed)
+        self.assertFalse(done[1].failed)
+        self.assertEqual(list(saved), ["2.png"])  # failed page is retried on resume
+        self.assertTrue(any("Trang lỗi" in line and "1.png" in line for line in logs))
+
+
+class TestUseMarksConfig(unittest.TestCase):
+    def test_use_marks_persists_and_defaults_on(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"api_key": "k"}', encoding="utf-8")
+            self.assertTrue(load_config(path).use_marks)
+            save_config(path, AppConfig(api_key="k", use_marks=False))
+            self.assertFalse(load_config(path).use_marks)
+
+
+if __name__ == "__main__":
+    unittest.main()

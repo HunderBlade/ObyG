@@ -300,7 +300,7 @@ class TestOcrBatchRunner(unittest.TestCase):
 
         src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py").read_text(encoding="utf-8")
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
-        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=crop_box is not None)", src)
+        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=True)", src)
 
     def test_parse_ocr_response_texts_decodes_json_and_fenced_json(self) -> None:
         from ObyG import app as obyg_app

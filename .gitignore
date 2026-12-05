@@ -41,3 +41,7 @@ docs/superpowers/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local AI assistant notes
+CLAUDE.md
+docs/PLAN-*.md

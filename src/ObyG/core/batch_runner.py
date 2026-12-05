@@ -14,6 +14,7 @@ from ObyG.core.config import (
     DEFAULT_MODEL,
     DEFAULT_REQUEST_DELAY_SEC,
     MAX_LOG_LINES,
+    MAX_PAGE_RETRIES,
     RuntimeBatchConfig,
     SLEEP_SLICE_SEC,
     THINKING_UNSUPPORTED_LABEL,
@@ -45,6 +46,7 @@ class PageResult:
     items: list[dict[str, Any]]
     attempts: int
     elapsed_sec: float
+    failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,7 @@ class OcrBatchRunner:
         max_retry_delay: float = DEFAULT_MAX_RETRY_DELAY_SEC,
         sleep_slice: float = SLEEP_SLICE_SEC,
         clear_on_complete: bool = True,
+        max_page_retries: int = MAX_PAGE_RETRIES,
     ) -> None:
         self._image_files = list(image_files)
         self._output_file = Path(output_file)
@@ -140,6 +143,7 @@ class OcrBatchRunner:
         self._max_retry_delay = max(0.1, float(max_retry_delay))
         self._sleep_slice = max(0.005, float(sleep_slice))
         self._clear_on_complete = bool(clear_on_complete)
+        self._max_page_retries = max(0, int(max_page_retries))
 
         self._lock = threading.Lock()
         self._pause_event = threading.Event()
@@ -157,6 +161,7 @@ class OcrBatchRunner:
         self._desired_workers = 0
         self._batch_start_time = 0.0
         self._fatal_error: Exception | None = None
+        self._stopped = False
         self._finished_notified = False
         self._last_checkpoint_error: str | None = None
         self._threads: list[threading.Thread] = []
@@ -183,6 +188,8 @@ class OcrBatchRunner:
             supports_thinking=supports_thinking,
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
+            use_marks=bool(cfg.use_marks),
+            use_furigana=bool(cfg.use_furigana),
         )
 
     def _log(self, msg: str) -> None:
@@ -271,6 +278,17 @@ class OcrBatchRunner:
         """Pause all workers before next page, during request_delay, and during retry sleeps."""
         self._pause_event.clear()
 
+    def stop(self) -> dict[int, PageResult]:
+        """Abandon pending and in-flight pages and return the finished ones; the checkpoint is kept."""
+        with self._lock:
+            self._stopped = True
+            self._pending.clear()
+            self._desired_workers = 0
+            finished = dict(self._results)
+        self._pause_event.set()
+        self._done_event.set()
+        return finished
+
     def resume(self, new_config: RuntimeBatchConfig) -> None:
         """Apply updated config and resume all workers, scaling worker count dynamically."""
         validated = self._validate_config(new_config)
@@ -294,11 +312,11 @@ class OcrBatchRunner:
         slept = 0.0
         while slept < duration:
             with self._lock:
-                if self._fatal_error is not None:
+                if self._fatal_error is not None or self._stopped:
                     return
             self._pause_event.wait()
             with self._lock:
-                if self._fatal_error is not None:
+                if self._fatal_error is not None or self._stopped:
                     return
             step = min(self._sleep_slice, duration - slept)
             time.sleep(step)
@@ -316,6 +334,8 @@ class OcrBatchRunner:
     def _abort_fatal(self, exc: Exception) -> None:
         notify_cb = None
         with self._lock:
+            if self._stopped:
+                return  # a request still in flight after Stop must not reset the UI
             if self._fatal_error is None:
                 self._fatal_error = exc
                 self._pending.clear()
@@ -354,11 +374,12 @@ class OcrBatchRunner:
                 )
 
                 attempt = 0
+                page_failed = False
                 items: list[dict[str, Any]] = []
                 while True:
                     self._pause_event.wait()
                     with self._lock:
-                        if self._fatal_error is not None:
+                        if self._fatal_error is not None or self._stopped:
                             return
                         cfg_snapshot = self._config
 
@@ -368,6 +389,17 @@ class OcrBatchRunner:
                     except FatalOcrError:
                         raise
                     except Exception as exc:
+                        if self._stopped:
+                            return
+                        if attempt >= self._max_page_retries:
+                            page_failed = True
+                            current_elapsed = time.time() - self._batch_start_time
+                            self._log(
+                                f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                                f"❌ Bỏ qua ảnh {task.filename} sau {attempt} lần retry "
+                                f"({format_friendly_api_error(exc, cfg_snapshot.api_key)})"
+                            )
+                            break
                         attempt += 1
                         wait_time = min(2 ** attempt, self._max_retry_delay)
                         current_elapsed = time.time() - self._batch_start_time
@@ -385,6 +417,7 @@ class OcrBatchRunner:
                     items=items,
                     attempts=attempt,
                     elapsed_sec=end_elapsed,
+                    failed=page_failed,
                 )
 
                 complete_cb = None
@@ -396,7 +429,7 @@ class OcrBatchRunner:
 
                 with self._lock:
                     self._in_flight_count -= 1
-                    if self._fatal_error is not None:
+                    if self._fatal_error is not None or self._stopped:
                         return
                     self._results[task.page_index] = result
                     self._flush_contiguous_locked()
@@ -407,7 +440,8 @@ class OcrBatchRunner:
                     has_more_pending = len(self._pending) > 0
                     active_now = min(self._desired_workers, self._live_workers)
                     if self._checkpoint_file is not None:
-                        cp_pages = {res.filename: res.items for res in self._results.values()}
+                        # skipped pages stay out of the checkpoint so a resume tries them again
+                        cp_pages = {res.filename: res.items for res in self._results.values() if not res.failed}
                         save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log_checkpoint_error)
                     if self._completed_count == self._total and not self._finished_notified:
                         self._finished_notified = True
@@ -439,10 +473,11 @@ class OcrBatchRunner:
                 plain_text = "\n".join(item["text"] for item in items)
                 retry_note = f" (sau {attempt} lần retry)" if attempt > 0 else ""
                 no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
-                self._log(
-                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
-                    f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}"
-                )
+                if not page_failed:
+                    self._log(
+                        f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
+                        f"✓ Đã hoàn tất OCR ảnh {task.filename}{retry_note}{no_text_note}"
+                    )
 
                 if is_batch_done:
                     if results_snapshot is not None:
@@ -456,7 +491,11 @@ class OcrBatchRunner:
                             f"{len(results_snapshot)}/{self._total} trang "
                             f"| Retry: {total_retries} | Trang trống: {empty_pages}"
                         )
-                    if self._checkpoint_file is not None and self._clear_on_complete:
+                        failed_names = [r.filename for _, r in sorted(results_snapshot.items()) if r.failed]
+                        if failed_names:
+                            self._log(f"❌ Trang lỗi cần Re-OCR thủ công ({len(failed_names)}): {', '.join(failed_names)}")
+                    any_failed = any(r.failed for r in (results_snapshot or {}).values())
+                    if self._checkpoint_file is not None and self._clear_on_complete and not any_failed:
                         clear_checkpoint(self._checkpoint_file, on_error=self._log)
                     if complete_cb is not None and results_snapshot is not None:
                         complete_cb(results_snapshot)

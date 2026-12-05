@@ -349,6 +349,8 @@ class EditorPanelMixin:
         elif not self.edit_rows and self.__dict__.get("is_edit_mode", False) and hasattr(self, "refresh_preview_overlay"):
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
+        if self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
 
     def add_row_ui(self, index, item, insert_at: int | None = None):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
@@ -363,7 +365,7 @@ class EditorPanelMixin:
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
         lbl_num.grid(row=0, column=0, padx=(5, 5), pady=2, sticky="ns")
 
-        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=30)
+        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
         entry.grid(row=0, column=1, padx=5, pady=2, sticky="ew")
         entry.insert(0, item["text"])
 
@@ -786,6 +788,8 @@ class EditorPanelMixin:
             self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
         if cursor_to_start or cursor_pos is not None:
             self._scroll_row_into_view(index)
+        if self.__dict__.get("ruby_view_visible"):
+            self.refresh_ruby_view()
         if self.__dict__.get("is_edit_mode", False):
             if hasattr(self, "_schedule_preview_overlay_refresh"):
                 self._schedule_preview_overlay_refresh(scroll_to_selected=True)

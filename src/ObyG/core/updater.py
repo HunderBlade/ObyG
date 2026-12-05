@@ -143,6 +143,8 @@ def is_update_available(local_build: BuildIdentity, remote_manifest: UpdateManif
     """Return True when remote_manifest represents a different, valid build than local_build."""
     local_sha = (local_build.build_sha or "").strip().lower()
     remote_sha = (remote_manifest.build_sha or "").strip().lower()
+    if not local_sha or local_sha == "dev":
+        return False
     if not remote_sha or remote_sha == "dev":
         return False
     return local_sha != remote_sha

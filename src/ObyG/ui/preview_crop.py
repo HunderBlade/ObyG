@@ -15,6 +15,13 @@ from ObyG.core.image_utils import (
 from ObyG.ui.theme import BG_PANEL, BTN_IDLE, BTN_PRIMARY, TEXT_MUTED
 
 OVERLAY_REFRESH_DEBOUNCE_MS = 35
+ZOOM_MIN, ZOOM_MAX = 10, 500
+TILE_PIXELS = 12_000_000      # a page shown larger than this is drawn only around the visible area
+TILE_MARGIN = 0.5             # extra screen widths/heights drawn around the view, so panning stays smooth
+TILE_REFRESH_MS = 30
+WHEEL_ZOOM_STEP = 1.15        # zoom factor per mouse-wheel notch
+SMOOTH_RERENDER_MS = 140      # after the wheel stops, redraw with high-quality resampling
+PAN_DRAG_THRESHOLD = 4        # pixels a left-button press must move before it becomes a pan
 
 
 class PreviewCropMixin:
@@ -24,51 +31,234 @@ class PreviewCropMixin:
     # XỬ LÝ ẢNH & ZOOM TỰ ĐỘNG KHỚP
     # ================================
     def zoom_in(self):
-        self.manual_zoom = True
-        if self.zoom_percent < 200:
-            self.zoom_percent += 10
-            self.update_zoom_buttons()
-            self.load_preview_image(self.current_img_index)
+        self._zoom_to(self.zoom_percent + (10 if self.zoom_percent < 200 else 25))
 
     def zoom_out(self):
-        self.manual_zoom = True
-        if self.zoom_percent > 10:
-            self.zoom_percent -= 10
-            self.update_zoom_buttons()
-            self.load_preview_image(self.current_img_index)
+        self._zoom_to(self.zoom_percent - (10 if self.zoom_percent <= 200 else 25))
+
+    def zoom_fit(self, _event=None):
+        """Back to fit-to-height (also what page changes do)."""
+        if not self.image_files:
+            return
+        self.manual_zoom = False
+        self.load_preview_image(self.current_img_index)
 
     def update_zoom_buttons(self):
         self.lbl_zoom.configure(text=f"{self.zoom_percent}%")
-        self.btn_zoom_in.configure(state="normal" if self.zoom_percent < 200 else "disabled")
-        self.btn_zoom_out.configure(state="normal" if self.zoom_percent > 10 else "disabled")
+        self.btn_zoom_in.configure(state="normal" if self.zoom_percent < ZOOM_MAX else "disabled")
+        self.btn_zoom_out.configure(state="normal" if self.zoom_percent > ZOOM_MIN else "disabled")
 
-    def load_preview_image(self, index):
+    def _zoom_to(self, percent: float, anchor_xy: tuple[float, float] | None = None, fast: bool = False) -> None:
+        """Zoom to percent, keeping the image point under anchor_xy (widget coords) in place."""
+        if not self.image_files:
+            return
+        new_percent = int(round(max(ZOOM_MIN, min(ZOOM_MAX, percent))))
+        if new_percent == self.zoom_percent and not fast:
+            return
+        canvas = self.img_canvas
+        meta = getattr(self, "preview_meta", {}) or {}
+        disp_w, disp_h = meta.get("displayed_size", (0, 0))
+        off_x, off_y = meta.get("offset", (0, 0))
+        if anchor_xy is None:
+            anchor_xy = (canvas.winfo_width() / 2.0, canvas.winfo_height() / 2.0)
+        ax, ay = anchor_xy
+        fx = (canvas.canvasx(ax) - off_x) / disp_w if disp_w else 0.5
+        fy = (canvas.canvasy(ay) - off_y) / disp_h if disp_h else 0.5
+
+        self.manual_zoom = True
+        self.zoom_percent = new_percent
+        self.update_zoom_buttons()
+        self.load_preview_image(self.current_img_index, fast=fast)
+
+        meta = getattr(self, "preview_meta", {}) or {}
+        disp_w, disp_h = meta.get("displayed_size", (0, 0))
+        off_x, off_y = meta.get("offset", (0, 0))
+        try:
+            region = self._page_region()
+            if not region or not disp_w or not disp_h:
+                return
+            total_w, total_h = region[2] - region[0], region[3] - region[1]
+            left = off_x + fx * disp_w - ax
+            top = off_y + fy * disp_h - ay
+            if total_w > canvas.winfo_width():
+                canvas.xview_moveto(max(0.0, min(1.0, (left - region[0]) / total_w)))
+            if total_h > canvas.winfo_height():
+                canvas.yview_moveto(max(0.0, min(1.0, (top - region[1]) / total_h)))
+        except (tk.TclError, AttributeError):
+            pass
+
+        if fast:  # redraw sharply once the wheel/pinch stops
+            pending = self.__dict__.get("_smooth_rerender_id")
+            if pending is not None:
+                try:
+                    self.after_cancel(pending)
+                except (tk.TclError, AttributeError):
+                    pass
+            self._smooth_rerender_id = self.after(SMOOTH_RERENDER_MS, self._smooth_rerender)
+
+    def _smooth_rerender(self) -> None:
+        self._smooth_rerender_id = None
+        if not self.image_files:
+            return
+        canvas = self.img_canvas
+        xv, yv = canvas.xview(), canvas.yview()
+        self.load_preview_image(self.current_img_index)
+        try:
+            canvas.xview_moveto(xv[0])
+            canvas.yview_moveto(yv[0])
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _on_canvas_wheel(self, event) -> str:
+        """Mouse wheel zooms around the cursor; touchpad pinch (Ctrl+wheel) zooms; touchpad
+        two-finger scroll (small, non-notch deltas) pans; Shift+wheel pans sideways."""
+        if not self.image_files:
+            return "break"
+        delta = int(getattr(event, "delta", 0) or 0)
+        if delta == 0:
+            return "break"
+        ctrl = bool(event.state & 0x0004)
+        shift = bool(event.state & 0x0001)
+        if shift and not ctrl:
+            self.img_canvas.xview_scroll(-1 if delta > 0 else 1, "units")
+            return "break"
+        if not ctrl and delta % 120 != 0:  # precision touchpad scroll, not a mouse notch
+            self.img_canvas.yview_scroll(int(-delta / 20) or (-1 if delta > 0 else 1), "units")
+            return "break"
+        factor = WHEEL_ZOOM_STEP ** (delta / 120.0)
+        self._zoom_to(self.zoom_percent * factor, anchor_xy=(event.x, event.y), fast=True)
+        return "break"
+
+    def _on_canvas_pan_start(self, event) -> None:
+        self.img_canvas.scan_mark(event.x, event.y)
+
+    def _on_canvas_pan_move(self, event) -> None:
+        self.img_canvas.scan_dragto(event.x, event.y, gain=1)
+
+    def _on_canvas_resize(self, event) -> None:
+        """Keep the placeholder text, or the shown page, centred when the canvas changes size."""
+        self.img_canvas.coords("placeholder", event.width // 2, event.height // 2)
+        timer = self.__dict__.get("_resize_debounce_id")
+        if timer is not None:
+            self.after_cancel(timer)
+        self._resize_debounce_id = self.after(120, self._rerender_after_resize)
+
+    def _rerender_after_resize(self) -> None:
+        self._resize_debounce_id = None
+        # a pending crop selection is drawn in canvas coordinates, so leave the page where it is then
+        if self.image_files and not self.__dict__.get("is_crop_mode"):
+            self.load_preview_image(self.current_img_index)
+
+    def _load_preview_source(self, img_path) -> Image.Image:
+        """Return the EXIF-rotated RGB page, cached so zooming does not re-read the file."""
+        cached = self.__dict__.get("_preview_src")
+        if cached is not None and cached[0] == img_path:
+            return cached[1]
+        with Image.open(img_path) as raw:
+            src = ImageOps.exif_transpose(raw).convert("RGB")
+        self._preview_src = (img_path, src)
+        return src
+
+    # ---------------------------------------------------------
+    # Very large zoom: only the part around the view is drawn
+    # ---------------------------------------------------------
+    def _page_region(self):
+        """The whole page in canvas coordinates, whether or not all of it is drawn."""
+        if self.__dict__.get("_tile") is None:
+            return self.img_canvas.bbox("all")
+        (x, y), (w, h) = self.preview_meta["offset"], self.preview_meta["displayed_size"]
+        return (x, y, x + w, y + h)
+
+    def _render_tile(self, resample=Image.Resampling.BILINEAR) -> None:
+        self._tile_timer = None
+        meta = self.__dict__.get("preview_meta") or {}
+        source = self.__dict__.get("_preview_src")
+        if not meta or source is None or self.__dict__.get("_preview_canvas_img_id") is None:
+            return
+        canvas, (off_x, off_y), (width, height) = self.img_canvas, meta["offset"], meta["displayed_size"]
+        view_w, view_h = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
+        left, top = canvas.canvasx(0) - off_x, canvas.canvasy(0) - off_y
+        x1, y1 = int(max(0, left - view_w * TILE_MARGIN)), int(max(0, top - view_h * TILE_MARGIN))
+        x2 = int(min(width, left + view_w * (1 + TILE_MARGIN)))
+        y2 = int(min(height, top + view_h * (1 + TILE_MARGIN)))
+        if x2 <= x1 or y2 <= y1:
+            x1, y1, x2, y2 = 0, 0, min(width, view_w), min(height, view_h)
+        page = source[1]
+        scale_x, scale_y = page.width / width, page.height / height
+        self._preview_base_pil = page.resize(
+            (x2 - x1, y2 - y1), resample, box=(x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y)
+        )
+        self._tile = (x1, y1, x2, y2)
+        self.current_tk_img = ImageTk.PhotoImage(self._preview_base_pil)
+        canvas.coords(self._preview_canvas_img_id, off_x + x1, off_y + y1)
+        canvas.itemconfigure(self._preview_canvas_img_id, image=self.current_tk_img)
+        self._overlay_render_key = None
+        if self.__dict__.get("is_edit_mode"):
+            self.refresh_preview_overlay(scroll_to_selected=False)
+
+    def _on_view_changed(self) -> None:
+        """After panning or scrolling a very large page, draw the newly visible part."""
+        tile = self.__dict__.get("_tile")
+        if tile is None or self.__dict__.get("_tile_timer") is not None:
+            return
+        canvas, (off_x, off_y), (width, height) = self.img_canvas, self.preview_meta["offset"], self.preview_meta["displayed_size"]
+        left, top = max(0, canvas.canvasx(0) - off_x), max(0, canvas.canvasy(0) - off_y)
+        right = min(width, canvas.canvasx(0) - off_x + canvas.winfo_width())
+        bottom = min(height, canvas.canvasy(0) - off_y + canvas.winfo_height())
+        if left >= tile[0] - 1 and top >= tile[1] - 1 and right <= tile[2] + 1 and bottom <= tile[3] + 1:
+            return
+        self._tile_timer = self.after(TILE_REFRESH_MS, self._render_tile)
+
+    # ---------------------------------------------------------
+    # While a batch runs, the preview follows the page being read
+    # ---------------------------------------------------------
+    def _pages_locked(self) -> bool:
+        return self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused")
+
+    def _sync_page_nav(self) -> None:
+        if "btn_prev" not in self.__dict__ or not self.__dict__.get("image_files"):
+            return
+        index, locked = self.current_img_index, self._pages_locked()
+        for button, possible in ((self.btn_prev, index > 0), (self.btn_next, index < len(self.image_files) - 1)):
+            usable = possible and not locked
+            button.configure(state="normal" if usable else "disabled", fg_color=BTN_IDLE if usable else BG_PANEL)
+
+    def _follow_processing(self, index: int) -> None:
+        if not self._pages_locked() or not (0 <= index < len(self.image_files)):
+            return
+        self.current_img_index = index
+        self.load_preview_image(index)
+
+    def load_preview_image(self, index, fast: bool = False):
         if not self.image_files:
             return
         self._cancel_overlay_debounce()
         self._overlay_render_key = None
         img_path = self.image_files[index]
-        self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}")
+        self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}  ▾")
 
         try:
-            with Image.open(img_path) as img:
-                img = ImageOps.exif_transpose(img)
-                orig_w, orig_h = img.size
+            img = self._load_preview_source(img_path)
+            orig_w, orig_h = img.size
 
-                self.img_canvas.update_idletasks()
-                canvas_h = self.img_canvas.winfo_height()
+            self.img_canvas.update_idletasks()
+            canvas_h = self.img_canvas.winfo_height()
 
-                if not self.manual_zoom and canvas_h > 10 and orig_h > 0:
-                    self.zoom_percent = max(10, int((canvas_h - 20) / orig_h * 100))
-                    self.update_zoom_buttons()
+            if not self.manual_zoom and canvas_h > 10 and orig_h > 0:
+                self.zoom_percent = max(ZOOM_MIN, int((canvas_h - 20) / orig_h * 100))
+                self.update_zoom_buttons()
 
-                new_w = max(10, int(orig_w * (self.zoom_percent / 100.0)))
-                new_h = max(10, int(orig_h * (self.zoom_percent / 100.0)))
+            new_w = max(10, int(orig_w * (self.zoom_percent / 100.0)))
+            new_h = max(10, int(orig_h * (self.zoom_percent / 100.0)))
 
-                img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                self._preview_base_pil = img_resized.convert("RGB")
-
-            self.current_tk_img = ImageTk.PhotoImage(self._preview_base_pil)
+            resample = Image.Resampling.BILINEAR if fast else Image.Resampling.LANCZOS
+            tiled = new_w * new_h > TILE_PIXELS
+            self._tile = None
+            if tiled:
+                self._preview_base_pil, self.current_tk_img = None, ""
+            else:
+                self._preview_base_pil = img.resize((new_w, new_h), resample)
+                self.current_tk_img = ImageTk.PhotoImage(self._preview_base_pil)
             self.img_canvas.delete("all")
             canvas_w = self.img_canvas.winfo_width()
 
@@ -78,24 +268,33 @@ class PreviewCropMixin:
             self._preview_canvas_img_id = self.img_canvas.create_image(
                 x_offset, y_offset, anchor="nw", image=self.current_tk_img
             )
-            self.img_canvas.configure(scrollregion=self.img_canvas.bbox("all"))
             self.preview_meta = {
                 "orig_size": (orig_w, orig_h),
                 "displayed_size": (new_w, new_h),
                 "offset": (x_offset, y_offset),
             }
+            if tiled:
+                self.img_canvas.configure(scrollregion=(x_offset, y_offset, x_offset + new_w, y_offset + new_h))
+                self._render_tile(resample)
+            else:
+                self.img_canvas.configure(scrollregion=self.img_canvas.bbox("all"))
 
         except Exception:
             self.img_canvas.delete("all")
-            self.img_canvas.create_text(220, 250, text="Error loading image", fill=TEXT_MUTED, font=("Segoe UI", 12))
+            self.img_canvas.create_text(
+                max(220, self.img_canvas.winfo_width() // 2), max(250, self.img_canvas.winfo_height() // 2),
+                text="Error loading image", fill=TEXT_MUTED, font=("Segoe UI", 12), tags="placeholder",
+            )
             self.preview_meta = {}
             self._preview_base_pil = None
             self._preview_canvas_img_id = None
 
         self._clear_pending_crop_ui()
 
-        self.btn_prev.configure(state="normal" if index > 0 else "disabled", fg_color=BTN_IDLE if index > 0 else BG_PANEL)
-        self.btn_next.configure(state="normal" if index < len(self.image_files) - 1 else "disabled", fg_color=BTN_IDLE if index < len(self.image_files) - 1 else BG_PANEL)
+        locked = self._pages_locked()
+        back, forward = index > 0 and not locked, index < len(self.image_files) - 1 and not locked
+        self.btn_prev.configure(state="normal" if back else "disabled", fg_color=BTN_IDLE if back else BG_PANEL)
+        self.btn_next.configure(state="normal" if forward else "disabled", fg_color=BTN_IDLE if forward else BG_PANEL)
 
         if self.is_edit_mode:
             if not self.edit_rows:
@@ -183,7 +382,14 @@ class PreviewCropMixin:
         render_key = self._compute_overlay_render_key(base_pil, items, sel_idx, show_overlay)
         if render_key != self.__dict__.get("_overlay_render_key"):
             if show_overlay and items:
-                rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
+                tile = self.__dict__.get("_tile")
+                if tile is None:
+                    rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
+                else:
+                    rendered = render_boxes_overlay(
+                        base_pil, items, selected_index=sel_idx,
+                        displayed_size=self.preview_meta["displayed_size"], offset=(-tile[0], -tile[1]),
+                    )
             else:
                 rendered = base_pil
 
@@ -209,7 +415,7 @@ class PreviewCropMixin:
         if rect is None:
             return
         try:
-            bbox = self.img_canvas.bbox("all")
+            bbox = self._page_region()
             if not bbox:
                 return
             total_w = bbox[2] - bbox[0]
@@ -242,6 +448,44 @@ class PreviewCropMixin:
         if getattr(self, "is_crop_mode", False):
             self._on_canvas_crop_press(event)
             return
+        # Left button: a drag pans the image, a plain click selects the box under the cursor.
+        self._pan_press_xy = (event.x, event.y)
+        self._pan_dragging = False
+        self.img_canvas.scan_mark(event.x, event.y)
+
+    def _on_canvas_primary_motion(self, event) -> None:
+        if getattr(self, "is_crop_mode", False):
+            self._on_canvas_crop_motion(event)
+            return
+        start = self.__dict__.get("_pan_press_xy")
+        if start is None:
+            return
+        if not self.__dict__.get("_pan_dragging"):
+            if abs(event.x - start[0]) < PAN_DRAG_THRESHOLD and abs(event.y - start[1]) < PAN_DRAG_THRESHOLD:
+                return
+            self._pan_dragging = True
+            try:
+                self.img_canvas.configure(cursor="fleur")
+            except (tk.TclError, AttributeError):
+                pass
+        self.img_canvas.scan_dragto(event.x, event.y, gain=1)
+
+    def _on_canvas_primary_release(self, event) -> None:
+        if getattr(self, "is_crop_mode", False):
+            self._on_canvas_crop_release(event)
+            return
+        dragged = bool(self.__dict__.get("_pan_dragging"))
+        self._pan_press_xy = None
+        self._pan_dragging = False
+        if dragged:
+            try:
+                self.img_canvas.configure(cursor="")
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        self._select_box_at(event)
+
+    def _select_box_at(self, event) -> None:
         if (
             not getattr(self, "is_edit_mode", False)
             or not getattr(self, "show_box_overlay", True)
@@ -262,31 +506,26 @@ class PreviewCropMixin:
         if hit_idx >= 0 and hasattr(self, "select_row"):
             self.select_row(hit_idx, cursor_to_start=True)
 
-    def prev_image(self):
-        if getattr(self, "is_reocr_running", False):
+    def go_to_page(self, index: int) -> None:
+        """Show another page, saving the lines being edited first."""
+        if getattr(self, "is_reocr_running", False) or self._pages_locked():
             return
-        if self.current_img_index > 0:
-            if self.is_edit_mode:
-                self._flush_typing_snapshot()
-                self.save_current_edit_text()
-            self.current_img_index -= 1
-            self.manual_zoom = False
-            self.load_preview_image(self.current_img_index)
-            if self.is_edit_mode:
-                self.populate_edit_table(self.current_img_index)
+        if not (0 <= index < len(self.image_files)) or index == self.current_img_index:
+            return
+        if self.is_edit_mode:
+            self._flush_typing_snapshot()
+            self.save_current_edit_text()
+        self.current_img_index = index
+        self.manual_zoom = False
+        self.load_preview_image(self.current_img_index)
+        if self.is_edit_mode:
+            self.populate_edit_table(self.current_img_index)
+
+    def prev_image(self):
+        self.go_to_page(self.current_img_index - 1)
 
     def next_image(self):
-        if getattr(self, "is_reocr_running", False):
-            return
-        if self.current_img_index < len(self.image_files) - 1:
-            if self.is_edit_mode:
-                self._flush_typing_snapshot()
-                self.save_current_edit_text()
-            self.current_img_index += 1
-            self.manual_zoom = False
-            self.load_preview_image(self.current_img_index)
-            if self.is_edit_mode:
-                self.populate_edit_table(self.current_img_index)
+        self.go_to_page(self.current_img_index + 1)
 
     # ================================
     # KHOANH VÙNG REGION CROP OCR
