@@ -322,6 +322,61 @@ class TestEtaAndLogLimits(unittest.TestCase):
             self.assertLess(snapshots[-1].elapsed_sec, 0.28)
             self.assertEqual(snapshots[-1].eta_sec, 0.0)
 
+    def test_pause_scale_down_simultaneous_wakeup_does_not_deadlock(self) -> None:
+        threading_mod = __import__("threading")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = [root / f"p{i}.png" for i in range(1, 7)]
+            for p in images:
+                p.write_bytes(b"img")
+
+            for initial_threads in (2, 4):
+                for _iteration in range(5):
+                    started = threading_mod.Barrier(initial_threads)
+                    release_first = threading_mod.Event()
+                    first_batch = {f"p{i}.png" for i in range(1, initial_threads + 1)}
+
+                    def ocr_fn(path: Path, _cfg: RuntimeBatchConfig) -> list[dict]:
+                        if path.name in first_batch:
+                            started.wait(timeout=3.0)
+                            release_first.wait(timeout=3.0)
+                        return [{"id": 1, "text": path.stem}]
+
+                    cfg = RuntimeBatchConfig(
+                        api_key="k",
+                        model="m",
+                        thinking_level="high",
+                        num_threads=initial_threads,
+                    )
+                    runner = OcrBatchRunner(
+                        images,
+                        None,
+                        cfg,
+                        ocr_page_fn=ocr_fn,
+                        request_delay=0.0,
+                        sleep_slice=0.005,
+                    )
+                    runner.start()
+                    # Wait until all N workers are inside ocr_fn on their first page, then pause
+                    time.sleep(0.03)
+                    runner.pause()
+                    release_first.set()
+                    # Give workers a moment to finish page 1 and park at _pause_event.wait()
+                    time.sleep(0.03)
+
+                    scaled_cfg = RuntimeBatchConfig(
+                        api_key="k",
+                        model="m",
+                        thinking_level="high",
+                        num_threads=1,
+                    )
+                    runner.resume(scaled_cfg)
+                    self.assertTrue(runner.wait(timeout=5.0))
+                    for t in runner._threads:
+                        t.join(timeout=2.0)
+                    self.assertEqual(len(runner._results), len(images))
+                    self.assertEqual(runner._live_workers, 0)
+
 
 class TestProjectScopedCheckpoints(unittest.TestCase):
     def test_build_checkpoint_path_handles_vietnamese_special_chars_and_collisions(self) -> None:

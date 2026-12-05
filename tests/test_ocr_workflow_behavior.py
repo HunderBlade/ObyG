@@ -309,6 +309,65 @@ class TestCallGeminiAndSinglePageWorker(unittest.TestCase):
             err_box.assert_called_once()
             self.assertEqual(host.busy_states, [True, False])
 
+    def test_ocr_single_page_and_crop_worker_close_client_on_success_and_error(self) -> None:
+        class _TrackingClient:
+            def __init__(self, response_text: str = "[]", exc: Exception | None = None) -> None:
+                self.closed = 0
+                self._response_text = response_text
+                self._exc = exc
+                self.models = self
+
+            def generate_content(self, **_kwargs):
+                if self._exc is not None:
+                    raise self._exc
+                return SimpleNamespace(text=self._response_text)
+
+            def close(self) -> None:
+                self.closed += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "page.png"
+            Image.new("RGB", (200, 200), "white").save(img)
+
+            host = _DummyWorkflowHost([img])
+            cfg = RuntimeBatchConfig(
+                api_key="AIzaKey",
+                model="gemini-3.5-flash-lite",
+                thinking_level="high",
+                num_threads=1,
+                use_marks=False,
+            )
+            host._cfg = cfg
+
+            ok_page_client = _TrackingClient('[{"box_2d": [10, 10, 50, 50], "text": "hello"}]')
+            with patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=ok_page_client):
+                items = host._ocr_single_page(img, cfg)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(ok_page_client.closed, 1)
+
+            fatal_page_client = _TrackingClient(exc=RuntimeError("401 UNAUTHENTICATED"))
+            with patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=fatal_page_client):
+                with self.assertRaises(FatalOcrError):
+                    host._ocr_single_page(img, cfg)
+            self.assertEqual(fatal_page_client.closed, 1)
+
+            crop_ok_client = _TrackingClient('["cropped"]')
+            with (
+                patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=crop_ok_client),
+                patch("ObyG.ui.ocr_workflow.threading.Thread", _ImmediateThread),
+            ):
+                host._run_single_page_ocr_worker(0, crop_box=(10, 10, 100, 100))
+            self.assertEqual(crop_ok_client.closed, 1)
+
+            crop_err_client = _TrackingClient(exc=RuntimeError("403 PERMISSION_DENIED"))
+            with (
+                patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=crop_err_client),
+                patch("ObyG.ui.ocr_workflow.threading.Thread", _ImmediateThread),
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror"),
+            ):
+                host._run_single_page_ocr_worker(0, crop_box=(10, 10, 100, 100))
+            self.assertEqual(crop_err_client.closed, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

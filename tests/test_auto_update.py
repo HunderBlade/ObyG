@@ -220,6 +220,18 @@ class TestDownloadIntegrityAndReplaceScript(unittest.TestCase):
         self.assertIn(r'set "TARGET_EXE=D:\Truyện\ObyG.exe"', script)
         self.assertIn(r'set "NEW_EXE=C:\Users\Đức\Downloads\ObyG.exe.new"', script)
 
+    def test_build_windows_replace_script_escapes_percent_in_paths(self) -> None:
+        script = ocr_engine.build_windows_replace_script(
+            Path(r"D:\Manga\100%Raw\ObyG.exe"),
+            Path(r"D:\Truyện\A%TEMP%B\ObyG.exe.new"),
+            wait_pid=6262,
+        )
+        self.assertIn("chcp 65001 >nul", script)
+        self.assertIn(r'set "TARGET_EXE=D:\Manga\100%%Raw\ObyG.exe"', script)
+        self.assertIn(r'set "NEW_EXE=D:\Truyện\A%%TEMP%%B\ObyG.exe.new"', script)
+        self.assertIn(r'set "BAK_EXE=D:\Manga\100%%Raw\ObyG.exe.bak"', script)
+        self.assertIn(r'start "" /D "D:\Manga\100%%Raw" "%TARGET_EXE%"', script)
+
 
 class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
     def test_can_run_update_blocks_during_ocr_reocr_and_edit_mode(self) -> None:

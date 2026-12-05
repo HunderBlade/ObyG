@@ -102,7 +102,11 @@ def fetch_available_models(
     else:
         client = create_genai_client(clean_key, api_mode=api_mode)
 
-    return filter_and_sort_models(client.models.list())
+    try:
+        return filter_and_sort_models(client.models.list())
+    finally:
+        if hasattr(client, "close"):
+            client.close()
 
 
 _FATAL_STATUS_CODES = {400, 401, 403, 404}

@@ -305,16 +305,21 @@ def download_update_file(
         raise UpdateError(f"Không thể tải bản cập nhật: {exc}") from exc
 
 
+def _escape_cmd_percent(value: str) -> str:
+    """Escape '%' as '%%' so cmd.exe does not expand environment variables or strip '%'."""
+    return value.replace("%", "%%")
+
+
 def build_windows_replace_script(
     current_exe: Path,
     new_exe: Path,
     wait_pid: int,
 ) -> str:
     """Build a detached Windows .cmd script that replaces current_exe and relaunches it."""
-    cur_str = str(Path(current_exe))
-    new_str = str(Path(new_exe))
+    cur_str = _escape_cmd_percent(str(Path(current_exe)))
+    new_str = _escape_cmd_percent(str(Path(new_exe)))
     bak_str = f"{cur_str}.bak"
-    exe_dir = str(Path(current_exe).parent)
+    exe_dir = _escape_cmd_percent(str(Path(current_exe).parent))
 
     lines = [
         "@echo off",

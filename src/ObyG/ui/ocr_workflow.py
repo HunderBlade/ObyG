@@ -225,16 +225,20 @@ class OcrWorkflowMixin:
         contents, schema, parse = self._prepare_page_request(image_path, cfg)
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
-        items: list[dict] = []
-        for box_attempt in range(2):
-            raw_text = _call_gemini(client, cfg, contents, schema)
-            items, has_invalid_box = parse(raw_text)
-            if not items or not has_invalid_box:
-                break
-            if box_attempt == 0 and hasattr(self, "log"):
-                self.log(f"⚠️ {image_path.name}: Thiếu/sai box_2d, thử OCR lại 1 lần...")
+        try:
+            items: list[dict] = []
+            for box_attempt in range(2):
+                raw_text = _call_gemini(client, cfg, contents, schema)
+                items, has_invalid_box = parse(raw_text)
+                if not items or not has_invalid_box:
+                    break
+                if box_attempt == 0 and hasattr(self, "log"):
+                    self.log(f"⚠️ {image_path.name}: Thiếu/sai box_2d, thử OCR lại 1 lần...")
 
-        return items
+            return items
+        finally:
+            if hasattr(client, "close"):
+                client.close()
 
     def _on_runner_page_started(self, task) -> None:
         if hasattr(self, "_follow_processing"):
@@ -491,6 +495,7 @@ class OcrWorkflowMixin:
         def _worker() -> None:
             last_exc: Exception | None = None
             result_items: list[dict] | None = None
+            client = None
             try:
                 if crop_box is not None:
                     img_bytes, mime_type = prepare_cropped_image_bytes(img_path, crop_box)
@@ -518,6 +523,9 @@ class OcrWorkflowMixin:
                         time.sleep(float(attempt + 1))
             except Exception as exc:
                 last_exc = exc
+            finally:
+                if client is not None and hasattr(client, "close"):
+                    client.close()
 
             def _finish_on_ui() -> None:
                 try:

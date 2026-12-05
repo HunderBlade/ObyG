@@ -375,16 +375,20 @@ class OcrBatchRunner:
 
     def _worker_loop(self) -> None:
         in_flight_active = False
+        worker_counted = True
         try:
             while True:
                 self._pause_event.wait()
 
                 with self._lock:
-                    if self._fatal_error is not None:
-                        return
-                    if self._live_workers > self._desired_workers:
-                        return
-                    if not self._pending:
+                    if (
+                        self._fatal_error is not None
+                        or self._stopped
+                        or self._live_workers > self._desired_workers
+                        or not self._pending
+                    ):
+                        self._live_workers = max(0, self._live_workers - 1)
+                        worker_counted = False
                         return
                     task = self._pending.popleft()
                     self._in_flight_count += 1
@@ -537,6 +541,7 @@ class OcrBatchRunner:
             self._abort_fatal(exc)
         finally:
             with self._lock:
-                self._live_workers = max(0, self._live_workers - 1)
+                if worker_counted:
+                    self._live_workers = max(0, self._live_workers - 1)
                 if in_flight_active:
                     self._in_flight_count = max(0, self._in_flight_count - 1)

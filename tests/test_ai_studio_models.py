@@ -103,6 +103,32 @@ class TestDynamicModelDiscovery(unittest.TestCase):
             ],
         )
 
+    def test_fetch_available_models_closes_client_on_success_and_error(self) -> None:
+        class _ClosingClient:
+            def __init__(self, items=None, fail: bool = False) -> None:
+                self.closed = 0
+                self._items = items or []
+                self._fail = fail
+                self.models = self
+
+            def list(self):
+                if self._fail:
+                    raise RuntimeError("network error")
+                return self._items
+
+            def close(self) -> None:
+                self.closed += 1
+
+        ok_client = _ClosingClient([_FakeRemoteModel("models/gemini-2.5-pro", ["generateContent"], thinking=True)])
+        result = fetch_available_models("AIzaOk", client_factory=lambda _k: ok_client)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(ok_client.closed, 1)
+
+        err_client = _ClosingClient(fail=True)
+        with self.assertRaises(RuntimeError):
+            fetch_available_models("AIzaErr", client_factory=lambda _k: err_client)
+        self.assertEqual(err_client.closed, 1)
+
 
 class TestThinkingLevelSync(unittest.TestCase):
     def test_normalize_thinking_level_maps_legacy_none_to_minimal_and_supports_all_five(self) -> None:
