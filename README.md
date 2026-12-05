@@ -18,10 +18,10 @@
   - Nút **↻ Tải Model** nạp động danh sách model Gemini hỗ trợ tạo nội dung ở luồng nền (có danh sách mặc định dự phòng khi ngoại tuyến hoặc không liệt kê được).
   - **Thinking Level**: Tự động đồng bộ theo năng lực model — đủ 5 mức `minimal`, `low`, `medium`, `high`, `xhigh` (mặc định `high`) cho model hỗ trợ suy luận, hoặc tự khóa ở `none` cho model không hỗ trợ.
 - **Chế độ Prompt (`Prompt Mode`)**: Chọn giữa **Manga (JP / EN)** (mặc định) và **Manga Tiếng Việt (VI)** (đọc đúng trình tự Phải → Trái, Trên → Dưới, tách bóng ghép, giữ chính xác dấu tiếng Việt, chuẩn hóa `ALL CAPS` về sentence case, loại bỏ SFX tiếng Việt & credit nhóm dịch; tự động lưu vào `config.json`, đổi được khi `Pause` và đồng bộ cả Khoanh vùng OCR).
-- **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang vào thư mục project (không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
+- **Checkpoint Resume (`ObyG_Data/checkpoints/<slug>_<hash8>.json`)**: Tự động lưu tiến trình từng trang (tách biệt theo dấu vân tay đường dẫn, hỗ trợ thư mục nhiều chương lồng nhau theo đường dẫn tương đối và không chứa API key), giữ sạch hoàn toàn thư mục ảnh manga và không xóa hay ghi đè tệp `.txt` hiện có cho tới khi bạn lưu/xuất tường minh. Khi mở lại thư mục có tiến trình dở dang, ứng dụng hỏi **Tiếp tục từ chỗ dừng**, **Chạy lại từ đầu**, hoặc **Hủy**; chỉ xóa checkpoint sau khi đã xuất file thành công (`Done` hoặc `"Lưu & Thoát"`).
 - **Re-OCR & Khoanh vùng OCR (Region OCR)**: Nút **Re-OCR** chạy lại 1 click cho trang hiện tại (kèm menu `▾`/chuột phải chọn tạm Model & Thinking Level); nút **✂** (hoặc `Shift + kéo` trên ảnh) cho phép khoanh vùng cắt ảnh gốc full-res, xác nhận rồi nối kết quả vào cuối danh sách `No.`.
 - **Xuất file linh hoạt (`Save`, `Save As`, `Done`, `Hủy`)**: Mặc định gợi ý `<tên_thư_mục>.txt` trong thư mục chương (phân tách các trang bằng 2 dòng trống `\n\n\n`), hỗ trợ lưu nháp `Save` (`Ctrl+S` / `Ctrl+Shift+S`) không thoát Edit Mode và nút `Hủy` với hộp thoại 3 lựa chọn.
-- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** hoặc **Threads** rồi nhấn **Resume**; tự động lưu cấu hình vào `ObyG_Data/config.json`. Nút **Stop** dừng lô và mở các trang đã xong để xem/sửa, giữ checkpoint để chạy tiếp. Khi xong cả lô mà bạn đang ở cửa sổ khác, app phát âm báo.
+- **Pause / Resume linh hoạt & ETA**: Hiển thị số trang đã xong, `%` hoàn thành, số luồng và thời gian dự kiến còn lại (`ETA`, loại trừ hoàn toàn thời gian tạm dừng). Khi nhấn **Pause**, có thể chỉnh lại **API Key**, **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** hoặc **Threads** (tăng/giảm luồng an toàn không treo lô) rồi nhấn **Resume**; tự động lưu nguyên tử cấu hình vào `config.json`. Mọi phiên kết nối API đều được đóng sạch sau mỗi lượt gọi. Nút **Stop** dừng lô và mở các trang đã xong để xem/sửa, giữ checkpoint để chạy tiếp. Khi xong cả lô mà bạn đang ở cửa sổ khác, app phát âm báo.
 - **Xử lý lỗi thông minh**: Các lỗi xác thực/cấu hình cố định (`400/401/403/404`) dừng lô ngay lập tức và ẩn API key khỏi nhật ký; lỗi tạm thời (`429`, `5xx`, mạng) tự động retry lùi thời gian.
 - **Trình duyệt & chỉnh sửa văn bản sau OCR**:
   - Hỗ trợ kéo-thả thư mục/ảnh (`tkinterdnd2`). Ảnh xem trước: lăn chuột để zoom quanh con trỏ, pinch trên touchpad để zoom, kéo chuột trái/chuột giữa hoặc vuốt 2 ngón để di chuyển ảnh; click vào ô `%` để trở về vừa khung.
@@ -36,7 +36,7 @@
 - **Định dạng ảnh hỗ trợ**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`.
 - **Tự động phát hành & Tự cập nhật (`.exe`)**:
   - Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release-latest.yml`) tự động chạy unit test, đóng gói `ObyG.exe` và cập nhật vào bản phát hành `latest` duy nhất trên GitHub kèm `update_manifest.json` (`sha256`).
-  - Bản đóng gói `ObyG.exe` tự kiểm tra ngầm khi khởi động (im lặng nếu mất mạng) và có nút **`↻ Cập nhật`** trên giao diện; khi có bản mới sẽ hỏi **Cập nhật ngay / Để sau**, tải có tiến trình, xác thực `sha256`, tự thay thế và mở lại app mà vẫn giữ nguyên `ObyG_Data/`.
+  - Bản đóng gói `ObyG.exe` tự kiểm tra ngầm khi khởi động (im lặng nếu mất mạng) và có nút **`↻ Cập nhật`** trên giao diện; khi có bản mới sẽ hỏi **Cập nhật ngay / Để sau**, tải có tiến trình, xác thực `sha256`, tự thay thế (hỗ trợ đường dẫn Unicode tiếng Việt và ký tự `%`) rồi mở lại app mà vẫn giữ nguyên `%LOCALAPPDATA%\ObyG\ObyG_Data\`.
 
 ---
 
@@ -107,7 +107,7 @@ uv sync --extra build
 uv run pyinstaller ObyG.spec --clean --noconfirm
 ```
 
-Tệp thực thi độc lập sau khi build sẽ nằm tại `dist/ObyG.exe` (đã được loại trừ khỏi Git qua `.gitignore`, phù hợp để đính kèm vào **GitHub Releases**). Khi chạy, ứng dụng lưu cấu hình và checkpoint tại thư mục `ObyG_Data/` ngay cạnh thư mục làm việc hiện tại.
+Tệp thực thi độc lập sau khi build sẽ nằm tại `dist/ObyG.exe` (đã được loại trừ khỏi Git qua `.gitignore`, phù hợp để đính kèm vào **GitHub Releases**). Khi chạy từ `ObyG.exe`, ứng dụng lưu cấu hình và checkpoint tại `%LOCALAPPDATA%\ObyG\ObyG_Data\` (khi chạy từ mã nguồn sẽ lưu tại `ObyG_Data/` trong thư mục làm việc hiện tại).
 
 ---
 
@@ -119,8 +119,8 @@ ObyG/
 │   └── ObyG/
 │       ├── __init__.py       # Khai báo package ObyG
 │       ├── __main__.py       # Entrypoint cho `python -m ObyG` & PyInstaller
-│       ├── app.py            # Lớp vỏ ObyGApp (kế thừa Mixins) & facade re-export
-│       ├── engine.py         # Facade re-export public API từ ObyG.core.*
+│       ├── app.py            # Lớp vỏ ObyGApp (kế thừa Mixins)
+│       ├── build_info.py     # Thông tin phiên bản & build SHA cho auto-update
 │       ├── core/             # Tầng logic thuần (không phụ thuộc Tkinter)
 │       │   ├── config.py
 │       │   ├── gemini_client.py
@@ -129,10 +129,15 @@ ObyG/
 │       │   ├── export.py
 │       │   ├── editor_state.py
 │       │   ├── batch_runner.py
-│       │   ├── set_of_mark.py     # Đánh số cột chữ, dựng khung & tách/gộp thoại từ câu trả lời
+│       │   ├── set_of_mark.py     # Điều phối Set-of-Mark OCR
+│       │   ├── som_types.py       # Kiểu dữ liệu, hằng số & regex dùng chung cho SoM
+│       │   ├── som_candidates.py  # Dò cột chữ, vẽ số khung & lưu debug
+│       │   ├── som_grouping.py    # Lọc khung, tách/gộp thoại & phân tích JSON SoM
+│       │   ├── som_box_repair.py  # Tinh chỉnh khung chữ theo nét mực
 │       │   ├── text_boxes.py      # Dò cụm nét chữ bằng OpenCV
 │       │   ├── reading_layout.py  # Khung tranh, thứ tự đọc, khoảng cách cột
-│       │   └── furigana.py        # Ký hiệu 漢字《かんじ》
+│       │   ├── furigana.py        # Ký hiệu 漢字《かんじ》
+│       │   └── updater.py         # Kiểm tra manifest, tải SHA-256 & script thay thế .exe
 │       └── ui/               # Tầng giao diện CustomTkinter / Tkinter (Theme & Mixins)
 │           ├── theme.py
 │           ├── settings_panel.py
@@ -141,6 +146,7 @@ ObyG/
 │           ├── ocr_workflow.py
 │           ├── page_picker.py     # Danh sách trang & ảnh thu nhỏ
 │           ├── ruby_view.py       # Chế độ xem furigana
+│           ├── updater_ui.py      # Giao diện kiểm tra & tiến trình tự cập nhật
 │           └── notify.py          # Âm báo khi xong lô
 ├── ObyG.spec           # Cấu hình đóng gói PyInstaller cho Windows
 ├── pyproject.toml      # Khai báo metadata & dependencies (uv)
