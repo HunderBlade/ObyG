@@ -13,7 +13,7 @@ from ObyG.core.image_utils import (
     map_canvas_rect_to_image_box,
     render_boxes_overlay,
 )
-from ObyG.ui.page_picker import HoverTip
+from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,

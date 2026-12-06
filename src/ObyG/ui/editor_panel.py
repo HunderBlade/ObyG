@@ -27,7 +27,7 @@ from ObyG.core.editor_state import (
     reorder_edit_item,
     split_edit_item_at_cursor,
 )
-from ObyG.ui.page_picker import HoverTip
+from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
