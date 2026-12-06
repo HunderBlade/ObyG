@@ -13,6 +13,7 @@ from ObyG.core.config import (
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
     DEFAULT_REQUEST_DELAY_SEC,
+    MAX_CONSECUTIVE_SKIPS,
     MAX_PAGE_RETRIES,
     RuntimeBatchConfig,
     SLEEP_SLICE_SEC,
@@ -24,7 +25,7 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
-from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error
+from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error, is_fatal_api_error
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,16 @@ def format_progress_status(
     pct = int(round((completed / total) * 100)) if total > 0 else 100
     eta_str = format_duration(eta_sec) if eta_sec is not None else "--"
     return f"Processing {completed}/{total} ({active_threads} luồng) — {pct}% | ETA: {eta_str}"
+
+
+def retry_delay_sec(attempt: int, cap: float) -> float:
+    """Compute exponential backoff delay in seconds capped at `cap`."""
+    return min(2 ** attempt, cap)
+
+
+def is_non_retryable(exc: Exception) -> bool:
+    """Return True if an OCR exception should abort immediately without retrying."""
+    return isinstance(exc, FatalOcrError) or is_fatal_api_error(exc)
 
 
 class OcrBatchRunner:
@@ -161,6 +172,9 @@ class OcrBatchRunner:
         self._stopped = False
         self._finished_notified = False
         self._last_checkpoint_error: str | None = None
+        self._consecutive_skips = 0
+        self._cp_seq = 0
+        self._cp_written_seq = 0
         self._threads: list[threading.Thread] = []
 
     @staticmethod
@@ -398,9 +412,9 @@ class OcrBatchRunner:
                     try:
                         items = self._ocr_page_fn(task.image_path, cfg_snapshot)
                         break
-                    except FatalOcrError:
-                        raise
                     except Exception as exc:
+                        if is_non_retryable(exc):
+                            raise
                         if self._stopped:
                             return
                         if attempt >= self._max_page_retries:
@@ -413,7 +427,7 @@ class OcrBatchRunner:
                             )
                             break
                         attempt += 1
-                        wait_time = min(2 ** attempt, self._max_retry_delay)
+                        wait_time = retry_delay_sec(attempt, self._max_retry_delay)
                         current_elapsed = self._elapsed_sec()
                         err_msg = format_friendly_api_error(exc, cfg_snapshot.api_key)
                         self._log(
@@ -439,6 +453,8 @@ class OcrBatchRunner:
                 active_now = 0
                 has_more_pending = False
                 cp_pages: dict[str, list[dict[str, Any]]] | None = None
+                cp_seq = 0
+                hit_consecutive_skips = False
 
                 with self._lock:
                     self._in_flight_count -= 1
@@ -448,27 +464,47 @@ class OcrBatchRunner:
                     self._results[task.page_index] = result
                     self._completed_count += 1
                     self._completed_in_session += 1
+                    self._consecutive_skips = self._consecutive_skips + 1 if page_failed else 0
+                    hit_consecutive_skips = self._consecutive_skips >= MAX_CONSECUTIVE_SKIPS
                     completed_now = self._completed_count
                     session_done = self._completed_in_session
                     has_more_pending = len(self._pending) > 0
                     active_now = min(self._desired_workers, self._live_workers)
-                    if self._completed_count == self._total and not self._finished_notified:
+                    if not hit_consecutive_skips and self._completed_count == self._total and not self._finished_notified:
                         self._finished_notified = True
                         is_batch_done = True
                         complete_cb = self._on_complete
                         results_snapshot = dict(self._results)
-                    if self._checkpoint_file is not None and not (
-                        is_batch_done and self._clear_on_complete and not any(r.failed for r in self._results.values())
+                    if (
+                        not hit_consecutive_skips
+                        and self._checkpoint_file is not None
+                        and not (
+                            is_batch_done and self._clear_on_complete and not any(r.failed for r in self._results.values())
+                        )
                     ):
                         # skipped pages stay out of the checkpoint so a resume tries them again
                         cp_pages = {res.filename: res.items for res in self._results.values() if not res.failed}
+                        self._cp_seq += 1
+                        cp_seq = self._cp_seq
                         with self._checkpoint_done:
                             self._pending_checkpoint_writes += 1
+
+                if hit_consecutive_skips:
+                    raise FatalOcrError(
+                        f"Đã bỏ qua {MAX_CONSECUTIVE_SKIPS} trang liên tiếp — "
+                        "có thể đã hết hạn mức hoặc API lỗi liên tục. Đã dừng lô và giữ lại checkpoint."
+                    )
 
                 if cp_pages is not None and self._checkpoint_file is not None:
                     try:
                         with self._checkpoint_lock:
-                            save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log_checkpoint_error)
+                            if cp_seq > self._cp_written_seq:
+                                if save_checkpoint(
+                                    self._checkpoint_file,
+                                    cp_pages,
+                                    on_error=self._log_checkpoint_error,
+                                ):
+                                    self._cp_written_seq = cp_seq
                     finally:
                         with self._checkpoint_done:
                             self._pending_checkpoint_writes -= 1

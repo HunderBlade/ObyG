@@ -13,7 +13,14 @@ from tkinter import filedialog, messagebox
 from google import genai
 from google.genai import types
 
-from ObyG.core.batch_runner import OcrBatchRunner, PageResult, ProgressSnapshot, format_progress_status
+from ObyG.core.batch_runner import (
+    OcrBatchRunner,
+    PageResult,
+    ProgressSnapshot,
+    format_progress_status,
+    is_non_retryable,
+    retry_delay_sec,
+)
 from ObyG.core.config import (
     CHECKPOINTS_DIR,
     DEFAULT_MAX_RETRY_DELAY_SEC,
@@ -519,11 +526,11 @@ class OcrWorkflowMixin:
                         break
                     except Exception as exc:
                         last_exc = exc
-                        if isinstance(exc, FatalOcrError) or is_fatal_api_error(exc) or attempt >= MAX_PAGE_RETRIES:
+                        if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
                             break
                         retry_num = attempt + 1
                         retries_done = retry_num
-                        wait_sec = min(2 ** retry_num, REOCR_MAX_RETRY_DELAY)
+                        wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
                         self.after(
                             0,
                             lambda r=retry_num: (
