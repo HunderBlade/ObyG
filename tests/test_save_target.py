@@ -29,7 +29,7 @@ class TestWhichInputsGetAFileOfTheirOwn(unittest.TestCase):
 class TestFuriganaIsChosenWhenSaving(unittest.TestCase):
     def test_the_choice_beside_the_save_buttons_decides(self) -> None:
         host = SettingsPanelMixin()
-        for choice, wanted in (("Chữ thuần", False), ("Kèm furigana", True)):
+        for choice, wanted in (("Xuất chữ thuần", False), ("Xuất kèm furigana", True)):
             host.seg_export = SimpleNamespace(get=lambda c=choice: c)
             self.assertEqual(host._export_furigana_selected(), wanted)
 
@@ -37,7 +37,7 @@ class TestFuriganaIsChosenWhenSaving(unittest.TestCase):
         ui = Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui"
         self.assertNotIn("check_export_furigana", (ui / "settings_panel.py").read_text(encoding="utf-8"))
         editor = (ui / "editor_panel.py").read_text(encoding="utf-8")
-        for label in ('text="Lưu"', 'text="Lưu & Đóng"', 'text="Hủy"'):
+        for label in ('text="Lưu"', 'text="Lưu & Đóng"', 'text="Hủy"', "HoverTip(\n            self.seg_export"):
             self.assertIn(label, editor)
 
 

@@ -129,6 +129,12 @@ class EditorPanelMixin:
         self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BG_INPUT, selected_color=ROW_SELECTED, selected_hover_color=BTN_HOVER, unselected_color=BG_INPUT, unselected_hover_color=BTN_IDLE, text_color=TEXT_MAIN, font=FONT_BODY, command=lambda _choice: self.save_settings())
         self.seg_export.set(EXPORT_CHOICES[0])
         self.seg_export.pack(side="left")
+        HoverTip(
+            self.seg_export,
+            "Chọn định dạng file .txt khi lưu:\n"
+            "• Xuất chữ thuần: chỉ lưu chữ gốc\n"
+            "• Xuất kèm furigana: lưu dạng 漢字《かんじ》",
+        )
 
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")
