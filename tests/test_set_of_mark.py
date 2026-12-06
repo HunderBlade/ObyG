@@ -215,6 +215,43 @@ class TestDotsAndGroups(unittest.TestCase):
         got_t = px(som.resolve_response(raw_t, page_t)[0][0]["box_2d"])
         self.assertLess(got_t[2], col_t[2] + 15, got_t)
 
+    def test_light_text_on_dark_or_colored_ground_tightens_or_falls_back_to_guess(self) -> None:
+        # Vertical white text on dark red/grey background with a loose guess
+        img = blank()
+        draw_column(img, 820, 120, 4)  # anchor dark column so find_columns finds page.ch
+        img[260:550, 440:560] = 115    # dark-colored bubble background (median < 155)
+        for k in range(4):
+            img[300 + k * 34:324 + k * 34, 488:512] = 250  # bright white glyphs
+        img[320:330, 495:505] = 20     # tiny dark speck inside bubble
+        page = som.find_columns(img)
+        loose_guess = to_box_2d(440, 260, 560, 550)
+        raw = answer({"marks": [], "box_2d": loose_guess, "text": "あいうえ"})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertTrue(covers(got, (488, 300, 512, 426)), got)
+        self.assertLess(got[2] - got[0], 70, got)  # tightened around white glyphs, not full loose bubble
+
+        # Horizontal white English text on black background
+        img_en = blank()
+        draw_column(img_en, 820, 120, 4)
+        img_en[600:700, 200:520] = 20
+        for k in range(6):
+            img_en[636:660, 250 + k * 32:274 + k * 32] = 250
+        page_en = som.find_columns(img_en)
+        guess_en = to_box_2d(200, 600, 520, 700)
+        raw_en = answer({"marks": [], "box_2d": guess_en, "text": "HELLO!"})
+        got_en = px(som.resolve_response(raw_en, page_en)[0][0]["box_2d"])
+        self.assertTrue(covers(got_en, (250, 636, 434, 660)), got_en)
+
+        # Solid dark background without separable bright glyphs falls back to guess
+        img_solid = blank()
+        draw_column(img_solid, 820, 120, 4)
+        img_solid[600:740, 200:340] = 40
+        page_s = som.find_columns(img_solid)
+        guess_s = to_box_2d(200, 600, 340, 740)
+        raw_s = answer({"marks": [], "box_2d": guess_s, "text": "あいうえお"})
+        got_s = px(som.resolve_response(raw_s, page_s)[0][0]["box_2d"])
+        self.assertGreaterEqual(got_s[2] - got_s[0], 130, got_s)
+
 
 class TestSkipFailingPage(unittest.TestCase):
     def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:

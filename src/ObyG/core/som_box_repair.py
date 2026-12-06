@@ -717,6 +717,44 @@ def _column_tail(box: tuple, text: str, guess: tuple | None, page: _Page) -> tup
     return (box[0], box[1], box[2], bottom)
 
 
+def _light_ink_in_box(guess: tuple, text: str, page: _Page) -> tuple | None:
+    """Scan bright glyph strokes inside a dark or colored guess box so white text tightens onto real ink."""
+    cv2, np, ch = tb.cv2, tb.np, page.ch
+    H, W = page.gray.shape
+    x1, y1 = max(0, int(guess[0])), max(0, int(guess[1]))
+    x2, y2 = min(W, int(round(guess[2]))), min(H, int(round(guess[3])))
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        return None
+    crop = page.gray[y1:y2, x1:x2]
+    med = float(np.median(crop))
+    peak = float(np.max(crop))
+    if med >= 155.0 or peak < max(165.0, med + 40.0):
+        return None
+    thresh = max(165, int(med + 45))
+    bright = (crop > thresh).astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(bright, connectivity=8)
+    crop_w, crop_h = x2 - x1, y2 - y1
+    comps = []
+    for i in range(1, n):
+        cx, cy, cw, chh, ca = (int(v) for v in stats[i])
+        if not (0.15 * ch <= max(cw, chh) <= 3.5 * ch) or ca < max(8, int(0.12 * cw * chh)):
+            continue
+        if cw >= 0.92 * crop_w and chh >= 0.92 * crop_h:
+            continue
+        comps.append((float(x1 + cx), float(y1 + cy), float(x1 + cx + cw), float(y1 + cy + chh)))
+    if not comps:
+        return None
+    light_box = _union_all(comps)
+    need = max(1, tb._text_len(text))
+    enough = (
+        tb._capacity(light_box, ch) >= 0.45 * need
+        or len(comps) >= max(2, int(0.4 * need))
+    )
+    if enough and light_box[2] - light_box[0] >= 0.4 * ch and light_box[3] - light_box[1] >= 0.4 * ch:
+        return light_box
+    return None
+
+
 def _repair_box(box: tuple, text: str, guess: tuple | None, page: _Page, marks: list | None = None) -> tuple:
     """Three cases where Gemini's own box beats the ink: lettering on a dark ground (invisible to the
     detector), Latin lettering on drawn objects, and a box too small to hold its text."""
@@ -724,8 +762,12 @@ def _repair_box(box: tuple, text: str, guess: tuple | None, page: _Page, marks: 
         return box
     x1, y1, x2, y2 = (int(max(0, v)) for v in guess)
     crop = page.gray[y1:y2, x1:x2]
-    if crop.size and float(crop.mean()) < 105:
-        return guess
+    if crop.size and float(tb.np.median(crop)) < 155:
+        light = _light_ink_in_box(guess, text, page)
+        if light is not None:
+            return light
+        if float(crop.mean()) < 105 or _area(box) < 0.55 * _area(guess) or tb._capacity(box, page.ch) < 0.75 * max(1, tb._text_len(text)):
+            return guess
     latin = sum(1 for c in text if c.isascii() and c.isalpha())
     if latin >= 0.6 * max(1, tb._text_len(text)) and _area(box) > 1.4 * _area(guess):
         return guess

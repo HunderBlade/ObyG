@@ -125,5 +125,25 @@ class TestRightFuriganaCoverage(unittest.TestCase):
         self.assertGreaterEqual(pixels(items[0])[2], cols[0][2] + 14)
 
 
+class TestWhiteTextOnDarkGround(unittest.TestCase):
+    def test_dark_colored_bubble_with_tiny_inner_mark_does_not_collapse(self) -> None:
+        img = blank()
+        column(img, 820, 120, 4)
+        img[250:550, 400:580] = 85
+        for k in range(4):
+            img[290 + k * 34:314 + k * 34, 486:510] = 252
+        page = som.find_columns(img)
+        raw = json.dumps([item("あいうえ", (400, 250, 580, 550), [])])
+        items, _ = som.resolve_response(raw, page)
+        got = pixels(items[0])
+        self.assertGreaterEqual(got[3], 414, got)
+        self.assertLessEqual(got[1], 292, got)
+        self.assertLess(got[2] - got[0], 90, got)
+
+        repaired = som._repair_box((492, 310, 508, 345), "あいうえ", (400, 250, 580, 550), page)
+        self.assertGreaterEqual(repaired[3], 414, repaired)
+        self.assertLessEqual(repaired[1], 292, repaired)
+
+
 if __name__ == "__main__":
     unittest.main()

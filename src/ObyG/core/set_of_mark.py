@@ -40,6 +40,7 @@ from ObyG.core.som_box_repair import (
     _framed_label,
     _halo_lettering,
     _ink_extent,
+    _light_ink_in_box,
     _plate_row,
     _repair_box,
     _sign_box,
@@ -330,6 +331,15 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
                 current = asked
                 new = {**new, "box_2d": items[i]["box_2d"]}
             better = _sign_box(current, new["text"], asked, page)
+            gx1, gy1 = max(0, int(asked[0])), max(0, int(asked[1]))
+            gx2, gy2 = min(W, int(round(asked[2]))), min(H, int(round(asked[3])))
+            gcrop = page.gray[gy1:gy2, gx1:gx2]
+            if gcrop.size and float(tb.np.median(gcrop)) < 155:
+                light = _light_ink_in_box(asked, new["text"], page)
+                if light is not None:
+                    better = light
+                elif float(gcrop.mean()) < 105 or _area(current) < 0.55 * _area(asked):
+                    better = asked
             if tb._text_len(new["text"]) >= 6 and asked[3] - asked[1] > asked[2] - asked[0]:
                 outlined = _halo_lettering(asked, page)
                 if outlined is not None and _area(outlined) >= 0.6 * _area(asked) and tb._inter(outlined, asked) >= 0.8 * _area(outlined):
