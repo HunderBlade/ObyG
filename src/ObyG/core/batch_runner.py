@@ -24,7 +24,7 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
-from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message, format_friendly_api_error
+from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error
 
 
 @dataclass(frozen=True)

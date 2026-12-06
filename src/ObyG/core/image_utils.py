@@ -25,11 +25,6 @@ def _natural_tokens(text: str) -> list[int | str]:
     return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", text)]
 
 
-def natural_sort_key(path):
-    """Return a natural-sort key splitting numeric runs for filename ordering."""
-    return _natural_tokens(Path(path).name)
-
-
 def common_image_root(image_files: Sequence[Path]) -> Path:
     """Return the deepest shared directory across image_files, falling back to first parent."""
     if not image_files:

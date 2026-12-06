@@ -29,7 +29,6 @@ _DIGITS_ONLY = re.compile(r"^[0-9０-９\s]+$")
 _LONE_SMALL_KANA = re.compile(r"^[っッ][っッつツうぅ]{0,2}[!！?？…]*$")  # a gasp mark drawn into the art, not dialogue
 _SCRAWLED_SYMBOLS = re.compile(r"^\s*(OX|XO|[○〇◯×ロ□]{2}|[○〇◯]×|×[○〇◯])")  # stand-in writing on drawn books
 _POLITE_END = re.compile(r"(ます|ました|です|でした)[よね]?[！!。…\s]*$")
-_PUNCT_END = re.compile(r"[、。？?！!]\s*$")
 _RUNS_ON = re.compile(r"、$")
 
 

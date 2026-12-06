@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -61,7 +60,6 @@ from ObyG.ui.theme import (
     FONT_CAPTION,
     FONT_FAMILY_UI,
     FONT_MONO,
-    FONT_SECTION,
     FONT_TITLE,
     LOG_COLOR_ERROR,
     LOG_COLOR_MUTED,
