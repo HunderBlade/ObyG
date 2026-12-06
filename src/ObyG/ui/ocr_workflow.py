@@ -34,6 +34,7 @@ from ObyG.core.gemini_client import (
     _sanitize_error_message,
     build_thinking_config_kwargs,
     create_genai_client,
+    format_friendly_api_error,
     is_fatal_api_error,
 )
 from ObyG.core.image_utils import (
@@ -58,6 +59,8 @@ from ObyG.core.prompts import (
 )
 from ObyG.ui.dialogs import ask_choice
 from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT, menu_style
+
+REOCR_MAX_RETRY_DELAY = 10.0
 
 
 def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
@@ -492,6 +495,7 @@ class OcrWorkflowMixin:
             last_exc: Exception | None = None
             result_items: list[dict] | None = None
             client = None
+            retries_done = 0
             try:
                 if crop_box is not None:
                     img_bytes, mime_type = prepare_cropped_image_bytes(img_path, crop_box)
@@ -502,7 +506,7 @@ class OcrWorkflowMixin:
                     contents = [image_part, region_prompt]
                     client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
-                for attempt in range(3):
+                for attempt in range(MAX_PAGE_RETRIES + 1):
                     try:
                         if crop_box is not None:
                             raw_text = _call_gemini(client, cfg, contents, list[str])
@@ -514,9 +518,28 @@ class OcrWorkflowMixin:
                         break
                     except Exception as exc:
                         last_exc = exc
-                        if isinstance(exc, FatalOcrError) or is_fatal_api_error(exc) or attempt >= 2:
+                        if isinstance(exc, FatalOcrError) or is_fatal_api_error(exc) or attempt >= MAX_PAGE_RETRIES:
                             break
-                        time.sleep(float(attempt + 1))
+                        retry_num = attempt + 1
+                        retries_done = retry_num
+                        wait_sec = min(2 ** retry_num, REOCR_MAX_RETRY_DELAY)
+                        self.after(
+                            0,
+                            lambda r=retry_num: (
+                                self.lbl_reocr_status.configure(text=f"Thử lại {r}/{MAX_PAGE_RETRIES}...")
+                                if getattr(self, "is_edit_mode", False)
+                                and getattr(self, "current_img_index", -1) == page_idx
+                                and hasattr(self, "lbl_reocr_status")
+                                else None
+                            ),
+                        )
+                        if hasattr(self, "log"):
+                            err_msg = format_friendly_api_error(exc, cfg.api_key)
+                            self.log(
+                                f"⚠️ {img_path.name}: Re-OCR lỗi — thử lại lần {retry_num}/{MAX_PAGE_RETRIES} "
+                                f"sau {int(wait_sec)}s ({err_msg})"
+                            )
+                        time.sleep(wait_sec)
             except Exception as exc:
                 last_exc = exc
             finally:
@@ -527,7 +550,8 @@ class OcrWorkflowMixin:
                 try:
                     if last_exc is not None or result_items is None:
                         safe_msg = _sanitize_error_message(str(last_exc or "Unknown error"), cfg.api_key)
-                        messagebox.showerror("Lỗi OCR", f"Không thể OCR lại: {safe_msg}")
+                        prefix = f"Không thể OCR lại sau {retries_done} lần thử lại" if retries_done > 0 else "Không thể OCR lại"
+                        messagebox.showerror("Lỗi OCR", f"{prefix}: {safe_msg}")
                         return
                     if not self.is_edit_mode or self.current_img_index != page_idx:
                         return

@@ -364,6 +364,90 @@ class TestCallGeminiAndSinglePageWorker(unittest.TestCase):
                 host._run_single_page_ocr_worker(0, crop_box=(10, 10, 100, 100))
             self.assertEqual(crop_err_client.closed, 1)
 
+    def test_reocr_and_region_retry_up_to_10_times_with_status_and_capped_backoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "page.png"
+            Image.new("RGB", (200, 200), "white").save(img)
+
+            # 1) Exhaust all 10 retries on full-page Re-OCR
+            host_page = _DummyWorkflowHost([img])
+            status_updates: list[str] = []
+            host_page.lbl_reocr_status = SimpleNamespace(configure=lambda **kw: status_updates.append(kw["text"]))
+            sleeps: list[float] = []
+            calls = 0
+
+            def always_503(_img_path, _cfg):
+                nonlocal calls
+                calls += 1
+                raise RuntimeError("503 UNAVAILABLE")
+
+            host_page._ocr_single_page = always_503
+            with (
+                patch("ObyG.ui.ocr_workflow.threading.Thread", _ImmediateThread),
+                patch("ObyG.ui.ocr_workflow.time.sleep", side_effect=sleeps.append),
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as showerror,
+            ):
+                host_page._run_single_page_ocr_worker(0, crop_box=None)
+
+            self.assertEqual(calls, 11)
+            self.assertEqual(sleeps, [2, 4, 8, 10, 10, 10, 10, 10, 10, 10])
+            self.assertEqual(status_updates, [f"Thử lại {i}/10..." for i in range(1, 11)])
+            self.assertEqual(len(host_page.logs), 10)
+            showerror.assert_called_once()
+            self.assertIn("sau 10 lần thử lại", showerror.call_args[0][1])
+
+            # 2) Region OCR recovers on retry #4 (5th attempt)
+            host_region = _DummyWorkflowHost([img])
+            region_statuses: list[str] = []
+            host_region.lbl_reocr_status = SimpleNamespace(configure=lambda **kw: region_statuses.append(kw["text"]))
+            region_sleeps: list[float] = []
+            region_calls = 0
+
+            def fake_region_gen(**_kw):
+                nonlocal region_calls
+                region_calls += 1
+                if region_calls <= 4:
+                    raise RuntimeError("429 RESOURCE_EXHAUSTED")
+                return SimpleNamespace(text='["Recovered"]')
+
+            fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_region_gen))
+            with (
+                patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=fake_client),
+                patch("ObyG.ui.ocr_workflow.threading.Thread", _ImmediateThread),
+                patch("ObyG.ui.ocr_workflow.time.sleep", side_effect=region_sleeps.append),
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as showerror,
+            ):
+                host_region._run_single_page_ocr_worker(0, crop_box=(10, 10, 100, 100))
+
+            self.assertEqual(region_calls, 5)
+            self.assertEqual(region_sleeps, [2, 4, 8, 10])
+            self.assertEqual(region_statuses, ["Thử lại 1/10...", "Thử lại 2/10...", "Thử lại 3/10...", "Thử lại 4/10..."])
+            self.assertEqual(host_region.ocr_results[0][-1]["text"], "Recovered")
+            showerror.assert_not_called()
+
+            # 3) Fatal error stops immediately with 0 retries
+            host_fatal = _DummyWorkflowHost([img])
+            fatal_sleeps: list[float] = []
+            fatal_calls = 0
+
+            def fatal_page(_img_path, _cfg):
+                nonlocal fatal_calls
+                fatal_calls += 1
+                raise FatalOcrError("401 UNAUTHENTICATED")
+
+            host_fatal._ocr_single_page = fatal_page
+            with (
+                patch("ObyG.ui.ocr_workflow.threading.Thread", _ImmediateThread),
+                patch("ObyG.ui.ocr_workflow.time.sleep", side_effect=fatal_sleeps.append),
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as showerror,
+            ):
+                host_fatal._run_single_page_ocr_worker(0, crop_box=None)
+
+            self.assertEqual(fatal_calls, 1)
+            self.assertEqual(fatal_sleeps, [])
+            showerror.assert_called_once()
+            self.assertNotIn("lần thử lại", showerror.call_args[0][1])
+
 
 if __name__ == "__main__":
     unittest.main()
