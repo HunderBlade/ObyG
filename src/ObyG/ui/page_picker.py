@@ -14,6 +14,7 @@ from ObyG.ui.theme import (
     BTN_HOVER,
     BTN_IDLE,
     BTN_PRIMARY,
+    BTN_PR_HOVER,
     CORNER,
     CORNER_PANEL,
     FONT_BODY,
@@ -93,7 +94,7 @@ class PagePickerMixin:
             current = index == self.current_img_index
             ctk.CTkButton(
                 listing, text=f"Trang {index + 1}", width=PAGE_MENU_WIDTH, height=28, corner_radius=CORNER,
-                fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_HOVER,
+                fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_PR_HOVER if current else BTN_HOVER,
                 text_color=TEXT_ON_ACCENT if current else TEXT_MAIN,
                 font=(FONT_FAMILY_UI, 12, "bold" if current else "normal"),
                 command=lambda i=index: self._pick_from_menu(i),
@@ -176,7 +177,7 @@ class PagePickerMixin:
                 height=60,
                 corner_radius=CORNER,
                 fg_color=BTN_PRIMARY if current else BTN_IDLE,
-                hover_color=BTN_HOVER,
+                hover_color=BTN_PR_HOVER if current else BTN_HOVER,
                 text_color=TEXT_ON_ACCENT if current else TEXT_MAIN,
                 font=FONT_BODY,
                 command=lambda i=index: self._pick_page(i),

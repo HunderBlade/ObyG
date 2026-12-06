@@ -8,11 +8,23 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 
 from ObyG.core.furigana import PageRuby, join_segments, parse_segments, strip_ruby
-from ObyG.ui.theme import BG_INPUT, BG_PANEL, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
+from ObyG.ui.theme import (
+    BG_INPUT,
+    BG_PANEL,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    BTN_PR_HOVER,
+    ROW_SELECTED,
+    TEXT_MAIN,
+    TEXT_MUTED,
+    TEXT_ON_ACCENT,
+    menu_style,
+)
 
 RUBY_FAMILY = "Yu Gothic UI"
 READING_SIZE = 10
-SELECTION_FILL = "#2f5f9e"
+SELECTION_FILL = "#2B6A7A"
 
 
 def selected_text(units: list, first: int, last: int, furigana: bool = True) -> str:
@@ -92,8 +104,12 @@ class RubyViewMixin:
             self.refresh_ruby_view()
         else:
             self._show_ruby_view()
-        colour = BG_PANEL if not usable else BTN_PRIMARY if wanted else BTN_IDLE
-        button.configure(state="normal" if usable else "disabled", fg_color=colour)
+        if not usable:
+            button.configure(state="disabled", fg_color=BG_PANEL, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
+        elif wanted:
+            button.configure(state="normal", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
+        else:
+            button.configure(state="normal", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
 
     # The furigana view is a read-only picture of the edit table laid exactly over it: same header, rows,
     # fonts and scroll position, with the readings drawn into the strip every row keeps free above its text.
@@ -136,7 +152,7 @@ class RubyViewMixin:
         self.ruby_canvas.place_forget()
         self.ruby_canvas.delete("all")  # nothing old to flash the next time it is shown
         self.update_idletasks()
-        self.btn_ruby.configure(fg_color=BTN_IDLE)
+        self.btn_ruby.configure(fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
 
     def _on_ruby_wheel(self, event) -> str:
         delta = int(getattr(event, "delta", 0) or 0)
@@ -186,7 +202,7 @@ class RubyViewMixin:
             selected = index == self.selected_row_index
             if selected:
                 canvas.create_rectangle(
-                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=BTN_PRIMARY)
+                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=ROW_SELECTED)
             canvas.create_text(
                 frame.winfo_x() + label.winfo_x() + label.winfo_width() / 2, top + label.winfo_y() + label.winfo_height() / 2,
                 text=label.cget("text"), fill=TEXT_MAIN, font=number, tags="number")

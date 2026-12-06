@@ -46,6 +46,7 @@ from ObyG.ui.theme import (
     FONT_EDITOR,
     FONT_FAMILY_UI,
     FONT_SECTION,
+    ROW_SELECTED,
     RUBY_STRIP,
     TEXT_MAIN,
     TEXT_MUTED,
@@ -125,7 +126,7 @@ class EditorPanelMixin:
         self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=58, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.cancel_editing)
         self.btn_cancel_edit.pack(side="right", padx=(0, 6))
 
-        self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BTN_IDLE, selected_color=BTN_PRIMARY, selected_hover_color=BTN_PR_HOVER, unselected_color=BTN_IDLE, unselected_hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BODY, command=lambda _choice: self.save_settings())
+        self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BG_INPUT, selected_color=ROW_SELECTED, selected_hover_color=BTN_HOVER, unselected_color=BG_INPUT, unselected_hover_color=BTN_IDLE, text_color=TEXT_MAIN, font=FONT_BODY, command=lambda _choice: self.save_settings())
         self.seg_export.set(EXPORT_CHOICES[0])
         self.seg_export.pack(side="left")
 
@@ -959,7 +960,7 @@ class EditorPanelMixin:
                 if i != index:
                     row["frame"].configure(fg_color="transparent")
 
-        self.edit_rows[index]["frame"].configure(fg_color=BTN_PRIMARY)
+        self.edit_rows[index]["frame"].configure(fg_color=ROW_SELECTED)
         target_entry = self.edit_rows[index]["entry"]
 
         if target_entry is not None:

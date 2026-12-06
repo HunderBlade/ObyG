@@ -30,7 +30,7 @@ from ObyG.core.export import (
     format_page_export_lines,
 )
 from ObyG.core.image_utils import map_canvas_rect_to_image_box, prepare_cropped_image_bytes
-from ObyG.ui.theme import BTN_PRIMARY
+from ObyG.ui.theme import ROW_SELECTED
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -241,7 +241,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
 
         app.select_row(0, cursor_to_start=True)
         self.assertEqual(app.selected_row_index, 0)
-        self.assertEqual(app.edit_rows[0]["frame"].fg_color, BTN_PRIMARY)
+        self.assertEqual(app.edit_rows[0]["frame"].fg_color, ROW_SELECTED)
         self.assertEqual(app.edit_rows[1]["frame"].fg_color, "transparent")
         self.assertEqual(app.edit_rows[0]["entry"].focus_count, 1)
         self.assertEqual(app.edit_rows[0]["entry"].icursor_calls, [0])
@@ -256,7 +256,7 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
         # Direct mouse click in text (Option B): cursor_to_start=False preserves click position
         app.select_row(1, cursor_to_start=False)
         self.assertEqual(app.selected_row_index, 1)
-        self.assertEqual(app.edit_rows[1]["frame"].fg_color, BTN_PRIMARY)
+        self.assertEqual(app.edit_rows[1]["frame"].fg_color, ROW_SELECTED)
         self.assertEqual(app.edit_rows[0]["frame"].fg_color, "transparent")
         self.assertEqual(app.edit_rows[1]["entry"].focus_count, 1)
         self.assertEqual(app.edit_rows[1]["entry"].icursor_calls, [])

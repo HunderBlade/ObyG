@@ -455,9 +455,14 @@ class PreviewCropMixin:
         try:
             is_on = bool(getattr(self, "show_box_overlay", True))
             if self.is_edit_mode and not getattr(self, "is_reocr_running", False):
-                btn.configure(state="normal", fg_color=BTN_PRIMARY if is_on else BTN_IDLE)
+                btn.configure(
+                    state="normal",
+                    fg_color=BTN_PRIMARY if is_on else BTN_IDLE,
+                    hover_color=BTN_PR_HOVER if is_on else BTN_HOVER,
+                    text_color=TEXT_ON_ACCENT if is_on else TEXT_MAIN,
+                )
             else:
-                btn.configure(state="disabled", fg_color=BTN_IDLE)
+                btn.configure(state="disabled", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
         except (tk.TclError, AttributeError):
             pass
 
@@ -727,7 +732,7 @@ class PreviewCropMixin:
             self.is_crop_mode = True
             self._clear_pending_crop_ui()
             self.img_canvas.configure(cursor="crosshair")
-            self.btn_crop_ocr.configure(fg_color=BTN_PRIMARY)
+            self.btn_crop_ocr.configure(fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
 
     def _exit_crop_mode(self) -> None:
         self.is_crop_mode = False
@@ -739,7 +744,7 @@ class PreviewCropMixin:
                 pass
         if hasattr(self, "btn_crop_ocr"):
             try:
-                self.btn_crop_ocr.configure(fg_color=BTN_IDLE)
+                self.btn_crop_ocr.configure(fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
             except (tk.TclError, AttributeError):
                 pass
 
@@ -749,7 +754,7 @@ class PreviewCropMixin:
         if not self.is_crop_mode:
             self.is_crop_mode = True
             self.img_canvas.configure(cursor="crosshair")
-            self.btn_crop_ocr.configure(fg_color=BTN_PRIMARY)
+            self.btn_crop_ocr.configure(fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
         self._on_canvas_crop_press(event)
 
     def _on_canvas_crop_press(self, event) -> None:
