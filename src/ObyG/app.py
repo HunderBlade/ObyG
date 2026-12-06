@@ -10,7 +10,7 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 from ObyG.core.batch_runner import OcrBatchRunner
 from ObyG.core.config import DEFAULT_THEME
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
-from ObyG.core.updater import is_frozen_executable
+from ObyG.core.updater import cleanup_stale_installers, is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 from ObyG.ui.page_picker import PagePickerMixin
@@ -97,6 +97,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self._setup_edit_shortcuts()
         self.load_settings()
         if is_frozen_executable():
+            cleanup_stale_installers()
             self.after(1500, lambda: self.check_updates_async(manual=False))
 
 

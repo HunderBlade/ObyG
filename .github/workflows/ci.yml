@@ -1,0 +1,32 @@
+name: CI Tests
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11 & sync dependencies
+        run: |
+          uv python install 3.11
+          uv sync
+
+      - name: Run unit tests
+        run: uv run python -m unittest discover -s tests -v

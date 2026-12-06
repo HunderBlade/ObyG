@@ -306,6 +306,30 @@ def download_update_file(
         raise UpdateError(f"Không thể tải bản cập nhật: {exc}") from exc
 
 
+def cleanup_stale_installers(
+    temp_dir: Path | None = None,
+    keep_path: Path | None = None,
+) -> int:
+    """Remove leftover ObyG-Setup-*.exe(.part) files from the temp update directory."""
+    target_dir = Path(temp_dir) if temp_dir is not None else Path(tempfile.gettempdir()) / "obyg_updates"
+    if not target_dir.is_dir():
+        return 0
+    keep_resolved = Path(keep_path).resolve() if keep_path is not None else None
+    removed = 0
+    for pattern in ("ObyG-Setup-*.exe", "ObyG-Setup-*.exe.part"):
+        for candidate in target_dir.glob(pattern):
+            if not candidate.is_file():
+                continue
+            try:
+                if keep_resolved is not None and candidate.resolve() == keep_resolved:
+                    continue
+                candidate.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def get_installer_download_path(
     manifest: UpdateManifest,
     temp_dir: Path | None = None,

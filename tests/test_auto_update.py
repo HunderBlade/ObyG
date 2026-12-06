@@ -248,6 +248,27 @@ class TestDownloadIntegrityAndInstallerLaunch(unittest.TestCase):
                     with self.assertRaises(ocr_engine.UpdateError):
                         ocr_engine.launch_windows_installer(installer, silent=True)
 
+    def test_cleanup_stale_installers_removes_old_files_and_keeps_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing_dir"
+            self.assertEqual(ocr_engine.cleanup_stale_installers(temp_dir=missing), 0)
+
+            updates_dir = Path(tmp) / "obyg_updates"
+            updates_dir.mkdir()
+            old_exe = updates_dir / "ObyG-Setup-111aaaa.exe"
+            old_part = updates_dir / "ObyG-Setup-222bbbb.exe.part"
+            keep_exe = updates_dir / "ObyG-Setup-333cccc.exe"
+            unrelated = updates_dir / "notes.txt"
+            for f in (old_exe, old_part, keep_exe, unrelated):
+                f.write_bytes(b"data")
+
+            removed = ocr_engine.cleanup_stale_installers(temp_dir=updates_dir, keep_path=keep_exe)
+            self.assertEqual(removed, 2)
+            self.assertFalse(old_exe.exists())
+            self.assertFalse(old_part.exists())
+            self.assertTrue(keep_exe.exists())
+            self.assertTrue(unrelated.exists())
+
 
 class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
     def test_can_run_update_blocks_during_ocr_reocr_and_edit_mode(self) -> None:
@@ -278,9 +299,15 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
 
         init_src = inspect.getsource(obyg_app.ObyGApp.__init__)
         self.assertIn("is_frozen_executable()", init_src)
+        self.assertIn("cleanup_stale_installers()", init_src)
         self.assertIn("check_updates_async(manual=False)", init_src)
 
         root = Path(__file__).resolve().parents[1]
+        ci_path = root / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_path.exists())
+        ci_text = ci_path.read_text(encoding="utf-8")
+        self.assertIn("unittest", ci_text)
+
         workflow_path = root / ".github" / "workflows" / "release-latest.yml"
         self.assertTrue(workflow_path.exists())
         wf_text = workflow_path.read_text(encoding="utf-8")
@@ -288,6 +315,14 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
         self.assertIn("ObyG.spec", wf_text)
         self.assertIn("ObyG-Setup.exe", wf_text)
         self.assertIn(r"installer\ObyG.iss", wf_text)
+        self.assertIn("cancel-in-progress: false", wf_text)
+        self.assertIn("refs/heads/main", wf_text)
+        self.assertIn("--notes-file", wf_text)
+        self.assertIn("gh release delete-asset latest ObyG.exe", wf_text)
+        self.assertNotIn('git tag -f "v$version"', wf_text)
+        setup_upload_idx = wf_text.index("gh release upload latest dist/ObyG-Setup.exe --clobber")
+        manifest_upload_idx = wf_text.index("gh release upload latest dist/update_manifest.json --clobber")
+        self.assertLess(setup_upload_idx, manifest_upload_idx)
 
         spec_text = (root / "ObyG.spec").read_text(encoding="utf-8")
         self.assertIn("COLLECT(", spec_text)
@@ -300,6 +335,8 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
         self.assertIn("CloseApplications=force", iss_text)
         self.assertIn("runasoriginaluser", iss_text)
         self.assertIn("OutputBaseFilename=ObyG-Setup", iss_text)
+        self.assertIn("[InstallDelete]", iss_text)
+        self.assertIn(r"{app}\_internal", iss_text)
 
 
 class TestUpdaterUiMixin(unittest.TestCase):
@@ -345,6 +382,7 @@ class TestUpdaterUiMixin(unittest.TestCase):
                     patch("ObyG.ui.updater_ui.ctk.CTkButton", return_value=MagicMock()), \
                     patch("ObyG.ui.updater_ui.get_installer_download_path", return_value=installer_path), \
                     patch("ObyG.ui.updater_ui.ensure_directory_writable"), \
+                    patch("ObyG.ui.updater_ui.cleanup_stale_installers"), \
                     patch("ObyG.ui.updater_ui.download_update_file", side_effect=download_side_effect), \
                     patch("ObyG.ui.updater_ui.launch_windows_installer", side_effect=launch_side_effect) as launcher, \
                     patch("ObyG.ui.updater_ui.messagebox.showerror") as showerror:

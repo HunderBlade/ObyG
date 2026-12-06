@@ -18,6 +18,7 @@ from ObyG.core.updater import (
     UpdateIntegrityError,
     UpdateManifest,
     check_for_update,
+    cleanup_stale_installers,
     download_update_file,
     ensure_directory_writable,
     get_installer_download_path,
@@ -166,6 +167,7 @@ class UpdaterUiMixin:
         except UpdateError as exc:
             messagebox.showerror("Không thể cập nhật", str(exc))
             return
+        cleanup_stale_installers(keep_path=installer_path)
 
         self.is_downloading_update = True
         cancel_event = threading.Event()
