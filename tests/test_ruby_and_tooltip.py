@@ -3,9 +3,11 @@
 import tkinter as tk
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from ObyG.ui.dialogs import HoverTip
+from ObyG.ui.ruby_view import RubyViewMixin
 
 
 class _DestroyedWidget:
@@ -47,6 +49,42 @@ class TestHoverTipSafety(unittest.TestCase):
             content = (ui_dir / filename).read_text(encoding="utf-8")
             self.assertNotIn("from ObyG.ui.page_picker import HoverTip", content)
             self.assertIn("from ObyG.ui.dialogs import HoverTip", content)
+
+
+class _DummyRubyHost(RubyViewMixin):
+    def __init__(self) -> None:
+        self.current_img_index = 0
+        self.ocr_results = {}
+        self.edit_rows = []
+        self.selected_row_index = -1
+        self.ruby_canvas = MagicMock()
+        self.scroll_list = SimpleNamespace(_parent_canvas=MagicMock())
+        self.scroll_list._parent_canvas.canvasy.return_value = 0.0
+
+
+class TestRubyViewWheelAndFontCache(unittest.TestCase):
+    def test_wheel_handles_zero_touchpad_and_mouse_deltas(self) -> None:
+        host = _DummyRubyHost()
+        table = host.scroll_list._parent_canvas
+
+        self.assertEqual(host._on_ruby_wheel(SimpleNamespace(delta=0)), "break")
+        table.yview_scroll.assert_not_called()
+
+        for delta, expected in ((2, -1), (-2, 1), (120, -20), (-120, 20)):
+            table.yview_scroll.reset_mock()
+            self.assertEqual(host._on_ruby_wheel(SimpleNamespace(delta=delta)), "break")
+            table.yview_scroll.assert_called_once_with(expected, "units")
+
+    def test_draw_ruby_rows_caches_font_for_same_scale(self) -> None:
+        host = _DummyRubyHost()
+        with patch("ObyG.ui.ruby_view.ctk.ScalingTracker.get_widget_scaling", side_effect=[1.0, 1.0, 1.5]), \
+                patch("ObyG.ui.ruby_view.tkfont.Font", side_effect=[object(), object()]) as font_cls:
+            host._draw_ruby_rows()
+            host._draw_ruby_rows()
+            self.assertEqual(font_cls.call_count, 1)
+
+            host._draw_ruby_rows()
+            self.assertEqual(font_cls.call_count, 2)
 
 
 if __name__ == "__main__":

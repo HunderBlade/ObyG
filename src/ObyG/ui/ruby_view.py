@@ -117,7 +117,7 @@ class RubyViewMixin:
                 ("<Delete>", lambda e: self.delete_box()),
                 ("<Up>", lambda e: self.navigate_edit_row(-1)),
                 ("<Down>", lambda e: self.navigate_edit_row(1)),
-                ("<MouseWheel>", lambda e: table.yview_scroll(-int(e.delta / 6), "units")),
+                ("<MouseWheel>", self._on_ruby_wheel),
             ):
                 self.ruby_canvas.bind(sequence, handler)
             table.configure(yscrollcommand=self._on_table_scrolled)
@@ -138,6 +138,14 @@ class RubyViewMixin:
         self.update_idletasks()
         self.btn_ruby.configure(fg_color=BTN_IDLE)
 
+    def _on_ruby_wheel(self, event) -> str:
+        delta = int(getattr(event, "delta", 0) or 0)
+        if delta == 0:
+            return "break"
+        step = int(-delta / 6) or (-1 if delta > 0 else 1)
+        self.scroll_list._parent_canvas.yview_scroll(step, "units")
+        return "break"
+
     def _on_table_scrolled(self, first, last) -> None:
         self.scroll_list._scrollbar.set(first, last)
         if self.__dict__.get("ruby_view_visible") and self.__dict__.get("_ruby_scrolled") != (first, last):
@@ -157,13 +165,15 @@ class RubyViewMixin:
     def _draw_ruby_rows(self) -> None:
         canvas = self.ruby_canvas
         scale = float(ctk.ScalingTracker.get_widget_scaling(self))
-        reading_font = tkfont.Font(family=RUBY_FAMILY, size=-int(round(READING_SIZE * scale)))
+        if self.__dict__.get("_ruby_font_scale") != scale or self.__dict__.get("_ruby_reading_font") is None:
+            self._ruby_reading_font = tkfont.Font(family=RUBY_FAMILY, size=-int(round(READING_SIZE * scale)))
+            self._ruby_font_scale = scale
+        reading_font = self._ruby_reading_font
         canvas.delete("all")
         if self.__dict__.get("_ruby_page") != self.current_img_index:
             self._ruby_page, self._ruby_selection = self.current_img_index, None
         self._ruby_units, self._ruby_rows, self._ruby_numbers = [], [], []
         scrolled = self.scroll_list._parent_canvas.canvasy(0)
-        width = max(200, self.scroll_list._parent_canvas.winfo_width())
         items = self._with_furigana(self.current_img_index, getattr(self, "ocr_results", {}).get(self.current_img_index, []))
         for index, (item, row) in enumerate(zip(items, getattr(self, "edit_rows", []))):
             frame, label, entry = row["frame"], row["lbl"], row["entry"]
