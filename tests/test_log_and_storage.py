@@ -17,6 +17,7 @@ from ObyG.core.config import (
     resolve_data_dir,
     save_checkpoint,
     save_config,
+    write_text_atomic,
 )
 from ObyG.core.gemini_client import format_friendly_api_error
 from ObyG.ui.settings_panel import SettingsPanelMixin, classify_log_level
@@ -61,6 +62,19 @@ class TestDataDirAndFriendlyErrors(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual(len(errors), 1)
             self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8"))["api_key"], "AIzaKeepMe")
+
+    def test_write_text_atomic_preserves_target_on_failure_and_writes_new_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "nested" / "export.txt"
+            write_text_atomic(target, "initial content")
+            self.assertEqual(target.read_text(encoding="utf-8"), "initial content")
+
+            with patch("ObyG.core.config.os.replace", side_effect=OSError("replace failed")):
+                with self.assertRaises(OSError):
+                    write_text_atomic(target, "corrupted partial")
+
+            self.assertEqual(target.read_text(encoding="utf-8"), "initial content")
+            self.assertFalse(target.with_name(f"{target.name}.tmp").exists())
 
     def test_load_checkpoint_reuses_normalize_box_2d_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

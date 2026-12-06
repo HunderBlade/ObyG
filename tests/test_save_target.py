@@ -107,6 +107,15 @@ class TestSaveTarget(unittest.TestCase):
         self.assertTrue(cp.exists())
         self.assertEqual(self.host.exit_calls, [])
 
+    def test_write_export_file_overwriting_existing_preserves_old_file_on_replace_failure(self) -> None:
+        self.out.write_text("OLD CONTENT", encoding="utf-8")
+        with patch("ObyG.core.config.os.replace", side_effect=OSError("io error")), \
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as err:
+            self.assertFalse(self.host._write_export_file(self.out))
+        err.assert_called_once_with("Lỗi lưu file", "io error")
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "OLD CONTENT")
+        self.assertFalse(self.out.with_name(f"{self.out.name}.tmp").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

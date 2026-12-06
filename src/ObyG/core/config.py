@@ -34,12 +34,11 @@ PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 DEFAULT_THEME = THEME_DARK
-THREAD_OPTIONS = ("1", "2", "3", "4")
+THREAD_OPTIONS = tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1))
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
 MAX_PAGE_RETRIES = 10  # after this many failed retries a page is skipped and reported
-REQUEST_DELAY = DEFAULT_REQUEST_DELAY_SEC
-MAX_RETRY_DELAY = DEFAULT_MAX_RETRY_DELAY_SEC
+MAX_CONSECUTIVE_SKIPS = 3
 SLEEP_SLICE_SEC = 0.25
 MAX_RECOMMENDED_BATCH_SIZE = 200
 MAX_LOG_LINES = 500
@@ -213,6 +212,22 @@ def load_config(
     )
 
 
+def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
+    """Atomically write text to path via a sibling .tmp file and os.replace."""
+    target = Path(path)
+    tmp_file = target.with_name(f"{target.name}.tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file.write_text(text, encoding=encoding)
+        os.replace(tmp_file, target)
+    except OSError:
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def save_config(
     config_file: Path,
     config: AppConfig,
@@ -230,11 +245,8 @@ def save_config(
         "export_furigana": bool(config.export_furigana),
         "theme": normalize_theme(config.theme),
     }
-    tmp_file = config_file.with_name(f"{config_file.name}.tmp")
     try:
-        config_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp_file, config_file)
+        write_text_atomic(config_file, json.dumps(payload, indent=2))
         return True
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể lưu cấu hình {config_file.name}: {exc}")
@@ -298,11 +310,8 @@ def save_checkpoint(
         "version": CHECKPOINT_VERSION,
         "pages": pages,
     }
-    tmp_file = checkpoint_file.with_name(f"{checkpoint_file.name}.tmp")
     try:
-        checkpoint_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp_file, checkpoint_file)
+        write_text_atomic(checkpoint_file, json.dumps(payload, ensure_ascii=False))
         return True
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể lưu checkpoint {checkpoint_file.name}: {exc}")

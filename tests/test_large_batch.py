@@ -13,6 +13,9 @@ from ObyG.core.batch_runner import (
 from ObyG.core.config import (
     MAX_LOG_LINES,
     MAX_RECOMMENDED_BATCH_SIZE,
+    MAX_THREADS,
+    MIN_THREADS,
+    THREAD_OPTIONS,
     BatchCheckpoint,
     RuntimeBatchConfig,
     build_checkpoint_path,
@@ -32,6 +35,7 @@ class TestCheckpointPersistence(unittest.TestCase):
     def test_constants_match_contract(self) -> None:
         self.assertEqual(MAX_RECOMMENDED_BATCH_SIZE, 200)
         self.assertEqual(MAX_LOG_LINES, 500)
+        self.assertEqual(THREAD_OPTIONS, tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1)))
 
     def test_save_load_and_clear_checkpoint_without_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

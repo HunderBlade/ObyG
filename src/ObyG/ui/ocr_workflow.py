@@ -16,16 +16,17 @@ from google.genai import types
 from ObyG.core.batch_runner import OcrBatchRunner, PageResult, ProgressSnapshot, format_progress_status
 from ObyG.core.config import (
     CHECKPOINTS_DIR,
+    DEFAULT_MAX_RETRY_DELAY_SEC,
+    DEFAULT_REQUEST_DELAY_SEC,
     MAX_PAGE_RETRIES,
     MAX_RECOMMENDED_BATCH_SIZE,
-    MAX_RETRY_DELAY,
-    REQUEST_DELAY,
     RuntimeBatchConfig,
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     build_checkpoint_path,
     clear_checkpoint,
     load_checkpoint,
+    write_text_atomic,
 )
 from ObyG.core.editor_state import append_edit_items, renumber_edit_items
 from ObyG.core.export import build_default_export_path, format_chapter_export_text
@@ -171,8 +172,8 @@ class OcrWorkflowMixin:
                 on_fatal_error=self._on_runner_fatal_error,
                 checkpoint_file=checkpoint_file,
                 initial_completed_pages=initial_completed_pages,
-                request_delay=REQUEST_DELAY,
-                max_retry_delay=MAX_RETRY_DELAY,
+                request_delay=DEFAULT_REQUEST_DELAY_SEC,
+                max_retry_delay=DEFAULT_MAX_RETRY_DELAY_SEC,
                 clear_on_complete=False,
                 page_keys=page_keys,
             )
@@ -633,7 +634,7 @@ class OcrWorkflowMixin:
                 self.image_files,
                 self._export_results() if hasattr(self, "_export_results") else self.ocr_results,
             )
-            target.write_text(content, encoding="utf-8")
+            write_text_atomic(target, content)
             self.output_file = target
             return True
         except Exception as exc:
