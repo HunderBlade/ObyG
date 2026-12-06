@@ -1,11 +1,15 @@
 """Box cases met on real pages, rebuilt as drawn pages."""
 
 import json
+import sys
 import unittest
+from pathlib import Path
 
-from ObyG.core import set_of_mark as som
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_text_boxes import blank, draw_column as column, px, to_box_2d
+from ObyG.core import set_of_mark as som  # noqa: E402
+
+from test_text_boxes import blank, draw_column as column, px, to_box_2d  # noqa: E402
 
 
 def mark_of(page, box: tuple) -> int:
