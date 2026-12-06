@@ -271,5 +271,85 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
         self.assertIn("ObyG.spec", wf_text)
 
 
+class TestUpdaterUiMixin(unittest.TestCase):
+    def _run_download_scenario(self, download_side_effect=None, launch_side_effect=None):
+        import threading
+        from unittest.mock import MagicMock
+        from ObyG.ui.updater_ui import UpdaterUiMixin
+
+        done = threading.Event()
+        modal = MagicMock()
+        modal.winfo_exists.return_value = True
+
+        class _DummyUpdaterHost(UpdaterUiMixin):
+            def __init__(self) -> None:
+                self.is_downloading_update = False
+                self.is_running = False
+                self.is_reocr_running = False
+                self.is_edit_mode = False
+                self.destroyed = False
+
+            def after(self, _ms: int, fn) -> None:
+                fn()
+                done.set()
+
+            def destroy(self) -> None:
+                self.destroyed = True
+
+        host = _DummyUpdaterHost()
+        manifest = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="abc1234",
+            built_at="2026-12-06T00:00:00Z",
+            sha256="a" * 64,
+            asset_name="ObyG.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+        )
+        with patch("ObyG.ui.updater_ui.ctk.CTkToplevel", return_value=modal), \
+                patch("ObyG.ui.updater_ui.ctk.CTkFrame", return_value=MagicMock()), \
+                patch("ObyG.ui.updater_ui.ctk.CTkLabel", return_value=MagicMock()), \
+                patch("ObyG.ui.updater_ui.ctk.CTkProgressBar", return_value=MagicMock()), \
+                patch("ObyG.ui.updater_ui.ctk.CTkButton", return_value=MagicMock()), \
+                patch("ObyG.ui.updater_ui.ensure_directory_writable"), \
+                patch("ObyG.ui.updater_ui.download_update_file", side_effect=download_side_effect), \
+                patch("ObyG.ui.updater_ui.launch_windows_updater", side_effect=launch_side_effect) as launcher, \
+                patch("ObyG.ui.updater_ui.messagebox.showerror") as showerror:
+            host._start_update_download(manifest)
+            self.assertTrue(done.wait(timeout=3.0))
+        return host, modal, showerror, launcher
+
+    def test_download_cancel_resets_state_closes_modal_and_keeps_app_open(self) -> None:
+        host, modal, showerror, launcher = self._run_download_scenario(
+            download_side_effect=ocr_engine.UpdateCancelledError("cancelled"),
+        )
+        self.assertFalse(host.is_downloading_update)
+        modal.destroy.assert_called_once()
+        showerror.assert_not_called()
+        launcher.assert_not_called()
+        self.assertFalse(host.destroyed)
+
+    def test_integrity_error_shows_error_and_keeps_app_open(self) -> None:
+        host, modal, showerror, launcher = self._run_download_scenario(
+            download_side_effect=ocr_engine.UpdateIntegrityError("bad sha"),
+        )
+        self.assertFalse(host.is_downloading_update)
+        modal.destroy.assert_called_once()
+        showerror.assert_called_once_with("Lỗi xác thực tệp", "bad sha")
+        launcher.assert_not_called()
+        self.assertFalse(host.destroyed)
+
+    def test_launch_updater_failure_shows_error_and_does_not_destroy_app(self) -> None:
+        host, modal, showerror, launcher = self._run_download_scenario(
+            download_side_effect=lambda **_kw: Path("ObyG.exe.new"),
+            launch_side_effect=OSError("blocked"),
+        )
+        self.assertFalse(host.is_downloading_update)
+        modal.destroy.assert_called_once()
+        launcher.assert_called_once()
+        showerror.assert_called_once()
+        self.assertEqual(showerror.call_args[0][0], "Cập nhật thất bại")
+        self.assertFalse(host.destroyed)
+
+
 if __name__ == "__main__":
     unittest.main()
