@@ -252,6 +252,44 @@ class TestDotsAndGroups(unittest.TestCase):
         got_s = px(som.resolve_response(raw_s, page_s)[0][0]["box_2d"])
         self.assertGreaterEqual(got_s[2] - got_s[0], 130, got_s)
 
+    def test_bottom_punctuation_and_longer_column_tail_are_absorbed(self) -> None:
+        # >6-char multi-column vertical sentence ending in ... below leftmost column
+        img = blank()
+        cols = [draw_column(img, 700 - i * 40, 200, 5) for i in range(2)]
+        left_col = cols[1]
+        for k in range(3):
+            img[left_col[3] + 10 + k * 9:left_col[3] + 14 + k * 9, left_col[0] + 10:left_col[0] + 14] = 0
+        page = som.find_columns(img)
+        marks = [self.number(page, c) for c in cols]
+        raw = answer({"marks": marks, "box_2d": to_box_2d(660, 200, 724, 385), "text": "あいうえおかきくけこ…"})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertGreaterEqual(got[3], left_col[3] + 32, got)
+
+        # Multi-column vertical bubble ending in ! below leftmost column
+        img_b = blank()
+        cols_b = [draw_column(img_b, 700 - i * 40, 200, 4) for i in range(2)]
+        left_b = cols_b[1]
+        img_b[left_b[3] + 6:left_b[3] + 22, left_b[0] + 10:left_b[0] + 15] = 0
+        img_b[left_b[3] + 26:left_b[3] + 31, left_b[0] + 10:left_b[0] + 15] = 0
+        page_b = som.find_columns(img_b)
+        marks_b = [self.number(page_b, c) for c in cols_b]
+        raw_b = answer({"marks": marks_b, "box_2d": to_box_2d(660, 200, 724, 355), "text": "あいうえおかきく！"})
+        got_b = px(som.resolve_response(raw_b, page_b)[0][0]["box_2d"])
+        self.assertGreaterEqual(got_b[3], left_b[3] + 31, got_b)
+
+        # Single column > 8 chars ending in closing bracket absorbs tail glyph
+        img_c = blank()
+        col_c = draw_column(img_c, 700, 200, 9)
+        img_c[col_c[3] + 10:col_c[3] + 22, col_c[0] + 6:col_c[0] + 18] = 0
+        page_c = som.find_columns(img_c)
+        c_marks = [
+            n for n, r in enumerate(page_c.rects, 1)
+            if r[0] >= col_c[0] - 2 and r[2] <= col_c[2] + 2 and r[3] <= col_c[3] + 2
+        ]
+        raw_c = answer({"marks": c_marks, "box_2d": to_box_2d(700, 200, 724, col_c[3] + 26), "text": "あいうえおかきくけ」"})
+        got_c = px(som.resolve_response(raw_c, page_c)[0][0]["box_2d"])
+        self.assertGreaterEqual(got_c[3], col_c[3] + 22, got_c)
+
 
 class TestSkipFailingPage(unittest.TestCase):
     def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:

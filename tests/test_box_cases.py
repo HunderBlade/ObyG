@@ -145,5 +145,34 @@ class TestWhiteTextOnDarkGround(unittest.TestCase):
         self.assertLessEqual(repaired[1], 292, repaired)
 
 
+class TestBottomPunctuationCoverage(unittest.TestCase):
+    def test_bottom_punctuation_and_screentone_guard(self) -> None:
+        img = blank()
+        cols = [column(img, 700 - i * 40, 200, 5) for i in range(2)]
+        left = cols[1]
+        for k in range(3):
+            img[left[3] + 8 + k * 9:left[3] + 12 + k * 9, left[0] + 10:left[0] + 14] = 0
+        page = som.find_columns(img)
+        marks = [mark_of(page, c) for c in cols]
+        raw = json.dumps([
+            item("あいうえおかきくけこ…", (left[0], 200, cols[0][2], left[3] + 34), [([marks[0]], "あいうえお"), ([marks[1]], "かきくけこ…")]),
+        ])
+        items, _ = som.resolve_response(raw, page)
+        got = pixels(items[0])
+        self.assertGreaterEqual(got[3], left[3] + 30, got)
+
+        # Dense 2-row dot grid below a non-ellipsis column is screentone and must not be absorbed
+        img_t = blank()
+        col_t = column(img_t, 500, 200, 5)
+        for yy in range(col_t[3] + 10, col_t[3] + 28, 9):
+            for xx in range(col_t[0] - 10, col_t[2] + 20, 9):
+                img_t[yy:yy + 4, xx:xx + 4] = 0
+        page_t = som.find_columns(img_t)
+        m_t = mark_of(page_t, col_t)
+        raw_t = json.dumps([item("あいうえお", col_t, [([m_t], "あいうえお")])])
+        got_t = pixels(som.resolve_response(raw_t, page_t)[0][0])
+        self.assertLess(got_t[3], col_t[3] + 10, got_t)
+
+
 if __name__ == "__main__":
     unittest.main()

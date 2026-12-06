@@ -135,15 +135,17 @@ def _box_from_marks(selected: list, text: str, guess: tuple, page: _Page) -> tup
 def _absorb_tail(box: tuple, page: _Page) -> tuple:
     """Take in the points of a closing ？ ！ … 。 sitting at the foot of the box: too small to count as
     characters, they are left outside the column they end."""
+    if (box[2] - box[0]) > 3.5 * (box[3] - box[1]):
+        return box
     ch = page.ch
     smallest = max(6.0, 0.015 * ch * ch)
     x, y, w, h, a = (page.stats[:, k] for k in range(5))
-    dot = (a >= smallest) & (tb.np.maximum(w, h) <= 0.6 * ch) & (tb.np.maximum(w, h) <= 1.8 * tb.np.minimum(w, h)) & (a >= 0.5 * w * h)
+    dot = (a >= smallest) & (tb.np.maximum(w, h) <= 0.7 * ch) & (tb.np.maximum(w, h) <= 1.8 * tb.np.minimum(w, h)) & (a >= 0.5 * w * h)
     dot[0] = False
     ids = tb.np.nonzero(dot)[0]
     cx, cy = x[ids] + w[ids] / 2.0, y[ids] + h[ids] / 2.0
     for _ in range(4):
-        below = (cx >= box[0]) & (cx <= box[2]) & (y[ids] + h[ids] > box[3]) & (y[ids] - box[3] <= 0.4 * ch) & (y[ids] - box[3] >= -0.5 * ch)
+        below = (cx >= box[0]) & (cx <= box[2]) & (y[ids] + h[ids] > box[3]) & (y[ids] - box[3] <= 0.75 * ch) & (y[ids] - box[3] >= -0.5 * ch)
         grown = box
         for k in tb.np.nonzero(below)[0]:
             crowd = int(((abs(cx - cx[k]) <= ch) & (abs(cy - cy[k]) <= ch)).sum())
@@ -157,8 +159,8 @@ def _absorb_tail(box: tuple, page: _Page) -> tuple:
 
 
 def _absorb_ellipsis_below(box: tuple, text: str, page: _Page) -> tuple:
-    """A gasp such as はっ… drawn large: step down the small dots hanging under it, however they slant."""
-    if not _ENDS_WITH_DOTS.search(text) or tb._text_len(text) > 6:
+    """A sentence or gasp ending in …: step down the small dots hanging under the leftmost column, however they slant."""
+    if not _ENDS_WITH_DOTS.search(text):
         return box
     ch = page.ch
     x, y, w, h, a = (page.stats[:, k] for k in range(5))
@@ -166,12 +168,13 @@ def _absorb_ellipsis_below(box: tuple, text: str, page: _Page) -> tuple:
     dot[0] = False
     ids = tb.np.nonzero(dot)[0]
     cx, cy = x[ids] + w[ids] / 2.0, y[ids] + h[ids] / 2.0
-    left, right = box[0], box[2]
+    left = box[0]
+    right = min(box[2], box[0] + 2.2 * ch) if box[2] - box[0] > 2.4 * ch else box[2]
     taken: list = []
     bottom = box[3]
     for k in tb.np.argsort(cy):
         i = ids[k]
-        if not (left <= cx[k] <= right) or not (-0.2 * ch <= y[i] - bottom <= 0.8 * ch):
+        if not (left <= cx[k] <= right) or not (-0.2 * ch <= y[i] - bottom <= 1.1 * ch):
             continue
         if int(((abs(cx - cx[k]) <= ch) & (abs(cy - cy[k]) <= ch)).sum()) > 6:
             continue
@@ -327,14 +330,17 @@ def _widen_line(box: tuple, text: str, page: _Page) -> tuple:
 
 
 def _absorb_bang(box: tuple, text: str, page: _Page) -> tuple:
-    """A separate ！ under a column: its stroke is too thin to count as a character."""
+    """A separate ！ under a vertical column (or leftmost column of a multi-column bubble)."""
     w, h = box[2] - box[0], box[3] - box[1]
-    if not _ENDS_WITH_BANG.search(text) or h < 2.8 * w:  # single columns only
+    if not _ENDS_WITH_BANG.search(text) or h < 0.8 * w or w > 3.5 * h:
         return box
     ch = page.ch
     x, y, cw, chh, a = (page.stats[:, k] for k in range(5))
-    reach = max(ch, 0.8 * w)
-    ok = (x >= box[0] - 2) & (x + cw <= box[2] + 2) & (y >= box[3] - 3) & (y - box[3] <= 0.9 * reach) \
+    if w > 2.4 * ch:
+        left, right, reach = box[0] - 2, min(box[2] + 2, box[0] + 2.4 * ch), ch
+    else:
+        left, right, reach = box[0] - 2, box[2] + 2, max(ch, 0.8 * w)
+    ok = (x >= left) & (x + cw <= right) & (y >= box[3] - 3) & (y - box[3] <= 0.9 * reach) \
         & (chh <= 2.2 * reach) & (cw <= 0.8 * reach) & (a >= 12) & (a >= 0.35 * cw * chh)
     ok[0] = False
     ids = tb.np.nonzero(ok)[0]
@@ -693,8 +699,8 @@ def _column_tail(box: tuple, text: str, guess: tuple | None, page: _Page) -> tup
     letters = len(re.sub(r"[\s…‥・.]", "", text))
     ch, w, h = page.ch, box[2] - box[0], box[3] - box[1]
     single = w <= 2.8 * ch and h >= 0.8 * w
-    short = guess is not None and single and 3 <= letters <= 8 and h < 0.88 * letters * w
-    mark = re.search(r"[、。？?]\s*$", text)
+    short = guess is not None and single and 3 <= letters <= 14 and h < 0.88 * letters * w
+    mark = re.search(r"[、。？?！!」』]\s*$", text)
     if h < 0.8 * w or not (short or mark):
         return box
     comps = [
