@@ -17,8 +17,8 @@
   - **Manga (JP / EN)**: Kết hợp Set-of-Mark + OpenCV tinh chỉnh khung chữ theo nét mực, tự loại SFX/chữ nền và hỗ trợ Furigana (`漢字《かんじ》`).
   - **Manga Tiếng Việt (VI)**: Đọc đúng thứ tự Phải → Trái, Trên → Dưới, giữ dấu chuẩn và chuẩn hóa `ALL CAPS`.
 - **Chỉnh sửa 2 chiều kèm ảnh gốc**: Hiển thị khung `box_2d` (click qua lại giữa ảnh và bảng chữ), zoom/pan mượt, **Re-OCR** từng trang, khoanh vùng OCR (`Shift + kéo`), Undo/Redo và gộp dòng thông minh (Smart Merge).
-- **Checkpoint & Pause/Resume**: Tự lưu tiến trình sau mỗi trang để chạy tiếp khi mở lại; hỗ trợ tạm dừng để đổi API key, model, prompt hoặc số luồng mà không mất dữ liệu.
-- **Bộ cài Windows & Tự cập nhật**: Đóng gói bằng Inno Setup (`ObyG-Setup.exe`), tự kiểm tra bản mới trên GitHub Releases, xác thực SHA-256 và cài đè gọn mà vẫn giữ nguyên cấu hình `ObyG_Data`.
+- **Checkpoint & Pause/Resume**: Tự lưu tiến trình nguyên tử sau mỗi trang để chạy tiếp khi mở lại; tự dừng sớm nếu 3 trang liên tiếp lỗi/hết hạn mức mà vẫn giữ nguyên checkpoint; hỗ trợ tạm dừng để đổi API key, model, prompt hoặc số luồng mà không mất dữ liệu.
+- **Giao diện Sáng / Tối & Bộ cài Windows**: Hỗ trợ chuyển đổi chế độ **Light / Dark** trực tiếp; đóng gói bằng Inno Setup (`ObyG-Setup.exe`), tự kiểm tra bản mới trên GitHub Releases, xác thực SHA-256 trước khi tải và trước khi chạy bộ cài, giữ nguyên cấu hình `ObyG_Data`.
 
 ---
 
