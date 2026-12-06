@@ -88,6 +88,25 @@ class TestSaveTarget(unittest.TestCase):
         self.assertTrue(self.out.exists())
         self.assertEqual(self.host.exit_calls, [False])
 
+    def test_write_error_in_save_and_done_keeps_edit_mode_and_checkpoint(self) -> None:
+        cp = self.root / "cp.json"
+        cp.write_text("{}", encoding="utf-8")
+        self.host.active_checkpoint_file = cp
+
+        with patch("ObyG.ui.ocr_workflow.Path.write_text", side_effect=OSError("disk full")), \
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as err:
+            self.assertFalse(self.host.save_draft_export())
+        err.assert_called_once_with("Lỗi lưu file", "disk full")
+        self.assertIsNone(self.host.saved_output_path)
+
+        self.host.saved_output_path = self.out
+        with patch("ObyG.ui.ocr_workflow.Path.write_text", side_effect=OSError("permission denied")), \
+                patch("ObyG.ui.ocr_workflow.messagebox.showerror") as err:
+            self.host.finish_editing()
+        err.assert_called_once_with("Lỗi lưu file", "permission denied")
+        self.assertTrue(cp.exists())
+        self.assertEqual(self.host.exit_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

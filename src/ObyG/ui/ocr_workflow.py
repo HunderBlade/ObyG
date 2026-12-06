@@ -599,16 +599,24 @@ class OcrWorkflowMixin:
                 return False
             chosen = Path(selected)
 
+        if not self._write_export_file(chosen):
+            return False
+        if chosen != self.saved_output_path:
+            self.log(f"💾 Đã lưu: {chosen}")
+        self.saved_output_path = chosen
+        if hasattr(self, "btn_save_draft"):
+            self.btn_save_draft.configure(text="Đã lưu ✓")
+            self.after(1500, lambda: self.btn_save_draft.configure(text="Lưu") if hasattr(self, "btn_save_draft") else None)
+        return True
+
+    def _write_export_file(self, target: Path) -> bool:
         try:
-            content = format_chapter_export_text(self.image_files, self._export_results() if hasattr(self, "_export_results") else self.ocr_results)
-            chosen.write_text(content, encoding="utf-8")
-            if chosen != self.saved_output_path:
-                self.log(f"💾 Đã lưu: {chosen}")
-            self.saved_output_path = chosen
-            self.output_file = chosen
-            if hasattr(self, "btn_save_draft"):
-                self.btn_save_draft.configure(text="Đã lưu ✓")
-                self.after(1500, lambda: self.btn_save_draft.configure(text="Lưu") if hasattr(self, "btn_save_draft") else None)
+            content = format_chapter_export_text(
+                self.image_files,
+                self._export_results() if hasattr(self, "_export_results") else self.ocr_results,
+            )
+            target.write_text(content, encoding="utf-8")
+            self.output_file = target
             return True
         except Exception as exc:
             messagebox.showerror("Lỗi lưu file", str(exc))
@@ -635,14 +643,8 @@ class OcrWorkflowMixin:
         if self.saved_output_path is None:
             if not self.save_draft_export():
                 return
-        else:
-            try:
-                content = format_chapter_export_text(self.image_files, self._export_results() if hasattr(self, "_export_results") else self.ocr_results)
-                self.saved_output_path.write_text(content, encoding="utf-8")
-                self.output_file = self.saved_output_path
-            except Exception as e:
-                messagebox.showerror("Lỗi lưu file", str(e))
-                return
+        elif not self._write_export_file(self.saved_output_path):
+            return
 
         if getattr(self, "active_checkpoint_file", None) is not None:
             clear_checkpoint(self.active_checkpoint_file, on_error=self.log)
