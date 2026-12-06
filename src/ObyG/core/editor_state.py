@@ -1,4 +1,4 @@
-"""Pure Post-OCR editor state, sticky IDs, Undo/Redo, smart merge, and reorder helpers."""
+"""Pure Post-OCR editor state, Undo/Redo, smart merge, and reorder helpers."""
 
 from __future__ import annotations
 
@@ -18,17 +18,6 @@ DRAG_THRESHOLD_PX = 5
 WESTERN_JOIN_PUNCT = frozenset({",", ".", "!", "?", ":", ";"})
 
 
-def next_edit_item_id(items: list[dict[str, Any]]) -> int:
-    """Return max existing edit item id + 1, or 1 when empty."""
-    max_id = 0
-    for item in items:
-        try:
-            max_id = max(max_id, int(item.get("id", 0)))
-        except (TypeError, ValueError):
-            continue
-    return max_id + 1
-
-
 def _make_edit_item(item_id: int, text: str, box_2d: Any = None) -> dict[str, Any]:
     """Build an EditItem dict, omitting box_2d when None for backward compatibility."""
     item: dict[str, Any] = {"id": item_id, "text": text}
@@ -38,23 +27,8 @@ def _make_edit_item(item_id: int, text: str, box_2d: Any = None) -> dict[str, An
     return item
 
 
-def _copy_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Copy edit items while preserving positive sticky integer ids and valid box_2d."""
-    copied: list[dict[str, Any]] = []
-    for idx, item in enumerate(items):
-        raw_id = item.get("id")
-        try:
-            item_id = int(raw_id)
-            if item_id <= 0:
-                item_id = idx + 1
-        except (TypeError, ValueError):
-            item_id = idx + 1
-        copied.append(_make_edit_item(item_id, str(item.get("text", "")), item.get("box_2d")))
-    return copied
-
-
 def renumber_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return edit items with sequential 1-based id values while preserving box_2d."""
+    """Copy the items with id = position in the table (1-based), preserving valid box_2d."""
     return [_make_edit_item(idx + 1, str(item.get("text", "")), item.get("box_2d")) for idx, item in enumerate(items)]
 
 
@@ -72,11 +46,10 @@ def split_edit_item_at_cursor(
     before = raw_text[:clamped].rstrip()
     after = raw_text[clamped:].lstrip()
 
-    updated = _copy_edit_items(items)
-    new_id = next_edit_item_id(updated)
+    updated = renumber_edit_items(items)
     updated[index]["text"] = before
-    updated.insert(index + 1, {"id": new_id, "text": after})
-    return updated, index + 1
+    updated.insert(index + 1, {"id": 0, "text": after})
+    return renumber_edit_items(updated), index + 1
 
 
 def normalize_pasted_single_line(text: str) -> str:
@@ -89,17 +62,17 @@ def move_edit_item(
     index: int,
     direction: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Move an edit item up (-1) or down (+1) by one slot while preserving sticky ids."""
+    """Move an edit item up (-1) or down (+1) by one slot."""
     if direction not in (-1, 1):
         raise ValueError(f"direction must be -1 or 1, got {direction}")
 
-    updated = _copy_edit_items(items)
+    updated = renumber_edit_items(items)
     target = index + direction
     if not (0 <= index < len(updated)) or not (0 <= target < len(updated)):
         return updated, index
 
     updated[index], updated[target] = updated[target], updated[index]
-    return updated, target
+    return renumber_edit_items(updated), target
 
 
 def reorder_edit_item(
@@ -107,8 +80,8 @@ def reorder_edit_item(
     from_index: int,
     to_index: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Move an edit item from from_index to to_index while preserving sticky ids."""
-    updated = _copy_edit_items(items)
+    """Move an edit item from from_index to to_index."""
+    updated = renumber_edit_items(items)
     if not updated or not (0 <= from_index < len(updated)):
         return updated, from_index
 
@@ -118,7 +91,7 @@ def reorder_edit_item(
 
     moved = updated.pop(from_index)
     updated.insert(clamped_to, moved)
-    return updated, clamped_to
+    return renumber_edit_items(updated), clamped_to
 
 
 def compute_drop_slot_from_y(pointer_y: float, row_bounds: list[tuple[float, float]]) -> int:
@@ -199,18 +172,18 @@ def merge_edit_items(
     items: list[dict[str, Any]],
     target_index: int,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Merge items[target_index + 1] into items[target_index] while preserving sticky ids."""
+    """Merge items[target_index + 1] into items[target_index]."""
     if target_index < 0 or target_index + 1 >= len(items):
         raise IndexError(f"Merge target index out of range: {target_index}")
 
-    updated = _copy_edit_items(items)
+    updated = renumber_edit_items(items)
     merged_text, cursor_pos = smart_join_texts(
         updated[target_index]["text"],
         updated[target_index + 1]["text"],
     )
     updated[target_index]["text"] = merged_text
     updated.pop(target_index + 1)
-    return updated, target_index, cursor_pos
+    return renumber_edit_items(updated), target_index, cursor_pos
 
 
 @dataclass(frozen=True)
@@ -228,7 +201,7 @@ class EditSnapshot:
         selected_row: int = -1,
         cursor_pos: int = 0,
     ) -> "EditSnapshot":
-        normalized = _copy_edit_items(items)
+        normalized = renumber_edit_items(items)
         if not normalized:
             return cls(items=(), selected_row=-1, cursor_pos=0)
         clamped_row = max(0, min(int(selected_row), len(normalized) - 1)) if selected_row >= 0 else -1
@@ -329,14 +302,13 @@ def append_edit_items(
     new_texts: Iterable[str],
     box_2d: Any = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Append non-empty text lines with sticky max(id)+1 ids and optional box_2d."""
+    """Append non-empty text lines with optional box_2d."""
     clean_lines = [str(t).strip() for t in new_texts if str(t).strip()]
-    base = _copy_edit_items(items)
+    base = renumber_edit_items(items)
     if not clean_lines:
         return base, -1
     first_new_idx = len(base)
-    next_id = next_edit_item_id(base)
     norm_box = normalize_box_2d(box_2d)
-    for offset, line in enumerate(clean_lines):
-        base.append(_make_edit_item(next_id + offset, line, norm_box))
+    for line in clean_lines:
+        base.append(_make_edit_item(len(base) + 1, line, norm_box))
     return base, first_new_idx

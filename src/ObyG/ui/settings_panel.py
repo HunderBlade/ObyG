@@ -31,7 +31,7 @@ from ObyG.core.config import (
     normalize_prompt_mode,
     save_config,
 )
-from ObyG.core.export import build_default_export_path
+from ObyG.core.export import build_default_export_path, folder_export_path
 from ObyG.core.gemini_client import (
     DEFAULT_FALLBACK_MODELS,
     ModelOption,
@@ -48,6 +48,7 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    EXPORT_CHOICES,
     FONT_FAMILY_UI,
     TEXT_MAIN,
     TEXT_MUTED,
@@ -197,38 +198,8 @@ class SettingsPanelMixin:
             font=(FONT_FAMILY_UI, 12),
             dropdown_font=(FONT_FAMILY_UI, 12),
         )
-        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=15, pady=(0, 10), sticky="ew")
+        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="ew")
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
-
-        self.check_use_marks = ctk.CTkCheckBox(
-            self.frame_options,
-            text="Đánh số khung (khung chữ chính xác hơn, kèm furigana; chỉ cho Manga JP / EN)",
-            font=(FONT_FAMILY_UI, 12),
-            text_color=TEXT_MAIN,
-            fg_color=BTN_PRIMARY,
-            hover_color=BTN_HOVER,
-            border_color=BORDER,
-            corner_radius=CORNER,
-            checkbox_width=18,
-            checkbox_height=18,
-        )
-        self.check_use_marks.grid(row=4, column=0, columnspan=3, padx=15, pady=(0, 6), sticky="w")
-        self.check_use_marks.select()
-
-        self.check_export_furigana = ctk.CTkCheckBox(
-            self.frame_options,
-            text="Xuất file .txt kèm furigana (漢字《かんじ》)",
-            font=(FONT_FAMILY_UI, 12),
-            text_color=TEXT_MAIN,
-            fg_color=BTN_PRIMARY,
-            hover_color=BTN_HOVER,
-            border_color=BORDER,
-            corner_radius=CORNER,
-            checkbox_width=18,
-            checkbox_height=18,
-        )
-        self.check_export_furigana.grid(row=5, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="w")
-
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
         self.frame_control.pack(fill="x", pady=(0, 15))
@@ -313,18 +284,10 @@ class SettingsPanelMixin:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
-        for name in ("check_use_marks", "check_export_furigana"):
-            check = self.__dict__.get(name)
-            if check is not None:
-                check.configure(state=state)
-
-    def _use_marks_selected(self) -> bool:
-        check = self.__dict__.get("check_use_marks")
-        return True if check is None else bool(check.get())
 
     def _export_furigana_selected(self) -> bool:
-        check = self.__dict__.get("check_export_furigana")
-        return False if check is None else bool(check.get())
+        choice = self.__dict__.get("seg_export")
+        return False if choice is None else choice.get() == EXPORT_CHOICES[1]
 
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
@@ -341,7 +304,6 @@ class SettingsPanelMixin:
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
-            use_marks=self._use_marks_selected(),
             export_furigana=self._export_furigana_selected(),
         )
 
@@ -463,12 +425,9 @@ class SettingsPanelMixin:
         self.sync_thinking_menu_for_model(saved_model)
         self.combo_threads.set(str(cfg.num_threads))
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[normalize_prompt_mode(cfg.prompt_mode)])
-        check = self.__dict__.get("check_use_marks")
-        if check is not None:
-            check.select() if cfg.use_marks else check.deselect()
-        export_check = self.__dict__.get("check_export_furigana")
-        if export_check is not None:
-            export_check.select() if cfg.export_furigana else export_check.deselect()
+        choice = self.__dict__.get("seg_export")
+        if choice is not None:
+            choice.set(EXPORT_CHOICES[1 if cfg.export_furigana else 0])
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 
@@ -480,7 +439,6 @@ class SettingsPanelMixin:
             model=self.combo_model.get().strip() or DEFAULT_MODEL,
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
-            use_marks=self._use_marks_selected(),
             export_furigana=self._export_furigana_selected(),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
@@ -574,6 +532,7 @@ class SettingsPanelMixin:
         self.ocr_results.clear()
         self.original_ocr_results.clear()
         self.output_file = build_default_export_path(self.image_files)
+        self.folder_output_path = folder_export_path(paths, self.image_files)
         self.saved_output_path = None
         self.active_checkpoint_file = None
         self.manual_zoom = False

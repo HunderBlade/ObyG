@@ -75,6 +75,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.pending_crop_canvas_rect: tuple[float, float, float, float] | None = None
         self.preview_meta: dict = {}
         self.saved_output_path: Path | None = None
+        self.folder_output_path: Path | None = None
         self.active_checkpoint_file: Path | None = None
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.is_loading_models = False

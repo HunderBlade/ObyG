@@ -69,7 +69,6 @@ class AppConfig:
     model: str = DEFAULT_MODEL
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
-    use_marks: bool = True
     export_furigana: bool = False
 
 
@@ -84,7 +83,6 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
-    use_marks: bool = True
     export_furigana: bool = False
 
 
@@ -200,7 +198,6 @@ def load_config(
         model=model,
         api_mode=api_mode,
         prompt_mode=prompt_mode,
-        use_marks=data.get("use_marks") is not False,
         export_furigana=data.get("export_furigana") is True,
     )
 
@@ -219,7 +216,6 @@ def save_config(
         "model": clean_model,
         "thinking_level": normalize_thinking_level(config.thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
-        "use_marks": bool(config.use_marks),
         "export_furigana": bool(config.export_furigana),
     }
     tmp_file = config_file.with_name(f"{config_file.name}.tmp")

@@ -49,7 +49,6 @@ class _DummyWorkflowHost(OcrWorkflowMixin):
             thinking_level="high",
             num_threads=1,
             prompt_mode=PROMPT_MODE_MANGA_JP_EN,
-            use_marks=True,
         )
 
     def log(self, msg: str) -> None:
@@ -176,7 +175,7 @@ class TestOcrWorkflowExportAndCheckpoint(unittest.TestCase):
             cp.write_text('{"version":1,"pages":{}}', encoding="utf-8")
 
             host = _DummyWorkflowHost([img], checkpoint_file=cp)
-            with patch("ObyG.ui.ocr_workflow.messagebox.askyesnocancel", return_value=False):
+            with patch("ObyG.ui.ocr_workflow.ask_choice", return_value="discard"):
                 host.cancel_editing()
 
             self.assertEqual(host.exit_calls, [True])
@@ -199,7 +198,7 @@ class TestOcrWorkflowExportAndCheckpoint(unittest.TestCase):
             host.batch_runner = SimpleNamespace(
                 stop=lambda: {0: SimpleNamespace(failed=False, items=[{"id": 1, "text": "Done page 1"}])}
             )
-            with patch("ObyG.ui.ocr_workflow.messagebox.askyesno", return_value=True):
+            with patch("ObyG.ui.ocr_workflow.ask_choice", return_value="stop"):
                 host.stop_and_review()
 
             self.assertTrue(cp.exists())
@@ -236,7 +235,6 @@ class TestCallGeminiAndSinglePageWorker(unittest.TestCase):
                 thinking_level="high",
                 num_threads=1,
                 prompt_mode=PROMPT_MODE_MANGA_JP_EN,
-                use_marks=True,
             )
             seen_prompts: list[str] = []
             answers = [SimpleNamespace(text="   "), SimpleNamespace(text='["Text《てきすと》"]')]
@@ -266,7 +264,6 @@ class TestCallGeminiAndSinglePageWorker(unittest.TestCase):
                 thinking_level="high",
                 num_threads=1,
                 prompt_mode=PROMPT_MODE_MANGA_VI,
-                use_marks=False,
             )
             vi_prompts: list[str] = []
 
@@ -335,7 +332,6 @@ class TestCallGeminiAndSinglePageWorker(unittest.TestCase):
                 model="gemini-3.5-flash-lite",
                 thinking_level="high",
                 num_threads=1,
-                use_marks=False,
             )
             host._cfg = cfg
 

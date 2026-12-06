@@ -1,0 +1,109 @@
+"""Box cases met on real pages, rebuilt as drawn pages."""
+
+import json
+import unittest
+
+from ObyG.core import set_of_mark as som
+
+from test_text_boxes import blank, draw_column as column, px, to_box_2d
+
+
+def mark_of(page, box: tuple) -> int:
+    """The number of the candidate lying on a drawn column."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return next(i + 1 for i, r in enumerate(page.rects) if r[0] <= cx <= r[2] and r[1] <= cy <= r[3])
+
+
+def item(text: str, box: tuple, columns: list) -> dict:
+    return {
+        "marks": sorted({m for marks, _ in columns for m in marks}),
+        "box_2d": to_box_2d(*box),
+        "text": text,
+        "columns": [{"marks": marks, "text": words} for marks, words in columns],
+        "sfx": False, "incidental": False, "ruby": [],
+    }
+
+
+def pixels(entry: dict) -> tuple:
+    return px(entry["box_2d"])
+
+
+class TestShiftedBoxLandsOnTheNeighbour(unittest.TestCase):
+    def test_an_item_keeps_its_own_number_when_its_box_lies_on_another_item(self) -> None:
+        img = blank()
+        right = column(img, 600, 200, 3)
+        left = column(img, 510, 230, 5)
+        page = som.find_columns(img)
+        a, b = mark_of(page, right), mark_of(page, left)
+        raw = json.dumps([
+            item("リリ！", (508, 205, 536, 395), [([a], "リリ！")]),        # box slid onto the left column
+            item("どうした？", (455, 225, 506, 400), [([b], "どうした？")]),
+        ])
+
+        items, _ = som.resolve_response(raw, page)
+
+        first, second = pixels(items[0]), pixels(items[1])
+        self.assertGreaterEqual(first[0], 590)
+        self.assertLessEqual(second[2], 545)
+
+
+class TestShiftedBoxLandsOnBlankPaper(unittest.TestCase):
+    def test_an_item_keeps_its_own_number_when_its_box_holds_no_ink(self) -> None:
+        img = blank()
+        right = column(img, 600, 200, 3)
+        left = column(img, 480, 230, 5)
+        page = som.find_columns(img)
+        a, b = mark_of(page, right), mark_of(page, left)
+        img[190:380, 552:554] = 0                        # a bubble edge under the box is ink, but no text
+        raw = json.dumps([
+            item("リリ！", (540, 205, 568, 330), [([a], "リリ！")]),
+            item("どうした？", (478, 230, 506, 365), [([b], "どうした？")]),
+        ])
+
+        items, _ = som.resolve_response(raw, page)
+
+        self.assertGreaterEqual(pixels(items[0])[0], 590)
+
+
+class TestTailOfAColumnOutsideTheBox(unittest.TestCase):
+    def test_marks_below_a_kept_mark_of_the_same_column_stay(self) -> None:
+        img = blank()
+        right = column(img, 560, 200, 4)
+        head = column(img, 500, 200, 3)
+        tail = column(img, 502, 340, 2, size=20)       # a missed glyph above it, and the box beside it
+        page = som.find_columns(img)
+        r, h, t = mark_of(page, right), mark_of(page, head), mark_of(page, tail)
+        self.assertNotEqual(h, t)
+        raw = json.dumps([
+            item("いや全然よくない!!", (535, 150, 600, 420), [([r], "いや全然"), ([h, t], "よくない!!")]),
+        ])
+
+        items, _ = som.resolve_response(raw, page)
+
+        self.assertGreaterEqual(pixels(items[0])[3], tail[3] - 3)
+
+
+class TestFaintStrokeDoesNotBlockTheSplit(unittest.TestCase):
+    def test_two_staggered_groups_split_although_a_stray_stroke_was_named(self) -> None:
+        img = blank()
+        upper = [column(img, x, 200, 5) for x in (700, 660, 620, 580)]
+        lower = [column(img, x, 300, 4) for x in (510, 470, 430, 390)]
+        for k in range(60):                              # a thin slanted line, as of a drawn cheek
+            img[340 + k, 350 - k // 2:352 - k // 2] = 0
+        page = som.find_columns(img)
+        marks = [mark_of(page, c) for c in upper + lower]
+        stroke = next(i + 1 for i, r in enumerate(page.rects) if r[2] <= 360 and r[0] >= 310)
+        words = ["つまりまず", "リリのいる", "ところでの", "勉強すれば", "寂しくも", "ないしね", "勉強もだ", "できるよ"]
+        columns = [([m], w) for m, w in zip(marks, words)]
+        columns[2] = ([marks[0]], words[2])              # numbers reused, as the model does
+        columns[7] = ([marks[7], stroke], words[7])
+        raw = json.dumps([item("".join(words), (320, 200, 724, 412), columns)])
+
+        items, _ = som.resolve_response(raw, page)
+
+        self.assertEqual([i["text"] for i in items], ["".join(words[:4]), "".join(words[4:])])
+        self.assertGreaterEqual(pixels(items[1])[0], 380)
+
+
+if __name__ == "__main__":
+    unittest.main()
