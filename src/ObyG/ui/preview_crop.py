@@ -31,6 +31,7 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    resolve_color,
 )
 
 OVERLAY_REFRESH_DEBOUNCE_MS = 35
@@ -116,7 +117,7 @@ class PreviewCropMixin:
         self.canvas_frame.grid_rowconfigure(0, weight=1)
         self.canvas_frame.grid_columnconfigure(0, weight=1)
 
-        self.img_canvas = tk.Canvas(self.canvas_frame, bg=BG_INPUT, highlightthickness=0)
+        self.img_canvas = tk.Canvas(self.canvas_frame, bg=resolve_color(BG_INPUT), highlightthickness=0)
         self.img_canvas.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
 
         self.vbar = ctk.CTkScrollbar(self.canvas_frame, orientation="vertical", command=self.img_canvas.yview, fg_color="transparent", button_color=BORDER, button_hover_color=BTN_HOVER)
@@ -128,7 +129,7 @@ class PreviewCropMixin:
             yscrollcommand=lambda *view: (self.vbar.set(*view), self._on_view_changed()),
             xscrollcommand=lambda *view: (self.hbar.set(*view), self._on_view_changed()),
         )
-        self.img_canvas.create_text(250, 300, text="Kéo thả ảnh hoặc thư mục vào đây", fill=TEXT_MUTED, font=(FONT_FAMILY_UI, 13), tags="placeholder")
+        self.img_canvas.create_text(250, 300, text="Kéo thả ảnh hoặc thư mục vào đây", fill=resolve_color(TEXT_MUTED), font=(FONT_FAMILY_UI, 13), tags="placeholder")
         self.img_canvas.bind("<Configure>", self._on_canvas_resize)
         self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
         self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
@@ -432,7 +433,7 @@ class PreviewCropMixin:
             self.img_canvas.delete("all")
             self.img_canvas.create_text(
                 max(220, self.img_canvas.winfo_width() // 2), max(250, self.img_canvas.winfo_height() // 2),
-                text="Error loading image", fill=TEXT_MUTED, font=("Segoe UI", 12), tags="placeholder",
+                text="Error loading image", fill=resolve_color(TEXT_MUTED), font=("Segoe UI", 12), tags="placeholder",
             )
             self.preview_meta = {}
             self._preview_base_pil = None
@@ -765,7 +766,7 @@ class PreviewCropMixin:
         cy = self.img_canvas.canvasy(event.y)
         self.crop_start_xy = (cx, cy)
         self.crop_rect_id = self.img_canvas.create_rectangle(
-            cx, cy, cx, cy, outline=BTN_PRIMARY, width=2, dash=(4, 2)
+            cx, cy, cx, cy, outline=resolve_color(BTN_PRIMARY), width=2, dash=(4, 2)
         )
 
     def _on_canvas_crop_motion(self, event) -> None:

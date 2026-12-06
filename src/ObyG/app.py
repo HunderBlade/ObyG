@@ -8,6 +8,7 @@ import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from ObyG.core.batch_runner import OcrBatchRunner
+from ObyG.core.config import DEFAULT_THEME
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
 from ObyG.core.updater import is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
@@ -81,6 +82,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.is_loading_models = False
         self.is_checking_update = False
         self.is_downloading_update = False
+        self.theme_mode = DEFAULT_THEME
 
         self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
         self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")

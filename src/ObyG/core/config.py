@@ -31,6 +31,10 @@ PROMPT_MODE_LABELS = {
     PROMPT_MODE_MANGA_VI: "Manga Tiếng Việt (VI)",
 }
 PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
+THEME_DARK = "dark"
+THEME_LIGHT = "light"
+THEME_OPTIONS = (THEME_DARK, THEME_LIGHT)
+DEFAULT_THEME = THEME_DARK
 THREAD_OPTIONS = ("1", "2", "3", "4")
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
@@ -70,6 +74,7 @@ class AppConfig:
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
     export_furigana: bool = False
+    theme: str = DEFAULT_THEME
 
 
 @dataclass(frozen=True)
@@ -128,6 +133,13 @@ def normalize_prompt_mode(value: Any) -> str:
         ):
             return PROMPT_MODE_MANGA_VI
     return DEFAULT_PROMPT_MODE
+
+
+def normalize_theme(value: Any) -> str:
+    """Return a valid theme mode ('dark' or 'light'), defaulting to 'dark'."""
+    if isinstance(value, str) and value.strip().lower() == THEME_LIGHT:
+        return THEME_LIGHT
+    return DEFAULT_THEME
 
 
 def normalize_num_threads(value: Any) -> int:
@@ -198,6 +210,7 @@ def load_config(
         api_mode=api_mode,
         prompt_mode=prompt_mode,
         export_furigana=data.get("export_furigana") is True,
+        theme=normalize_theme(data.get("theme")),
     )
 
 
@@ -216,6 +229,7 @@ def save_config(
         "thinking_level": normalize_thinking_level(config.thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
         "export_furigana": bool(config.export_furigana),
+        "theme": normalize_theme(config.theme),
     }
     tmp_file = config_file.with_name(f"{config_file.name}.tmp")
     try:

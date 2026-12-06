@@ -16,15 +16,17 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     ROW_SELECTED,
+    RUBY_SELECTION_FILL,
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
     menu_style,
+    resolve_color,
 )
 
 RUBY_FAMILY = "Yu Gothic UI"
 READING_SIZE = 10
-SELECTION_FILL = "#2B6A7A"
+SELECTION_FILL = RUBY_SELECTION_FILL
 
 
 def selected_text(units: list, first: int, last: int, furigana: bool = True) -> str:
@@ -116,7 +118,7 @@ class RubyViewMixin:
     def _show_ruby_view(self) -> None:
         table = self.scroll_list._parent_canvas
         if self.__dict__.get("ruby_canvas") is None:
-            self.ruby_canvas = tk.Canvas(self.frame_edit, bg=BG_INPUT, highlightthickness=0, cursor="xterm")
+            self.ruby_canvas = tk.Canvas(self.frame_edit, bg=resolve_color(BG_INPUT), highlightthickness=0, cursor="xterm")
             for sequence, handler in (
                 ("<Configure>", lambda e: self.refresh_ruby_view()),
                 ("<Button-1>", self._on_ruby_click),
@@ -202,10 +204,10 @@ class RubyViewMixin:
             selected = index == self.selected_row_index
             if selected:
                 canvas.create_rectangle(
-                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=ROW_SELECTED)
+                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=resolve_color(ROW_SELECTED))
             canvas.create_text(
                 frame.winfo_x() + label.winfo_x() + label.winfo_width() / 2, top + label.winfo_y() + label.winfo_height() / 2,
-                text=label.cget("text"), fill=TEXT_MAIN, font=number, tags="number")
+                text=label.cget("text"), fill=resolve_color(TEXT_MAIN), font=number, tags="number")
             x1, y1 = frame.winfo_x() + label.winfo_x(), top + label.winfo_y()
             self._ruby_numbers.append((x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height()))
             text = str(item.get("text", ""))
@@ -214,11 +216,11 @@ class RubyViewMixin:
             middle = top + entry.winfo_y() + inner.winfo_y() + inner.winfo_height() / 2
             half = int(canvas.tk.call("font", "metrics", base, "-linespace")) / 2
             for x, unit_width, chunk, ruby in place_units(text, measure):
-                canvas.create_text(left + x, middle, text=chunk, anchor="w", fill=TEXT_MAIN, font=base, tags="rubytext")
+                canvas.create_text(left + x, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
                 if ruby:
                     canvas.create_text(
                         left + x + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
-                        fill=TEXT_MAIN if selected else TEXT_MUTED, font=reading_font, tags="rubytext")
+                        fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
                 self._ruby_units.append((index, (left + x, top, left + x + unit_width, bottom), chunk, ruby))
             self._ruby_rows.append((top, bottom))
         self._ruby_fonts = [reading_font]  # keep the Tk font alive while the canvas uses it
@@ -257,7 +259,7 @@ class RubyViewMixin:
         canvas = self.ruby_canvas
         canvas.delete("hover")
         if self._ruby_hover >= 0:
-            canvas.create_rectangle(*boxes[index], fill=BTN_HOVER, width=0, tags="hover")
+            canvas.create_rectangle(*boxes[index], fill=resolve_color(BTN_HOVER), width=0, tags="hover")
             canvas.tag_raise("number")
         canvas.configure(cursor="hand2" if self._ruby_hover >= 0 else "xterm")
 
@@ -299,7 +301,7 @@ class RubyViewMixin:
         slot, source = state.get("target_slot", -1), state.get("source_idx", -1)
         if rows and 0 <= slot <= len(rows) and slot not in (source, source + 1):
             y = rows[slot][0] if slot < len(rows) else rows[-1][1]
-            canvas.create_line(0, y, canvas.winfo_width(), y, fill=TEXT_MAIN, width=2, tags="drop")
+            canvas.create_line(0, y, canvas.winfo_width(), y, fill=resolve_color(TEXT_MAIN), width=2, tags="drop")
 
     def _on_ruby_release(self, event) -> None:
         row, self._ruby_dragged = self.__dict__.get("_ruby_dragged"), None
@@ -316,7 +318,7 @@ class RubyViewMixin:
         if not chosen:
             return
         for _, box, _, _ in self.__dict__.get("_ruby_units", [])[min(chosen):max(chosen) + 1]:
-            canvas.create_rectangle(*box, fill=SELECTION_FILL, width=0, tags="selection")
+            canvas.create_rectangle(*box, fill=resolve_color(SELECTION_FILL), width=0, tags="selection")
         canvas.tag_raise("rubytext")
 
     def select_all_ruby(self, _event=None) -> str:

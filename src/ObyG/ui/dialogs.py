@@ -21,6 +21,7 @@ from ObyG.ui.theme import (
     FONT_CAPTION,
     TEXT_MAIN,
     TEXT_ON_ACCENT,
+    resolve_color,
 )
 
 
@@ -94,7 +95,7 @@ class HoverTip:
             window = self._window = tk.Toplevel(self.widget)
             window.withdraw()
             window.overrideredirect(True)
-            window.configure(bg=BORDER)
+            window.configure(bg=resolve_color(BORDER))
             ctk.CTkLabel(
                 window, text=self.text, justify="left", fg_color=BG_PANEL, text_color=TEXT_MAIN, corner_radius=CORNER_SM,
                 font=FONT_CAPTION, padx=10, pady=6,

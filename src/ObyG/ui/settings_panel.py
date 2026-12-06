@@ -17,11 +17,14 @@ from ObyG.core.config import (
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
     DEFAULT_PROMPT_MODE,
+    DEFAULT_THEME,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
     RuntimeBatchConfig,
+    THEME_DARK,
+    THEME_LIGHT,
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     THREAD_OPTIONS,
@@ -29,6 +32,7 @@ from ObyG.core.config import (
     normalize_api_mode,
     normalize_num_threads,
     normalize_prompt_mode,
+    normalize_theme,
     save_config,
 )
 from ObyG.core.export import build_default_export_path, folder_export_path
@@ -39,6 +43,7 @@ from ObyG.core.gemini_client import (
     fetch_available_models,
 )
 from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
+from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -58,17 +63,16 @@ from ObyG.ui.theme import (
     FONT_MONO,
     FONT_SECTION,
     FONT_TITLE,
+    LOG_COLOR_ERROR,
+    LOG_COLOR_MUTED,
+    LOG_COLOR_SUCCESS,
+    LOG_COLOR_WARN,
     STATUS_WARN,
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    resolve_color,
 )
-
-
-LOG_COLOR_SUCCESS = "#4ade80"
-LOG_COLOR_WARN = "#facc15"
-LOG_COLOR_ERROR = "#f87171"
-LOG_COLOR_MUTED = "#94a3b8"
 
 
 def classify_log_level(message: str) -> str:
@@ -117,6 +121,22 @@ class SettingsPanelMixin:
             command=lambda: self.check_updates_async(manual=True),
         )
         self.btn_check_update.pack(side="right")
+        self.btn_theme = ctk.CTkButton(
+            self.frame_setup_header,
+            text="☀ Sáng",
+            width=84,
+            height=28,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.toggle_theme,
+        )
+        self.btn_theme.pack(side="right", padx=(0, 6))
+        HoverTip(self.btn_theme, "Chuyển giao diện Sáng / Tối")
 
         self.frame_api = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
         self.frame_api.pack(fill="x", pady=(0, 12))
@@ -132,6 +152,10 @@ class SettingsPanelMixin:
             fg_color=BG_INPUT,
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
             corner_radius=CORNER,
             font=FONT_CAPTION,
             dropdown_font=FONT_CAPTION,
@@ -172,6 +196,10 @@ class SettingsPanelMixin:
             fg_color=BG_INPUT,
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
             corner_radius=CORNER,
             font=FONT_BODY,
             dropdown_font=FONT_BODY,
@@ -183,16 +211,18 @@ class SettingsPanelMixin:
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=6, pady=(12, 4), sticky="w")
         self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
-                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
-                                                font=FONT_BODY, dropdown_font=FONT_BODY)
+                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
+                                                text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
+                                                corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
         self.combo_thinking.grid(row=1, column=1, padx=6, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(6, 16), pady=(12, 4), sticky="w")
         self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
-                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
-                                               font=FONT_BODY, dropdown_font=FONT_BODY)
+                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
+                                               text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
+                                               corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
         self.combo_threads.grid(row=1, column=2, padx=(6, 16), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
@@ -204,6 +234,10 @@ class SettingsPanelMixin:
             fg_color=BG_INPUT,
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
             corner_radius=CORNER,
             font=FONT_BODY,
             dropdown_font=FONT_BODY,
@@ -437,6 +471,7 @@ class SettingsPanelMixin:
         choice = self.__dict__.get("seg_export")
         if choice is not None:
             choice.set(EXPORT_CHOICES[1 if cfg.export_furigana else 0])
+        self.apply_theme(cfg.theme, persist=False)
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 
@@ -449,19 +484,58 @@ class SettingsPanelMixin:
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             export_furigana=self._export_furigana_selected(),
+            theme=normalize_theme(getattr(self, "theme_mode", DEFAULT_THEME)),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
+
+    def apply_theme(self, mode: str, persist: bool = False) -> None:
+        target = normalize_theme(mode)
+        self.theme_mode = target
+        ctk.set_appearance_mode("Light" if target == THEME_LIGHT else "Dark")
+        if hasattr(self, "btn_theme"):
+            self.btn_theme.configure(text="🌙 Tối" if target == THEME_LIGHT else "☀ Sáng")
+        img_canvas = getattr(self, "img_canvas", None)
+        if img_canvas is not None:
+            try:
+                img_canvas.configure(bg=resolve_color(BG_INPUT, target))
+                img_canvas.itemconfigure("placeholder", fill=resolve_color(TEXT_MUTED, target))
+            except (tk.TclError, AttributeError):
+                pass
+        self._configure_log_tags()
+        ruby_canvas = self.__dict__.get("ruby_canvas")
+        if ruby_canvas is not None:
+            try:
+                ruby_canvas.configure(bg=resolve_color(BG_INPUT, target))
+                if self.__dict__.get("ruby_view_visible"):
+                    self.refresh_ruby_view()
+            except (tk.TclError, AttributeError):
+                pass
+        indicator = getattr(self, "_drag_indicator", None)
+        if indicator is not None:
+            try:
+                if indicator.winfo_exists():
+                    indicator.configure(bg=resolve_color(BTN_PRIMARY, target))
+            except (tk.TclError, AttributeError):
+                pass
+        if persist:
+            self.save_settings()
+
+    def toggle_theme(self) -> None:
+        current = getattr(self, "theme_mode", DEFAULT_THEME)
+        next_mode = THEME_LIGHT if current == THEME_DARK else THEME_DARK
+        self.apply_theme(next_mode, persist=True)
 
     def _configure_log_tags(self) -> None:
         inner = getattr(self.textbox, "_textbox", None)
         if inner is None:
             return
+        mode = getattr(self, "theme_mode", None)
         try:
-            inner.tag_configure("success", foreground=LOG_COLOR_SUCCESS)
-            inner.tag_configure("warn", foreground=LOG_COLOR_WARN)
-            inner.tag_configure("error", foreground=LOG_COLOR_ERROR)
-            inner.tag_configure("muted", foreground=LOG_COLOR_MUTED)
-            inner.tag_configure("info", foreground=TEXT_MAIN)
+            inner.tag_configure("success", foreground=resolve_color(LOG_COLOR_SUCCESS, mode))
+            inner.tag_configure("warn", foreground=resolve_color(LOG_COLOR_WARN, mode))
+            inner.tag_configure("error", foreground=resolve_color(LOG_COLOR_ERROR, mode))
+            inner.tag_configure("muted", foreground=resolve_color(LOG_COLOR_MUTED, mode))
+            inner.tag_configure("info", foreground=resolve_color(TEXT_MAIN, mode))
         except (tk.TclError, AttributeError):
             pass
 

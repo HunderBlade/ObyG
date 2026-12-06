@@ -21,6 +21,7 @@ from ObyG.ui.theme import (
     FONT_FAMILY_UI,
     TEXT_MAIN,
     TEXT_ON_ACCENT,
+    resolve_color,
 )
 
 PICKER_COLUMNS = 5
@@ -78,7 +79,7 @@ class PagePickerMixin:
         popup = tk.Toplevel(self)
         popup.withdraw()
         popup.overrideredirect(True)
-        popup.configure(bg=BORDER)
+        popup.configure(bg=resolve_color(BORDER))
         self._page_menu = popup
         body = ctk.CTkFrame(popup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL)
         body.pack(padx=1, pady=1)

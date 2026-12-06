@@ -1,18 +1,24 @@
 """Pure UI theme color, font, and layout constants for ObyG."""
 
-BG_MAIN = "#0B132B"
-BG_PANEL = "#1C2541"
-BG_INPUT = "#070D1F"
-BORDER = "#3A506B"
-TEXT_MAIN = "#EDF2F7"
-TEXT_MUTED = "#9DB2CE"
-TEXT_ON_ACCENT = "#0B132B"
-BTN_IDLE = "#263554"
-BTN_HOVER = "#3A506B"
-ROW_SELECTED = "#3A506B"
-BTN_PRIMARY = "#5BC0BE"
-BTN_PR_HOVER = "#73D0CE"
-STATUS_WARN = "#FACC15"
+BG_MAIN = ("#F9F7F7", "#0B132B")
+BG_PANEL = ("#DBE2EF", "#1C2541")
+BG_INPUT = ("#F9F7F7", "#070D1F")
+BORDER = ("#B8C7DF", "#3A506B")
+TEXT_MAIN = ("#112D4E", "#EDF2F7")
+TEXT_MUTED = ("#3E5472", "#9DB2CE")
+TEXT_ON_ACCENT = ("#F9F7F7", "#0B132B")
+BTN_IDLE = ("#C9D6EA", "#263554")
+BTN_HOVER = ("#B4C6E0", "#3A506B")
+ROW_SELECTED = ("#C5D7EE", "#3A506B")
+BTN_PRIMARY = ("#3F72AF", "#5BC0BE")
+BTN_PR_HOVER = ("#112D4E", "#73D0CE")
+STATUS_WARN = ("#B45309", "#FACC15")
+
+LOG_COLOR_SUCCESS = ("#15803D", "#4ade80")
+LOG_COLOR_WARN = ("#B45309", "#facc15")
+LOG_COLOR_ERROR = ("#B91C1C", "#f87171")
+LOG_COLOR_MUTED = ("#3E5472", "#94a3b8")
+RUBY_SELECTION_FILL = ("#9BC0E6", "#2B6A7A")
 
 CORNER_PANEL = 10
 CORNER = 6
@@ -35,6 +41,26 @@ RUBY_STRIP = 11   # room every edit row keeps above its text, so showing furigan
 FONT_MENU_SIZE = 13
 
 
+def current_theme_mode() -> str:
+    """Return the active CustomTkinter appearance mode ('light' or 'dark')."""
+    try:
+        import customtkinter as ctk
+
+        if str(ctk.get_appearance_mode()).strip().lower() == "light":
+            return "light"
+    except Exception:
+        pass
+    return "dark"
+
+
+def resolve_color(color: str | tuple[str, str], mode: str | None = None) -> str:
+    """Resolve a (light, dark) color tuple or hex string to a single Tk hex color."""
+    if isinstance(color, (tuple, list)) and len(color) == 2:
+        active = (mode or current_theme_mode()).strip().lower()
+        return str(color[0] if active == "light" else color[1])
+    return str(color)
+
+
 def menu_style(widget=None) -> dict:
     """tk.Menu options: app colors and a readable font scaled by CustomTkinter's DPI/window scaling."""
     scaling = 1.0
@@ -45,13 +71,16 @@ def menu_style(widget=None) -> dict:
             scaling = float(ctk.ScalingTracker.get_widget_scaling(widget))
         except Exception:
             scaling = 1.0
+    bg = resolve_color(BG_INPUT)
+    fg = resolve_color(TEXT_MAIN)
+    hover = resolve_color(BTN_HOVER)
     return {
         "tearoff": 0,
         # negative size = pixels, the same unit CustomTkinter uses for its scaled fonts
         "font": (FONT_FAMILY_UI, -max(FONT_MENU_SIZE, int(round(FONT_MENU_SIZE * scaling)))),
-        "bg": BG_INPUT,
-        "fg": TEXT_MAIN,
-        "activebackground": BTN_HOVER,
-        "activeforeground": TEXT_MAIN,
+        "bg": bg,
+        "fg": fg,
+        "activebackground": hover,
+        "activeforeground": fg,
         "borderwidth": 1,
     }

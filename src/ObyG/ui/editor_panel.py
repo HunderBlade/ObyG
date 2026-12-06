@@ -52,6 +52,7 @@ from ObyG.ui.theme import (
     TEXT_MUTED,
     TEXT_ON_ACCENT,
     menu_style,
+    resolve_color,
 )
 
 
@@ -580,7 +581,7 @@ class EditorPanelMixin:
         if scroll_list is None:
             return None
         try:
-            indicator = tk.Frame(scroll_list, bg=BTN_PRIMARY, height=3, bd=0, highlightthickness=0)
+            indicator = tk.Frame(scroll_list, bg=resolve_color(BTN_PRIMARY), height=3, bd=0, highlightthickness=0)
             self._drag_indicator = indicator
             return indicator
         except (tk.TclError, AttributeError):
