@@ -382,6 +382,21 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertTrue(is_fatal_api_error(RuntimeError("403 Forbidden")))
         self.assertTrue(is_fatal_api_error(RuntimeError("Error: 400 Bad Request")))
 
+    def test_format_friendly_api_error_treats_timeout_with_400_or_404_as_network_error(self) -> None:
+        from ObyG.core.gemini_client import format_friendly_api_error
+
+        self.assertEqual(
+            format_friendly_api_error(RuntimeError("Request timed out after 400ms")),
+            "Lỗi kết nối mạng / Timeout",
+        )
+        self.assertEqual(
+            format_friendly_api_error(RuntimeError("Connection reset (req-404)")),
+            "Lỗi kết nối mạng / Timeout",
+        )
+        self.assertIn("400", format_friendly_api_error(RuntimeError("HTTP 400 Bad Request")))
+        self.assertIn("404", format_friendly_api_error(RuntimeError("HTTP 404 Not Found")))
+        self.assertIn("401/403", format_friendly_api_error(RuntimeError("HTTP 403 Forbidden")))
+
     def test_som_types_consolidates_dot_regex_without_any_dots(self) -> None:
         self.assertTrue(hasattr(som_types, "_HAS_DOTS"))
         self.assertFalse(hasattr(som_types, "_ANY_DOTS"))

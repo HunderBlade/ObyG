@@ -147,22 +147,23 @@ def format_friendly_api_error(exc: Exception | str, api_key: str = "") -> str:
     """Format API or network exceptions into concise, redacted Vietnamese messages."""
     sanitized = _sanitize_error_message(exc, api_key).strip()
     lower = sanitized.lower()
+    http_match = _FATAL_HTTP_STATUS_RE.search(sanitized.upper())
+    http_code = http_match.group(1) if http_match else ""
 
     if "503" in lower or "unavailable" in lower or "high demand" in lower or "overloaded" in lower:
         return "503 Máy chủ Gemini đang quá tải tạm thời"
     if "429" in lower or "resource_exhausted" in lower or "rate limit" in lower or "quota" in lower:
         return "429 Vượt giới hạn tốc độ / hạn mức (Rate limit)"
     if (
-        "401" in lower
-        or "403" in lower
+        http_code in ("401", "403")
         or "api_key_invalid" in lower
         or "permission_denied" in lower
         or "unauthenticated" in lower
     ):
         return "401/403 API Key không hợp lệ hoặc bị từ chối quyền"
-    if "404" in lower or "not_found" in lower:
+    if http_code == "404" or "not_found" in lower:
         return "404 Model không tồn tại hoặc không khả dụng"
-    if "400" in lower or "invalid_argument" in lower:
+    if http_code == "400" or "invalid_argument" in lower:
         return "400 Yêu cầu không hợp lệ (kiểm tra Model / Thinking Level / Chế độ API)"
     if (
         "timeout" in lower

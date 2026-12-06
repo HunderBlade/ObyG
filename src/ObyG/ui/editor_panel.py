@@ -1066,6 +1066,8 @@ class EditorPanelMixin:
     def reset_page_text(self):
         self._flush_typing_snapshot()
         restored = copy.deepcopy(self.original_ocr_results.get(self.current_img_index, []))
+        if hasattr(self, "_take_furigana"):
+            restored = self._take_furigana(self.current_img_index, restored, replace=True)
         self.ocr_results[self.current_img_index] = renumber_edit_items(restored)
         self.populate_edit_table(self.current_img_index)
         self._record_structural_snapshot()

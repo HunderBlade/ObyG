@@ -45,7 +45,6 @@ from ObyG.core.image_utils import (
     prepare_cropped_image_bytes,
     prepare_image_bytes,
 )
-from ObyG.core.furigana import strip_ruby
 from ObyG.ui.notify import notify_if_away
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
 from ObyG.core.text_boxes import refine_boxes_with_ink
@@ -367,9 +366,6 @@ class OcrWorkflowMixin:
         if hasattr(self, "_take_furigana"):
             for page in list(self.__dict__.get("ocr_results", {})):
                 self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
-            originals = self.__dict__.get("original_ocr_results", {})
-            for page in list(originals):
-                originals[page] = [{**item, "text": strip_ruby(str(item.get("text", "")))} for item in originals[page]]
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
         if hasattr(self, "_sync_overlay_toggle_button"):

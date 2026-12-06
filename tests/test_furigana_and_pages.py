@@ -126,5 +126,42 @@ class TestColumnListQuirks(unittest.TestCase):
         self.assertIs(som._columns_in_text_order(columns, "するべきなのはでは？"), columns)
 
 
+class TestResetAllPreservesOriginalFurigana(unittest.TestCase):
+    def test_reset_after_reocr_restores_original_or_clears_new_furigana(self) -> None:
+        from ObyG.ui.editor_panel import EditorPanelMixin
+        from ObyG.ui.ruby_view import RubyViewMixin
+
+        class _ResetHost(EditorPanelMixin, RubyViewMixin):
+            def __init__(self, orig_items: list[dict]) -> None:
+                self.current_img_index = 0
+                self.is_edit_mode = True
+                self.original_ocr_results = {0: [dict(it) for it in orig_items]}
+                self.ocr_results = {0: self._take_furigana(0, orig_items)}
+                self.edit_rows = []
+                self.selected_row_index = -1
+                self.populated: list[int] = []
+
+            def _flush_typing_snapshot(self) -> None:
+                pass
+
+            def populate_edit_table(self, index: int, select_default: bool = True) -> None:
+                self.populated.append(index)
+
+            def _record_structural_snapshot(self) -> None:
+                pass
+
+        host = _ResetHost([{"id": 1, "text": "学校《がっこう》に行く"}])
+        host.ocr_results[0] = host._take_furigana(0, [{"id": 1, "text": "先生《せんせい》"}], replace=True)
+        host.reset_page_text()
+        self.assertEqual(host.ocr_results[0][0]["text"], "学校に行く")
+        self.assertEqual(host._with_furigana(0, host.ocr_results[0])[0]["text"], "学校《がっこう》に行く")
+
+        plain_host = _ResetHost([{"id": 1, "text": "ただの文"}])
+        plain_host.ocr_results[0] = plain_host._take_furigana(0, [{"id": 1, "text": "漢字《かんじ》"}], replace=True)
+        plain_host.reset_page_text()
+        self.assertEqual(plain_host.ocr_results[0][0]["text"], "ただの文")
+        self.assertEqual(plain_host._with_furigana(0, plain_host.ocr_results[0])[0]["text"], "ただの文")
+
+
 if __name__ == "__main__":
     unittest.main()
