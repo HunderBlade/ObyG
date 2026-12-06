@@ -447,6 +447,45 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
             self.assertTrue(runner.wait(timeout=5.0))
             self.assertTrue(cp_file.exists())
 
+    def test_pause_does_not_wait_for_slow_checkpoint_write(self) -> None:
+        from unittest.mock import patch
+
+        threading_mod = __import__("threading")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = [root / "p1.png", root / "p2.png"]
+            for p in images:
+                p.write_bytes(b"img")
+            cp_file = root / "cp.json"
+            writing = threading_mod.Event()
+            release_write = threading_mod.Event()
+
+            def slow_save(_cp, _pages, on_error=None):
+                writing.set()
+                release_write.wait(timeout=5.0)
+                return True
+
+            cfg = RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1)
+            runner = OcrBatchRunner(
+                images,
+                cfg,
+                ocr_page_fn=lambda p, _c: [{"id": 1, "text": p.stem}],
+                checkpoint_file=cp_file,
+                request_delay=0.0,
+                sleep_slice=0.005,
+                clear_on_complete=False,
+            )
+            with patch("ObyG.core.batch_runner.save_checkpoint", side_effect=slow_save):
+                runner.start()
+                self.assertTrue(writing.wait(timeout=5.0))
+                t0 = time.perf_counter()
+                runner.pause()
+                elapsed = time.perf_counter() - t0
+                release_write.set()
+                runner.resume(cfg)
+                self.assertTrue(runner.wait(timeout=5.0))
+            self.assertLess(elapsed, 0.2)
+
 
 if __name__ == "__main__":
     unittest.main()

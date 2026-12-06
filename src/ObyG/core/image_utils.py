@@ -75,10 +75,11 @@ def build_page_checkpoint_keys(image_files: Sequence[Path]) -> list[str]:
 
 def collect_image_files(paths: Iterable[str | Path]) -> list[Path]:
     """Collect supported images from files/folders in a single case-insensitive pass, naturally sorted."""
+    path_list = list(paths)
     collected: list[Path] = []
     seen: set[Path] = set()
     dir_roots: list[Path] = []
-    for raw_path in paths:
+    for raw_path in path_list:
         path = Path(raw_path)
         if path.is_dir():
             dir_roots.append(path)
@@ -91,7 +92,7 @@ def collect_image_files(paths: Iterable[str | Path]) -> list[Path]:
             collected.append(path)
     if not collected:
         return []
-    if len(dir_roots) == 1 and len(list(paths)) == 1:
+    if len(dir_roots) == 1 and len(path_list) == 1:
         sort_root = dir_roots[0]
     else:
         sort_root = common_image_root(collected)

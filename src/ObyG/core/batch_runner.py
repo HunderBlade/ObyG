@@ -139,6 +139,9 @@ class OcrBatchRunner:
         self._max_page_retries = max(0, int(max_page_retries))
 
         self._lock = threading.Lock()
+        self._checkpoint_lock = threading.Lock()
+        self._checkpoint_done = threading.Condition()
+        self._pending_checkpoint_writes = 0
         self._pause_event = threading.Event()
         self._pause_event.set()
         self._done_event = threading.Event()
@@ -264,7 +267,8 @@ class OcrBatchRunner:
 
         if pending_count == 0:
             if self._checkpoint_file is not None and self._clear_on_complete:
-                clear_checkpoint(self._checkpoint_file, on_error=self._log)
+                with self._checkpoint_lock:
+                    clear_checkpoint(self._checkpoint_file, on_error=self._log)
             self._done_event.set()
             if self._on_complete is not None:
                 self._on_complete(dict(self._results))
@@ -434,6 +438,7 @@ class OcrBatchRunner:
                 completed_now = 0
                 active_now = 0
                 has_more_pending = False
+                cp_pages: dict[str, list[dict[str, Any]]] | None = None
 
                 with self._lock:
                     self._in_flight_count -= 1
@@ -447,15 +452,27 @@ class OcrBatchRunner:
                     session_done = self._completed_in_session
                     has_more_pending = len(self._pending) > 0
                     active_now = min(self._desired_workers, self._live_workers)
-                    if self._checkpoint_file is not None:
-                        # skipped pages stay out of the checkpoint so a resume tries them again
-                        cp_pages = {res.filename: res.items for res in self._results.values() if not res.failed}
-                        save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log_checkpoint_error)
                     if self._completed_count == self._total and not self._finished_notified:
                         self._finished_notified = True
                         is_batch_done = True
                         complete_cb = self._on_complete
                         results_snapshot = dict(self._results)
+                    if self._checkpoint_file is not None and not (
+                        is_batch_done and self._clear_on_complete and not any(r.failed for r in self._results.values())
+                    ):
+                        # skipped pages stay out of the checkpoint so a resume tries them again
+                        cp_pages = {res.filename: res.items for res in self._results.values() if not res.failed}
+                        with self._checkpoint_done:
+                            self._pending_checkpoint_writes += 1
+
+                if cp_pages is not None and self._checkpoint_file is not None:
+                    try:
+                        with self._checkpoint_lock:
+                            save_checkpoint(self._checkpoint_file, cp_pages, on_error=self._log_checkpoint_error)
+                    finally:
+                        with self._checkpoint_done:
+                            self._pending_checkpoint_writes -= 1
+                            self._checkpoint_done.notify_all()
 
                 if self._on_page_completed is not None:
                     self._on_page_completed(result)
@@ -504,7 +521,10 @@ class OcrBatchRunner:
                             self._log(f"❌ Trang lỗi cần Re-OCR thủ công ({len(failed_names)}): {', '.join(failed_names)}")
                     any_failed = any(r.failed for r in (results_snapshot or {}).values())
                     if self._checkpoint_file is not None and self._clear_on_complete and not any_failed:
-                        clear_checkpoint(self._checkpoint_file, on_error=self._log)
+                        with self._checkpoint_done:
+                            self._checkpoint_done.wait_for(lambda: self._pending_checkpoint_writes == 0)
+                        with self._checkpoint_lock:
+                            clear_checkpoint(self._checkpoint_file, on_error=self._log)
                     if complete_cb is not None and results_snapshot is not None:
                         complete_cb(results_snapshot)
                     self._done_event.set()

@@ -145,6 +145,20 @@ class TestLogLevelClassificationAndUiToolbar(unittest.TestCase):
         self.assertIn("btn_clear_log", src)
         self.assertIn("_configure_log_tags", src)
 
+    def test_collect_image_files_accepts_one_shot_generator(self) -> None:
+        from ObyG.core.image_utils import collect_image_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Chap"
+            (root / "Part2").mkdir(parents=True)
+            (root / "Part10").mkdir(parents=True)
+            (root / "Part10" / "01.png").write_bytes(b"a")
+            (root / "Part2" / "01.png").write_bytes(b"b")
+            from_list = collect_image_files([root])
+            from_gen = collect_image_files(p for p in [root])
+            self.assertEqual(from_gen, from_list)
+            self.assertEqual([p.parent.name for p in from_gen], ["Part2", "Part10"])
+
 
 if __name__ == "__main__":
     unittest.main()
