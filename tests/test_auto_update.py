@@ -50,8 +50,8 @@ class TestManifestAndCheck(unittest.TestCase):
                 "build_sha": "abc1234",
                 "built_at": "2026-12-03T12:00:00Z",
                 "sha256": valid_sha.upper(),
-                "asset_name": "ObyG.exe",
-                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+                "asset_name": "ObyG-Setup.exe",
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
                 "release_notes": "Add auto update",
             }
         )
@@ -105,8 +105,8 @@ class TestManifestAndCheck(unittest.TestCase):
                 "build_sha": "999aaaa",
                 "built_at": "2026-12-03T12:00:00Z",
                 "sha256": valid_sha,
-                "asset_name": "ObyG.exe",
-                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+                "asset_name": "ObyG-Setup.exe",
+                "download_url": "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
                 "release_notes": "Release note",
             }
         ).encode("utf-8")
@@ -144,14 +144,14 @@ class TestManifestAndCheck(unittest.TestCase):
             self.assertIn("Lỗi kết nối", res_err.error_message)
 
 
-class TestDownloadIntegrityAndReplaceScript(unittest.TestCase):
+class TestDownloadIntegrityAndInstallerLaunch(unittest.TestCase):
     def test_download_update_file_verifies_sha256_and_cleans_up_on_cancel_or_mismatch(self) -> None:
-        payload = b"ObyG-EXE-BINARY-CONTENT" * 50
+        payload = b"ObyG-SETUP-BINARY-CONTENT" * 50
         good_sha = hashlib.sha256(payload).hexdigest()
-        url = "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe"
+        url = "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe"
 
         with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / "ObyG.exe.new"
+            dest = Path(tmp) / "ObyG-Setup-abc1234.exe"
             progress_events: list[tuple[int, int]] = []
             out = ocr_engine.download_update_file(
                 url=url,
@@ -196,41 +196,57 @@ class TestDownloadIntegrityAndReplaceScript(unittest.TestCase):
             self.assertFalse(dest_cancel.exists())
             self.assertFalse(dest_cancel.with_name(f"{dest_cancel.name}.part").exists())
 
-    def test_build_windows_replace_script_contains_pid_wait_backup_rollback_and_relaunch(self) -> None:
-        script = ocr_engine.build_windows_replace_script(
-            Path(r"C:\Apps\ObyG\ObyG.exe"),
-            Path(r"C:\Apps\ObyG\ObyG.exe.new"),
-            wait_pid=4242,
+    def test_get_installer_download_path_sanitizes_sha_and_creates_dir(self) -> None:
+        manifest = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="ab/c:1234!",
+            built_at="2026-12-06T00:00:00Z",
+            sha256="a" * 64,
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
         )
-        self.assertIn("PID eq 4242", script)
-        self.assertIn(".bak", script)
-        self.assertIn('move /y "%NEW_EXE%" "%TARGET_EXE%"', script)
-        self.assertIn('start "" /D', script)
-        self.assertNotIn("ObyG_Data", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "nested" / "obyg_updates"
+            path = ocr_engine.get_installer_download_path(manifest, temp_dir=target_dir)
+            self.assertTrue(target_dir.is_dir())
+            self.assertEqual(path, target_dir / "ObyG-Setup-abc1234.exe")
 
-    def test_build_windows_replace_script_sets_utf8_codepage_for_unicode_paths(self) -> None:
-        script = ocr_engine.build_windows_replace_script(
-            Path(r"D:\Truyện\ObyG.exe"),
-            Path(r"C:\Users\Đức\Downloads\ObyG.exe.new"),
-            wait_pid=5150,
-        )
-        lines = script.splitlines()
-        self.assertEqual(lines[0], "@echo off")
-        self.assertEqual(lines[1], "chcp 65001 >nul")
-        self.assertIn(r'set "TARGET_EXE=D:\Truyện\ObyG.exe"', script)
-        self.assertIn(r'set "NEW_EXE=C:\Users\Đức\Downloads\ObyG.exe.new"', script)
+    def test_build_installer_launch_args_silent_vs_interactive(self) -> None:
+        silent_args = ocr_engine.build_installer_launch_args(silent=True)
+        self.assertIn("/SILENT", silent_args)
+        self.assertIn("/CLOSEAPPLICATIONS", silent_args)
+        self.assertIn("/NORESTART", silent_args)
 
-    def test_build_windows_replace_script_escapes_percent_in_paths(self) -> None:
-        script = ocr_engine.build_windows_replace_script(
-            Path(r"D:\Manga\100%Raw\ObyG.exe"),
-            Path(r"D:\Truyện\A%TEMP%B\ObyG.exe.new"),
-            wait_pid=6262,
-        )
-        self.assertIn("chcp 65001 >nul", script)
-        self.assertIn(r'set "TARGET_EXE=D:\Manga\100%%Raw\ObyG.exe"', script)
-        self.assertIn(r'set "NEW_EXE=D:\Truyện\A%%TEMP%%B\ObyG.exe.new"', script)
-        self.assertIn(r'set "BAK_EXE=D:\Manga\100%%Raw\ObyG.exe.bak"', script)
-        self.assertIn(r'start "" /D "D:\Manga\100%%Raw" "%TARGET_EXE%"', script)
+        interactive_args = ocr_engine.build_installer_launch_args(silent=False)
+        self.assertNotIn("/SILENT", interactive_args)
+        self.assertIn("/CLOSEAPPLICATIONS", interactive_args)
+
+    def test_launch_windows_installer_handles_missing_file_uac_cancel_error_and_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.exe"
+            with self.assertRaises(ocr_engine.UpdateError):
+                ocr_engine.launch_windows_installer(missing)
+
+            installer = Path(tmp) / "ObyG-Setup.exe"
+            installer.write_bytes(b"stub")
+
+            with patch("ObyG.core.updater.sys.platform", "win32"):
+                with patch("ObyG.core.updater.ctypes.windll", create=True) as mock_windll:
+                    mock_windll.shell32.ShellExecuteW.return_value = 42
+                    ocr_engine.launch_windows_installer(installer, silent=True)
+                    mock_windll.shell32.ShellExecuteW.assert_called_once()
+                    call_args = mock_windll.shell32.ShellExecuteW.call_args[0]
+                    self.assertEqual(call_args[1], "runas")
+                    self.assertEqual(call_args[2], str(installer))
+                    self.assertIn("/SILENT", call_args[3])
+
+                    mock_windll.shell32.ShellExecuteW.return_value = 5
+                    with self.assertRaises(ocr_engine.UpdateCancelledError):
+                        ocr_engine.launch_windows_installer(installer, silent=True)
+
+                    mock_windll.shell32.ShellExecuteW.return_value = 2
+                    with self.assertRaises(ocr_engine.UpdateError):
+                        ocr_engine.launch_windows_installer(installer, silent=True)
 
 
 class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
@@ -264,11 +280,26 @@ class TestUpdaterUiGuardsAndWiring(unittest.TestCase):
         self.assertIn("is_frozen_executable()", init_src)
         self.assertIn("check_updates_async(manual=False)", init_src)
 
-        workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release-latest.yml"
+        root = Path(__file__).resolve().parents[1]
+        workflow_path = root / ".github" / "workflows" / "release-latest.yml"
         self.assertTrue(workflow_path.exists())
         wf_text = workflow_path.read_text(encoding="utf-8")
         self.assertIn("update_manifest.json", wf_text)
         self.assertIn("ObyG.spec", wf_text)
+        self.assertIn("ObyG-Setup.exe", wf_text)
+        self.assertIn(r"installer\ObyG.iss", wf_text)
+
+        spec_text = (root / "ObyG.spec").read_text(encoding="utf-8")
+        self.assertIn("COLLECT(", spec_text)
+        self.assertIn("exclude_binaries=True", spec_text)
+
+        iss_path = root / "installer" / "ObyG.iss"
+        self.assertTrue(iss_path.exists())
+        iss_text = iss_path.read_text(encoding="utf-8")
+        self.assertIn("PrivilegesRequired=admin", iss_text)
+        self.assertIn("CloseApplications=force", iss_text)
+        self.assertIn("runasoriginaluser", iss_text)
+        self.assertIn("OutputBaseFilename=ObyG-Setup", iss_text)
 
 
 class TestUpdaterUiMixin(unittest.TestCase):
@@ -302,20 +333,23 @@ class TestUpdaterUiMixin(unittest.TestCase):
             build_sha="abc1234",
             built_at="2026-12-06T00:00:00Z",
             sha256="a" * 64,
-            asset_name="ObyG.exe",
-            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG.exe",
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
         )
-        with patch("ObyG.ui.updater_ui.ctk.CTkToplevel", return_value=modal), \
-                patch("ObyG.ui.updater_ui.ctk.CTkFrame", return_value=MagicMock()), \
-                patch("ObyG.ui.updater_ui.ctk.CTkLabel", return_value=MagicMock()), \
-                patch("ObyG.ui.updater_ui.ctk.CTkProgressBar", return_value=MagicMock()), \
-                patch("ObyG.ui.updater_ui.ctk.CTkButton", return_value=MagicMock()), \
-                patch("ObyG.ui.updater_ui.ensure_directory_writable"), \
-                patch("ObyG.ui.updater_ui.download_update_file", side_effect=download_side_effect), \
-                patch("ObyG.ui.updater_ui.launch_windows_updater", side_effect=launch_side_effect) as launcher, \
-                patch("ObyG.ui.updater_ui.messagebox.showerror") as showerror:
-            host._start_update_download(manifest)
-            self.assertTrue(done.wait(timeout=3.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            installer_path = Path(tmp) / "ObyG-Setup-abc1234.exe"
+            with patch("ObyG.ui.updater_ui.ctk.CTkToplevel", return_value=modal), \
+                    patch("ObyG.ui.updater_ui.ctk.CTkFrame", return_value=MagicMock()), \
+                    patch("ObyG.ui.updater_ui.ctk.CTkLabel", return_value=MagicMock()), \
+                    patch("ObyG.ui.updater_ui.ctk.CTkProgressBar", return_value=MagicMock()), \
+                    patch("ObyG.ui.updater_ui.ctk.CTkButton", return_value=MagicMock()), \
+                    patch("ObyG.ui.updater_ui.get_installer_download_path", return_value=installer_path), \
+                    patch("ObyG.ui.updater_ui.ensure_directory_writable"), \
+                    patch("ObyG.ui.updater_ui.download_update_file", side_effect=download_side_effect), \
+                    patch("ObyG.ui.updater_ui.launch_windows_installer", side_effect=launch_side_effect) as launcher, \
+                    patch("ObyG.ui.updater_ui.messagebox.showerror") as showerror:
+                host._start_update_download(manifest)
+                self.assertTrue(done.wait(timeout=3.0))
         return host, modal, showerror, launcher
 
     def test_download_cancel_resets_state_closes_modal_and_keeps_app_open(self) -> None:
@@ -340,7 +374,7 @@ class TestUpdaterUiMixin(unittest.TestCase):
 
     def test_launch_updater_failure_shows_error_and_does_not_destroy_app(self) -> None:
         host, modal, showerror, launcher = self._run_download_scenario(
-            download_side_effect=lambda **_kw: Path("ObyG.exe.new"),
+            download_side_effect=lambda **_kw: Path("ObyG-Setup-abc1234.exe"),
             launch_side_effect=OSError("blocked"),
         )
         self.assertFalse(host.is_downloading_update)
@@ -349,6 +383,28 @@ class TestUpdaterUiMixin(unittest.TestCase):
         showerror.assert_called_once()
         self.assertEqual(showerror.call_args[0][0], "Cập nhật thất bại")
         self.assertFalse(host.destroyed)
+
+    def test_uac_cancel_keeps_app_open_without_error_dialog(self) -> None:
+        host, modal, showerror, launcher = self._run_download_scenario(
+            download_side_effect=lambda **_kw: Path("ObyG-Setup-abc1234.exe"),
+            launch_side_effect=ocr_engine.UpdateCancelledError("uac declined"),
+        )
+        self.assertFalse(host.is_downloading_update)
+        modal.destroy.assert_called_once()
+        launcher.assert_called_once()
+        showerror.assert_not_called()
+        self.assertFalse(host.destroyed)
+
+    def test_successful_installer_launch_destroys_app(self) -> None:
+        host, modal, showerror, launcher = self._run_download_scenario(
+            download_side_effect=lambda **_kw: Path("ObyG-Setup-abc1234.exe"),
+            launch_side_effect=None,
+        )
+        self.assertFalse(host.is_downloading_update)
+        modal.destroy.assert_called_once()
+        launcher.assert_called_once()
+        showerror.assert_not_called()
+        self.assertTrue(host.destroyed)
 
 
 if __name__ == "__main__":

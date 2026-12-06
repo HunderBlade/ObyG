@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
 import hashlib
 import json
 import os
@@ -305,75 +306,54 @@ def download_update_file(
         raise UpdateError(f"Không thể tải bản cập nhật: {exc}") from exc
 
 
-def _escape_cmd_percent(value: str) -> str:
-    """Escape '%' as '%%' so cmd.exe does not expand environment variables or strip '%'."""
-    return value.replace("%", "%%")
-
-
-def build_windows_replace_script(
-    current_exe: Path,
-    new_exe: Path,
-    wait_pid: int,
-) -> str:
-    """Build a detached Windows .cmd script that replaces current_exe and relaunches it."""
-    cur_str = _escape_cmd_percent(str(Path(current_exe)))
-    new_str = _escape_cmd_percent(str(Path(new_exe)))
-    bak_str = f"{cur_str}.bak"
-    exe_dir = _escape_cmd_percent(str(Path(current_exe).parent))
-
-    lines = [
-        "@echo off",
-        "chcp 65001 >nul",
-        "setlocal",
-        f'set "TARGET_EXE={cur_str}"',
-        f'set "NEW_EXE={new_str}"',
-        f'set "BAK_EXE={bak_str}"',
-        f"set /a TRIES=0",
-        ":wait_loop",
-        f'tasklist /FI "PID eq {int(wait_pid)}" 2>nul | find "{int(wait_pid)}" >nul',
-        "if not errorlevel 1 (",
-        "  set /a TRIES+=1",
-        "  if %TRIES% GEQ 60 goto do_replace",
-        "  timeout /t 1 /nobreak >nul",
-        "  goto wait_loop",
-        ")",
-        ":do_replace",
-        'if exist "%BAK_EXE%" del /f /q "%BAK_EXE%" >nul 2>&1',
-        'if exist "%TARGET_EXE%" move /y "%TARGET_EXE%" "%BAK_EXE%" >nul 2>&1',
-        'move /y "%NEW_EXE%" "%TARGET_EXE%" >nul 2>&1',
-        "if errorlevel 1 (",
-        '  if exist "%BAK_EXE%" move /y "%BAK_EXE%" "%TARGET_EXE%" >nul 2>&1',
-        "  goto cleanup",
-        ")",
-        'if exist "%BAK_EXE%" del /f /q "%BAK_EXE%" >nul 2>&1',
-        f'start "" /D "{exe_dir}" "%TARGET_EXE%"',
-        ":cleanup",
-        'del /f /q "%~f0" >nul 2>&1',
-    ]
-    return "\r\n".join(lines) + "\r\n"
-
-
-def launch_windows_updater(
-    current_exe: Path,
-    new_exe: Path,
-    wait_pid: int | None = None,
+def get_installer_download_path(
+    manifest: UpdateManifest,
+    temp_dir: Path | None = None,
 ) -> Path:
-    """Write the Windows self-replace script to %TEMP% and launch it detached."""
-    pid = os.getpid() if wait_pid is None else int(wait_pid)
-    script_content = build_windows_replace_script(current_exe, new_exe, pid)
-    fd, script_raw = tempfile.mkstemp(prefix="obyg_update_", suffix=".cmd")
-    os.close(fd)
-    script_path = Path(script_raw)
-    script_path.write_text(script_content, encoding="utf-8")
+    """Return a writable temporary path for downloading ObyG-Setup.exe."""
+    target_dir = Path(temp_dir) if temp_dir is not None else Path(tempfile.gettempdir()) / "obyg_updates"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    raw_sha = (manifest.build_sha or "").strip()
+    safe_sha = re.sub(r"[^A-Za-z0-9_-]", "", raw_sha) or "latest"
+    return target_dir / f"ObyG-Setup-{safe_sha}.exe"
 
-    creation_flags = 0
+
+def build_installer_launch_args(silent: bool = True) -> list[str]:
+    """Return Inno Setup command-line arguments for an in-place upgrade."""
+    if silent:
+        return ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/SP-"]
+    return ["/NORESTART", "/CLOSEAPPLICATIONS"]
+
+
+def launch_windows_installer(
+    installer_path: Path,
+    silent: bool = True,
+) -> None:
+    """Launch the downloaded Windows installer (elevated via UAC on Windows)."""
+    path = Path(installer_path)
+    if not path.is_file():
+        raise UpdateError("Không tìm thấy tệp bộ cài cập nhật.")
+
+    args = build_installer_launch_args(silent=silent)
     if sys.platform == "win32":
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        rc = int(
+            ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                str(path),
+                subprocess.list2cmdline(args),
+                str(path.parent),
+                1,
+            )
+        )
+        if rc <= 32:
+            if rc == 5:
+                raise UpdateCancelledError("Người dùng đã hủy cấp quyền quản trị (UAC).")
+            raise UpdateError(f"Không thể khởi chạy bộ cài cập nhật (mã lỗi {rc}).")
+        return
 
     subprocess.Popen(
-        ["cmd.exe", "/c", str(script_path)],
-        cwd=str(Path(current_exe).parent),
-        creationflags=creation_flags,
+        [str(path), *args],
+        cwd=str(path.parent),
         close_fds=True,
     )
-    return script_path

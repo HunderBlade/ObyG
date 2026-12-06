@@ -1,4 +1,4 @@
-name: Build & Publish Latest EXE
+name: Build & Publish Latest Windows Installer
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "ObyG.spec"
+      - "installer/**"
       - ".github/workflows/release-latest.yml"
   workflow_dispatch:
 
@@ -61,21 +62,54 @@ jobs:
 
           GITHUB_REPO = "$($env:GITHUB_REPOSITORY)"
           RELEASE_TAG = "latest"
-          ASSET_NAME = "ObyG.exe"
+          ASSET_NAME = "ObyG-Setup.exe"
           MANIFEST_NAME = "update_manifest.json"
           "@
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText("$PWD\src\ObyG\build_info.py", $content, $utf8NoBom)
 
-      - name: Build Windows executable (ObyG.exe)
-        run: uv run pyinstaller ObyG.spec --clean --noconfirm
+      - name: Build Windows app directory (PyInstaller --onedir)
+        shell: pwsh
+        run: |
+          uv run pyinstaller ObyG.spec --clean --noconfirm
+          if (-not (Test-Path "$PWD\dist\ObyG\ObyG.exe")) {
+            throw "dist/ObyG/ObyG.exe not found after PyInstaller build."
+          }
+
+      - name: Build Windows Installer (ObyG-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y --no-progress
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after Inno Setup installation."
+          }
+          $pyproject = Get-Content -Raw pyproject.toml
+          $version = "0.1.0"
+          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          }
+          & $iscc "/DMyAppVersion=$version" "installer\ObyG.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path "$PWD\dist\ObyG-Setup.exe")) {
+            throw "dist/ObyG-Setup.exe not found after Inno Setup build."
+          }
 
       - name: Generate update_manifest.json
         shell: pwsh
         run: |
-          $exePath = "$PWD\dist\ObyG.exe"
-          if (-not (Test-Path $exePath)) {
-            throw "dist/ObyG.exe not found after PyInstaller build."
+          $setupPath = "$PWD\dist\ObyG-Setup.exe"
+          if (-not (Test-Path $setupPath)) {
+            throw "dist/ObyG-Setup.exe not found."
           }
           $pyproject = Get-Content -Raw pyproject.toml
           $version = "0.1.0"
@@ -84,7 +118,7 @@ jobs:
           }
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $sha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $commitMsg = (git log -1 --pretty=%s).Trim()
 
           $manifest = [ordered]@{
@@ -92,8 +126,8 @@ jobs:
             build_sha = $shortSha
             built_at = $builtAt
             sha256 = $sha256
-            asset_name = "ObyG.exe"
-            download_url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/latest/ObyG.exe"
+            asset_name = "ObyG-Setup.exe"
+            download_url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/latest/ObyG-Setup.exe"
             release_notes = $commitMsg
           } | ConvertTo-Json -Depth 4
 
@@ -122,8 +156,8 @@ jobs:
 
           gh release view latest *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload latest dist/ObyG.exe dist/update_manifest.json --clobber
+            gh release upload latest dist/ObyG-Setup.exe dist/update_manifest.json --clobber
             gh release edit latest --title "ObyG Latest" --notes "$notes"
           } else {
-            gh release create latest dist/ObyG.exe dist/update_manifest.json --title "ObyG Latest" --notes "$notes"
+            gh release create latest dist/ObyG-Setup.exe dist/update_manifest.json --title "ObyG Latest" --notes "$notes"
           }

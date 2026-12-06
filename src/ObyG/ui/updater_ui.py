@@ -20,9 +20,10 @@ from ObyG.core.updater import (
     check_for_update,
     download_update_file,
     ensure_directory_writable,
+    get_installer_download_path,
     get_local_build_identity,
     is_frozen_executable,
-    launch_windows_updater,
+    launch_windows_installer,
 )
 from ObyG.ui.theme import (
     BG_MAIN,
@@ -73,7 +74,7 @@ class UpdaterUiMixin:
             if manual:
                 messagebox.showinfo(
                     "Cập nhật ObyG",
-                    "Bản ObyG.exe này là bản build cục bộ (dev), đã tắt tự cập nhật từ GitHub để tránh ghi đè.",
+                    "Bản ObyG này là bản build cục bộ (dev), đã tắt tự cập nhật từ GitHub để tránh ghi đè.",
                 )
             return
         if getattr(self, "is_checking_update", False) or getattr(self, "is_downloading_update", False):
@@ -107,7 +108,7 @@ class UpdaterUiMixin:
                 messagebox.showinfo(
                     "Cập nhật ObyG",
                     f"Bạn đang chạy từ mã nguồn (build: {result.local_build.build_sha}).\n\n"
-                    "Tính năng tự cập nhật chỉ áp dụng cho bản đóng gói ObyG.exe.\n"
+                    "Tính năng tự cập nhật chỉ áp dụng cho bản đóng gói ObyG.\n"
                     "Vui lòng dùng 'git pull' để cập nhật mã nguồn.",
                 )
             return
@@ -143,7 +144,7 @@ class UpdaterUiMixin:
         notes_line = f"\nGhi chú: {manifest.release_notes}" if manifest.release_notes else ""
         built_line = f"\nThời điểm build: {manifest.built_at}" if manifest.built_at else ""
         msg = (
-            f"Đã có phiên bản ObyG.exe mới trên GitHub!\n\n"
+            f"Đã có phiên bản ObyG mới trên GitHub!\n\n"
             f"• Bản hiện tại: {result.local_build.version} ({result.local_build.build_sha})\n"
             f"• Bản mới nhất: {manifest.version} ({manifest.build_sha})"
             f"{built_line}"
@@ -159,16 +160,15 @@ class UpdaterUiMixin:
             messagebox.showwarning("Cập nhật ObyG", reason)
             return
 
-        current_exe = Path(sys.executable).resolve()
+        installer_path = get_installer_download_path(manifest)
         try:
-            ensure_directory_writable(current_exe.parent)
+            ensure_directory_writable(installer_path.parent)
         except UpdateError as exc:
             messagebox.showerror("Không thể cập nhật", str(exc))
             return
 
         self.is_downloading_update = True
         cancel_event = threading.Event()
-        new_exe_path = current_exe.with_name(f"{current_exe.name}.new")
 
         modal = ctk.CTkToplevel(self)
         modal.title("Đang cập nhật ObyG")
@@ -183,7 +183,7 @@ class UpdaterUiMixin:
 
         lbl_title = ctk.CTkLabel(
             panel,
-            text=f"Đang tải ObyG.exe ({manifest.build_sha})...",
+            text=f"Đang tải bản cập nhật ({manifest.build_sha})...",
             font=FONT_SECTION,
             text_color=TEXT_MAIN,
         )
@@ -244,7 +244,7 @@ class UpdaterUiMixin:
             try:
                 download_update_file(
                     url=manifest.download_url,
-                    dest_path=new_exe_path,
+                    dest_path=installer_path,
                     expected_sha256=manifest.sha256,
                     on_progress=_on_progress,
                     cancel_event=cancel_event,
@@ -262,10 +262,12 @@ class UpdaterUiMixin:
                     messagebox.showerror(title, str(err))
                     return
                 try:
-                    launch_windows_updater(current_exe, new_exe_path, wait_pid=os.getpid())
+                    launch_windows_installer(installer_path, silent=True)
                     self.destroy()
+                except UpdateCancelledError:
+                    return
                 except Exception as exc:
-                    messagebox.showerror("Cập nhật thất bại", f"Không thể khởi chạy tiến trình thay thế: {exc}")
+                    messagebox.showerror("Cập nhật thất bại", f"Không thể khởi chạy bộ cài cập nhật: {exc}")
 
             if hasattr(self, "after"):
                 self.after(0, _finish_ui)

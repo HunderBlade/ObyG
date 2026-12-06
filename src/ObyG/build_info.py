@@ -6,5 +6,5 @@ BUILT_AT = "local"
 
 GITHUB_REPO = "HunderBlade/ObyG"
 RELEASE_TAG = "latest"
-ASSET_NAME = "ObyG.exe"
+ASSET_NAME = "ObyG-Setup.exe"
 MANIFEST_NAME = "update_manifest.json"
