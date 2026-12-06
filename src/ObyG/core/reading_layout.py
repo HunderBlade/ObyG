@@ -100,7 +100,12 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-def split_columns(columns: list[tuple[str, tuple]], ch: float) -> list[list[int]]:
+def split_columns(
+    columns: list[tuple[str, tuple]],
+    ch: float,
+    gray: Any = None,
+    guess: tuple | None = None,
+) -> list[list[int]]:
     """Indices of consecutive vertical columns (rightmost first) forming one utterance each.
     A new utterance starts when a column does not run alongside the previous one, or starts clearly
     lower/higher after a wider than usual gap."""
@@ -116,6 +121,18 @@ def split_columns(columns: list[tuple[str, tuple]], ch: float) -> list[list[int]
         width = max(prev[2] - prev[0], cur[2] - cur[0])
         wide = prev[0] - cur[2] > WIDE_GAP_WIDTHS * width or (usual > 0 and pitches[k - 1] > WIDE_PITCH_RATIO * usual)
         stepped = abs(cur[1] - prev[1]) > STEP_CHARS * ch and wide
+        if stepped and gray is not None and guess is not None:
+            both_in_guess = all(
+                tb._inter(r, guess) >= 0.75 * max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+                for r in (prev, cur)
+            )
+            if (
+                both_in_guess
+                and abs(cur[1] - prev[1]) <= 2.2 * ch
+                and prev[0] - cur[2] <= 1.3 * width
+                and not has_ink_wall(gray, cur, prev)
+            ):
+                stepped = False
         detached = prev[0] - cur[2] > 1.7 * width and (prev[3] - prev[1] < 0.5 * (cur[3] - cur[1]) or cur[3] - cur[1] < 0.5 * (prev[3] - prev[1]))
         interjection = len(_squash(columns[k - 1][0])) <= 3 and prev[0] - cur[2] > 1.1 * width and prev[3] - prev[1] < 0.7 * (cur[3] - cur[1])
         exclaimed = bool(re.search(r"[！？!?]$", columns[k - 1][0].strip())) and cur[1] - prev[1] > 0.8 * ch and prev[0] - cur[2] > 0.9 * width

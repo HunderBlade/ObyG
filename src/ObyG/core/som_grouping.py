@@ -711,7 +711,7 @@ def _split_block(block: _Block, page: _Page) -> list[_Block]:
         return [block]
     if any(box[2] - box[0] > 1.8 * (box[3] - box[1]) for _, box, _ in columns):
         return [block]  # horizontal writing
-    groups = layout.split_columns([(text, box) for text, box, _ in columns], page.ch)
+    groups = layout.split_columns([(text, box) for text, box, _ in columns], page.ch, gray=page.gray, guess=block.guess)
     if len(groups) < 2:
         return [block]
     parts = [
@@ -763,6 +763,8 @@ def _horizontal_pair_mergeable(first: _Block, second: _Block, page: _Page) -> bo
         return False
     top_text, top_box, bot_box = (first.text, a, b) if (a[1] + a[3]) <= (b[1] + b[3]) else (second.text, b, a)
     if layout._SENTENCE_END.search(top_text.strip()):
+        return False
+    if _is_latin_block(top_text) and top_text.strip().endswith("."):
         return False
     top_h, bot_h = top_box[3] - top_box[1], bot_box[3] - bot_box[1]
     if max(top_h, bot_h) / max(1.0, min(top_h, bot_h)) > 1.6:

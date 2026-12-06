@@ -95,6 +95,27 @@ class TestMergeByDistance(unittest.TestCase):
         b = {"text": "かきくけこ", "box": (652, 330, 676, 490), "width": 24}
         self.assertTrue(layout.same_utterance(a, b, 24.0, blank()))
 
+    def test_split_columns_guards_modest_same_guess_stagger_without_wall(self) -> None:
+        img = blank()
+        prev = (700, 200, 724, 340)
+        modest_cur = (650, 243, 674, 383)  # step=43 (~1.8*ch), gap=26 (~1.08*width)
+        guess = (646, 196, 728, 387)
+        cols = [("あいうえお", prev), ("かきくけこ", modest_cur)]
+        self.assertEqual(layout.split_columns(cols, 24.0, gray=img, guess=guess), [[0, 1]])
+
+        # Adding a vertical ink wall between them restores the split
+        walled = img.copy()
+        walled[235:350, 686:689] = 0
+        self.assertEqual(layout.split_columns(cols, 24.0, gray=walled, guess=guess), [[0], [1]])
+
+        # Large stagger inside guess still splits even without a wall
+        far_cur = (636, 272, 660, 412)    # step=72 (3.0*ch), gap=40 (~1.67*width)
+        big_guess = (632, 196, 728, 416)
+        self.assertEqual(
+            layout.split_columns([("あいうえお", prev), ("かきくけこ", far_cur)], 24.0, gray=img, guess=big_guess),
+            [[0], [1]],
+        )
+
 
 @unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
 class TestAnswerCleanup(unittest.TestCase):

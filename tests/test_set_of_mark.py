@@ -332,6 +332,14 @@ class TestDotsAndGroups(unittest.TestCase):
         items_hw, _ = som.resolve_response(raw_hw, page_hw)
         self.assertEqual([i["text"] for i in items_hw], ["HELLO", "WORLD!"])
 
+        # English sentences ending with a single period stay separate even without a wall
+        raw_period = answer(
+            {"marks": [m1], "box_2d": to_box_2d(296, 396, 412, 424), "text": "HELLO."},
+            {"marks": [m2], "box_2d": to_box_2d(296, 434, 412, 462), "text": "WORLD."},
+        )
+        items_period, _ = som.resolve_response(raw_period, page_h)
+        self.assertEqual([i["text"] for i in items_period], ["HELLO.", "WORLD."])
+
 
 class TestSkipFailingPage(unittest.TestCase):
     def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:
