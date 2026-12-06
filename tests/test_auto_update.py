@@ -445,5 +445,78 @@ class TestUpdaterUiMixin(unittest.TestCase):
         self.assertTrue(host.destroyed)
 
 
+class TestAutoUpdaterHardening(unittest.TestCase):
+    def test_launch_windows_installer_verifies_expected_sha256_before_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = Path(tmp) / "ObyG-Setup.exe"
+            installer.write_bytes(b"original-bytes")
+            good_sha = ocr_engine.compute_file_sha256(installer)
+            installer.write_bytes(b"tampered-bytes")
+
+            with patch("ObyG.core.updater.sys.platform", "win32"), \
+                    patch("ObyG.core.updater.ctypes.windll", create=True) as mock_windll, \
+                    patch("ObyG.core.updater.subprocess.Popen") as mock_popen:
+                with self.assertRaises(ocr_engine.UpdateIntegrityError):
+                    ocr_engine.launch_windows_installer(installer, silent=True, expected_sha256=good_sha)
+                mock_windll.shell32.ShellExecuteW.assert_not_called()
+                mock_popen.assert_not_called()
+
+    def test_default_update_paths_use_resolve_data_dir_updates(self) -> None:
+        manifest = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="abc1234",
+            built_at="2026-12-06T00:00:00Z",
+            sha256="a" * 64,
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "ObyG_Data"
+            with patch("ObyG.core.updater.resolve_data_dir", return_value=data_dir):
+                dl_path = ocr_engine.get_installer_download_path(manifest)
+                self.assertEqual(dl_path, data_dir / "updates" / "ObyG-Setup-abc1234.exe")
+
+                stale = data_dir / "updates" / "ObyG-Setup-old9999.exe"
+                stale.write_bytes(b"old")
+                removed = ocr_engine.cleanup_stale_installers(keep_path=dl_path)
+                self.assertEqual(removed, 1)
+                self.assertFalse(stale.exists())
+
+    def test_is_update_available_guards_against_downgrade_with_built_at(self) -> None:
+        local = ocr_engine.BuildIdentity(
+            version="0.3.0",
+            build_sha="1111111",
+            built_at="2026-12-06T12:00:00Z",
+        )
+        older_remote = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="2222222",
+            built_at="2026-12-06T11:00:00Z",
+            sha256="a" * 64,
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
+        )
+        newer_remote = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="3333333",
+            built_at="2026-12-06T13:00:00Z",
+            sha256="a" * 64,
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
+        )
+        bad_time_remote = ocr_engine.UpdateManifest(
+            version="0.3.0",
+            build_sha="4444444",
+            built_at="not-a-timestamp",
+            sha256="a" * 64,
+            asset_name="ObyG-Setup.exe",
+            download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
+        )
+
+        self.assertFalse(ocr_engine.is_update_available(local, older_remote))
+        self.assertTrue(ocr_engine.is_update_available(local, newer_remote))
+        self.assertTrue(ocr_engine.is_update_available(local, bad_time_remote))
+
+
 if __name__ == "__main__":
     unittest.main()

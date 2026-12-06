@@ -261,7 +261,7 @@ class UpdaterUiMixin:
                     messagebox.showerror(title, str(err))
                     return
                 try:
-                    launch_windows_installer(installer_path, silent=True)
+                    launch_windows_installer(installer_path, silent=True, expected_sha256=manifest.sha256)
                     self.destroy()
                 except UpdateCancelledError:
                     return

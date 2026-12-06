@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ctypes
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -11,13 +12,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 import urllib.request
 
 from ObyG import build_info
+from ObyG.core.config import resolve_data_dir
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DOWNLOAD_CHUNK_BYTES = 65536
@@ -140,15 +141,32 @@ def parse_update_manifest(
     )
 
 
+def _parse_built_at(value: str) -> datetime | None:
+    """Parse ISO UTC built_at timestamp (%Y-%m-%dT%H:%M:%SZ), returning None on invalid input."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
+
 def is_update_available(local_build: BuildIdentity, remote_manifest: UpdateManifest) -> bool:
-    """Return True when remote_manifest represents a different, valid build than local_build."""
+    """Return True when remote_manifest represents a different, valid build that is not older than local_build."""
     local_sha = (local_build.build_sha or "").strip().lower()
     remote_sha = (remote_manifest.build_sha or "").strip().lower()
     if not local_sha or local_sha == "dev":
         return False
     if not remote_sha or remote_sha == "dev":
         return False
-    return local_sha != remote_sha
+    if local_sha == remote_sha:
+        return False
+    local_dt = _parse_built_at(local_build.built_at)
+    remote_dt = _parse_built_at(remote_manifest.built_at)
+    if local_dt is not None and remote_dt is not None and remote_dt < local_dt:
+        return False
+    return True
 
 
 def check_for_update(
@@ -310,8 +328,8 @@ def cleanup_stale_installers(
     temp_dir: Path | None = None,
     keep_path: Path | None = None,
 ) -> int:
-    """Remove leftover ObyG-Setup-*.exe(.part) files from the temp update directory."""
-    target_dir = Path(temp_dir) if temp_dir is not None else Path(tempfile.gettempdir()) / "obyg_updates"
+    """Remove leftover ObyG-Setup-*.exe(.part) files from the update directory."""
+    target_dir = Path(temp_dir) if temp_dir is not None else resolve_data_dir() / "updates"
     if not target_dir.is_dir():
         return 0
     keep_resolved = Path(keep_path).resolve() if keep_path is not None else None
@@ -334,8 +352,8 @@ def get_installer_download_path(
     manifest: UpdateManifest,
     temp_dir: Path | None = None,
 ) -> Path:
-    """Return a writable temporary path for downloading ObyG-Setup.exe."""
-    target_dir = Path(temp_dir) if temp_dir is not None else Path(tempfile.gettempdir()) / "obyg_updates"
+    """Return a writable path for downloading ObyG-Setup.exe."""
+    target_dir = Path(temp_dir) if temp_dir is not None else resolve_data_dir() / "updates"
     target_dir.mkdir(parents=True, exist_ok=True)
     raw_sha = (manifest.build_sha or "").strip()
     safe_sha = re.sub(r"[^A-Za-z0-9_-]", "", raw_sha) or "latest"
@@ -352,11 +370,20 @@ def build_installer_launch_args(silent: bool = True) -> list[str]:
 def launch_windows_installer(
     installer_path: Path,
     silent: bool = True,
+    expected_sha256: str | None = None,
 ) -> None:
     """Launch the downloaded Windows installer (elevated via UAC on Windows)."""
     path = Path(installer_path)
     if not path.is_file():
         raise UpdateError("Không tìm thấy tệp bộ cài cập nhật.")
+
+    if expected_sha256 is not None:
+        clean_expected = expected_sha256.strip().lower()
+        actual_sha256 = compute_file_sha256(path)
+        if actual_sha256 != clean_expected:
+            raise UpdateIntegrityError(
+                "Tệp bộ cài cập nhật không khớp mã kiểm tra toàn vẹn (SHA-256). Đã hủy cập nhật."
+            )
 
     args = build_installer_launch_args(silent=silent)
     if sys.platform == "win32":
