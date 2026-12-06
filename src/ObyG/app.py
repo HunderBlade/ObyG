@@ -35,6 +35,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         super().__init__()
         self.title("ObyG")
         self.geometry("1250x800")
+        self.minsize(1060, 640)
 
         self.image_files = []
         self.output_file = None

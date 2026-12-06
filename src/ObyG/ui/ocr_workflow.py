@@ -58,7 +58,7 @@ from ObyG.core.prompts import (
     parse_ocr_response_texts,
 )
 from ObyG.ui.dialogs import ask_choice
-from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, menu_style
+from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT, menu_style
 
 
 def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
@@ -144,8 +144,8 @@ class OcrWorkflowMixin:
         self.__dict__.pop("page_ruby", None)
 
         self.set_config_controls_state("disabled")
-        self.btn_start.configure(state="disabled", text="Processing...", fg_color=BTN_IDLE, text_color=TEXT_MUTED)
-        self.btn_pause.configure(state="normal", text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
+        self.btn_start.configure(state="disabled", text="Đang xử lý...", fg_color=BTN_IDLE, text_color=TEXT_MUTED)
+        self.btn_pause.configure(state="normal", text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
         self._set_stop_button("normal")
 
         runtime_cfg = self._build_runtime_config()
@@ -304,8 +304,8 @@ class OcrWorkflowMixin:
         self.batch_runner = None
         self.set_config_controls_state("normal")
         self.canvas_frame.configure(border_color=BORDER)
-        self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
-        self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+        self.btn_start.configure(state="normal", text="Bắt đầu OCR", fg_color=BTN_PRIMARY, text_color=TEXT_ON_ACCENT)
+        self.btn_pause.configure(state="disabled", text="Tạm dừng", fg_color=BTN_IDLE, text_color=TEXT_MAIN)
         self._set_stop_button("disabled")
         if hasattr(self, "_sync_page_nav"):
             self._sync_page_nav()
@@ -681,13 +681,13 @@ class OcrWorkflowMixin:
         if hasattr(self, "_sync_overlay_toggle_button"):
             self._sync_overlay_toggle_button()
 
-        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0), before=self.frame_controls)
+        self.frame_top_loader.pack(fill="x", padx=16, pady=(16, 0), before=self.frame_controls)
         self.frame_edit.pack_forget()
         self.frame_setup.pack(expand=True, fill="both")
 
-        self.lbl_status_main.configure(text="Ready" if cancelled else "Complete", text_color=TEXT_MAIN)
+        self.lbl_status_main.configure(text="Sẵn sàng" if cancelled else "Hoàn tất", text_color=TEXT_MAIN)
         self.progress_bar.set(0.0 if cancelled else 1.0)
-        self.btn_start.configure(state="normal", text="Start OCR", fg_color=BTN_PRIMARY, text_color=TEXT_MAIN)
-        self.btn_pause.configure(state="disabled", text="Pause", fg_color=BTN_IDLE)
+        self.btn_start.configure(state="normal", text="Bắt đầu OCR", fg_color=BTN_PRIMARY, text_color=TEXT_ON_ACCENT)
+        self.btn_pause.configure(state="disabled", text="Tạm dừng", fg_color=BTN_IDLE, text_color=TEXT_MAIN)
         self._set_stop_button("disabled")
         self.load_preview_image(self.current_img_index)

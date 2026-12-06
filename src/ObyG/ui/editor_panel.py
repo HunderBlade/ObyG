@@ -37,12 +37,19 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    CORNER_PANEL,
     EXPORT_CHOICES,
+    FONT_BODY,
+    FONT_BUTTON,
+    FONT_BUTTON_BOLD,
+    FONT_CAPTION,
     FONT_EDITOR,
     FONT_FAMILY_UI,
+    FONT_SECTION,
     RUBY_STRIP,
     TEXT_MAIN,
     TEXT_MUTED,
+    TEXT_ON_ACCENT,
     menu_style,
 )
 
@@ -51,33 +58,46 @@ class EditorPanelMixin:
     """Mixin for Post-OCR line-by-line editing, history, drag-drop reorder, and keyboard navigation."""
 
     def setup_edit_panel(self):
-        self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        self.frame_edit = ctk.CTkFrame(self.panel_right, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
 
         self.frame_toolbar = ctk.CTkFrame(self.frame_edit, fg_color="transparent", height=45)
-        self.frame_toolbar.pack(fill="x", padx=10, pady=(10, 5))
+        self.frame_toolbar.pack(fill="x", padx=12, pady=(12, 6))
 
         # Save / cancel get their own row so the narrower editor never clips them. It sits at the top:
         # on a scaled laptop screen the bottom of the window can fall behind the taskbar.
         self.frame_actions = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
-        self.frame_actions.pack(fill="x", padx=10, pady=(0, 6))
+        self.frame_actions.pack(fill="x", padx=12, pady=(0, 8))
 
-        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_up)
+        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_up)
         self.btn_move_up.pack(side="left", padx=(0, 5))
 
-        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.move_box_down)
+        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_down)
         self.btn_move_down.pack(side="left", padx=(0, 8))
 
-        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.undo_edit, state="disabled")
+        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.undo_edit, state="disabled")
         self.btn_undo.pack(side="left", padx=(0, 5))
 
-        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14, "bold"), command=self.redo_edit, state="disabled")
+        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.redo_edit, state="disabled")
         self.btn_redo.pack(side="left", padx=(0, 8))
 
-        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.add_box)
+        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.add_box)
         self.btn_add_box.pack(side="left", padx=(0, 5))
 
-        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 14), command=self.delete_box)
+        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.delete_box)
         self.btn_del_box.pack(side="left", padx=(0, 8))
+
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Đặt lại", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.reset_page_text)
+        self.btn_reset.pack(side="left", padx=(0, 8))
+
+        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.trigger_reocr_current_page)
+        self.btn_reocr.pack(side="left", padx=(0, 2))
+        self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
+
+        self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_CAPTION, command=self.show_reocr_options_menu)
+        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
+
+        self.btn_ruby = ctk.CTkButton(self.frame_toolbar, text="ふりがな", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Yu Gothic UI", 12), command=self.toggle_ruby_view)
+        self.btn_ruby.pack(side="left", padx=(0, 8))
 
         for button, hint in (
             (self.btn_move_up, "Đưa dòng đang chọn lên trên (Ctrl+↑)"),
@@ -86,35 +106,26 @@ class EditorPanelMixin:
             (self.btn_redo, "Làm lại thao tác vừa hoàn tác (Ctrl+Y)"),
             (self.btn_add_box, "Thêm một dòng mới"),
             (self.btn_del_box, "Xóa dòng đang chọn (bấm số No. rồi nhấn Del)"),
+            (self.btn_reset, "Khôi phục toàn bộ chữ gốc của trang này"),
+            (self.btn_reocr, "Chạy lại OCR cho trang hiện tại"),
+            (self.btn_reocr_menu, "Chọn model / mức suy luận cho Re-OCR"),
+            (self.btn_ruby, "Bật/tắt hiển thị furigana"),
         ):
             HoverTip(button, hint)
 
-        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Reset All", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12), command=self.reset_page_text)
-        self.btn_reset.pack(side="left", padx=(0, 8))
-
-        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.trigger_reocr_current_page)
-        self.btn_reocr.pack(side="left", padx=(0, 2))
-        self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
-
-        self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.show_reocr_options_menu)
-        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
-
-        self.btn_ruby = ctk.CTkButton(self.frame_toolbar, text="ふりがな", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Yu Gothic UI", 12), command=self.toggle_ruby_view)
-        self.btn_ruby.pack(side="left", padx=(0, 8))
-
-        self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=("Segoe UI", 11, "italic"), text_color=TEXT_MUTED)
+        self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=(FONT_FAMILY_UI, 11, "italic"), text_color=TEXT_MUTED)
         self.lbl_reocr_status.pack(side="left", padx=(0, 6))
 
-        self.btn_done = ctk.CTkButton(self.frame_actions, text="Lưu & Đóng", width=96, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12, "bold"), command=self.finish_editing)
+        self.btn_done = ctk.CTkButton(self.frame_actions, text="Lưu & Đóng", width=98, height=30, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT, font=FONT_BUTTON_BOLD, command=self.finish_editing)
         self.btn_done.pack(side="right")
 
-        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Lưu", width=60, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.save_draft_export)
+        self.btn_save_draft = ctk.CTkButton(self.frame_actions, text="Lưu", width=62, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.save_draft_export)
         self.btn_save_draft.pack(side="right", padx=(0, 6))
 
-        self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=55, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.cancel_editing)
+        self.btn_cancel_edit = ctk.CTkButton(self.frame_actions, text="Hủy", width=58, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.cancel_editing)
         self.btn_cancel_edit.pack(side="right", padx=(0, 6))
 
-        self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BTN_IDLE, selected_color=BTN_PRIMARY, selected_hover_color=BTN_PR_HOVER, unselected_color=BTN_IDLE, unselected_hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=lambda _choice: self.save_settings())
+        self.seg_export = ctk.CTkSegmentedButton(self.frame_actions, values=list(EXPORT_CHOICES), height=30, corner_radius=CORNER, fg_color=BTN_IDLE, selected_color=BTN_PRIMARY, selected_hover_color=BTN_PR_HOVER, unselected_color=BTN_IDLE, unselected_hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BODY, command=lambda _choice: self.save_settings())
         self.seg_export.set(EXPORT_CHOICES[0])
         self.seg_export.pack(side="left")
 
@@ -122,10 +133,10 @@ class EditorPanelMixin:
         self.frame_header.pack(fill="x")
         self.frame_header.grid_columnconfigure(1, weight=1)
 
-        self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=50)
+        self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=FONT_SECTION, text_color=TEXT_MAIN, width=50)
         self.lbl_col_box.grid(row=0, column=0, padx=5, pady=3, sticky="w")
 
-        self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN)
+        self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=FONT_SECTION, text_color=TEXT_MAIN)
         self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
 
         self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
@@ -485,7 +496,7 @@ class EditorPanelMixin:
             row_frame.pack(fill="x", pady=1, after=self.edit_rows[insert_at - 1]["frame"])
         row_frame.grid_columnconfigure(1, weight=1)
 
-        lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=("Segoe UI", 12, "bold"), text_color=TEXT_MAIN, width=40, anchor="center")
+        lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=FONT_SECTION, text_color=TEXT_MAIN, width=40, anchor="center")
         lbl_num.grid(row=0, column=0, padx=(5, 5), pady=(RUBY_STRIP, 1), sticky="ns")
 
         entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)

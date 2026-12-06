@@ -7,7 +7,21 @@ from typing import Any, Sequence
 
 import customtkinter as ctk
 
-from ObyG.ui.theme import BG_PANEL, BORDER, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, BTN_PR_HOVER, CORNER, FONT_FAMILY_UI, TEXT_MAIN
+from ObyG.ui.theme import (
+    BG_PANEL,
+    BORDER,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    BTN_PR_HOVER,
+    CORNER,
+    CORNER_SM,
+    FONT_BODY,
+    FONT_BUTTON_BOLD,
+    FONT_CAPTION,
+    TEXT_MAIN,
+    TEXT_ON_ACCENT,
+)
 
 
 def ask_choice(parent, title: str, message: str, choices: Sequence[tuple[str, Any]]) -> Any:
@@ -25,16 +39,18 @@ def ask_choice(parent, title: str, message: str, choices: Sequence[tuple[str, An
         window.destroy()
 
     ctk.CTkLabel(window, text=message, justify="left", wraplength=420, text_color=TEXT_MAIN,
-                 font=(FONT_FAMILY_UI, 13)).pack(padx=24, pady=(20, 16), anchor="w")
+                 font=FONT_BODY).pack(padx=20, pady=(20, 16), anchor="w")
     row = ctk.CTkFrame(window, fg_color="transparent")
-    row.pack(padx=18, pady=(0, 18), anchor="e")
+    row.pack(padx=20, pady=(0, 16), anchor="e")
     for position, (label, value) in enumerate(choices):
         first = position == 0
         ctk.CTkButton(
-            row, text=label, height=32, corner_radius=CORNER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12),
+            row, text=label, height=32, corner_radius=CORNER,
+            text_color=TEXT_ON_ACCENT if first else TEXT_MAIN,
+            font=FONT_BUTTON_BOLD if first else FONT_BODY,
             fg_color=BTN_PRIMARY if first else BTN_IDLE, hover_color=BTN_PR_HOVER if first else BTN_HOVER,
             command=lambda v=value: choose(v),
-        ).pack(side="left", padx=6)
+        ).pack(side="left", padx=(0 if first else 8, 0))
     window.bind("<Escape>", lambda e: window.destroy())
     window.bind("<Return>", lambda e: choose(choices[0][1]))
     window.update_idletasks()
@@ -72,12 +88,18 @@ class HoverTip:
             window.overrideredirect(True)
             window.configure(bg=BORDER)
             ctk.CTkLabel(
-                window, text=self.text, justify="left", fg_color=BG_PANEL, text_color=TEXT_MAIN, corner_radius=0,
-                font=(FONT_FAMILY_UI, 11), padx=10, pady=6,
+                window, text=self.text, justify="left", fg_color=BG_PANEL, text_color=TEXT_MAIN, corner_radius=CORNER_SM,
+                font=FONT_CAPTION, padx=10, pady=6,
             ).pack(padx=1, pady=1)
             window.update_idletasks()
-            x = self.widget.winfo_rootx() + (self.widget.winfo_width() - window.winfo_reqwidth()) // 2
-            window.geometry(f"+{max(0, x)}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
+            req_w, req_h = window.winfo_reqwidth(), window.winfo_reqheight()
+            screen_w, screen_h = self.widget.winfo_screenwidth(), self.widget.winfo_screenheight()
+            x = self.widget.winfo_rootx() + (self.widget.winfo_width() - req_w) // 2
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+            x = max(8, min(x, max(8, screen_w - req_w - 8)))
+            if y + req_h > screen_h - 8:
+                y = max(8, self.widget.winfo_rooty() - req_h - 4)
+            window.geometry(f"+{x}+{y}")
             window.deiconify()
             window.attributes("-topmost", True)
         except tk.TclError:

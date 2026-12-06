@@ -23,8 +23,14 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    CORNER_PANEL,
+    FONT_BUTTON,
+    FONT_CAPTION,
+    FONT_FAMILY_UI,
+    FONT_SECTION,
     TEXT_MAIN,
     TEXT_MUTED,
+    TEXT_ON_ACCENT,
 )
 
 OVERLAY_REFRESH_DEBOUNCE_MS = 35
@@ -41,64 +47,72 @@ class PreviewCropMixin:
     """Mixin for image preview canvas, zoom/page controls, and Region OCR crop selection."""
 
     def setup_left_panel(self):
-        self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.panel_left.grid(row=0, column=0, padx=(15, 10), pady=15, sticky="nsew")
+        self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
+        self.panel_left.grid(row=0, column=0, padx=(16, 8), pady=16, sticky="nsew")
 
         self.frame_top_loader = ctk.CTkFrame(self.panel_left, fg_color="transparent")
-        self.frame_top_loader.pack(fill="x", padx=15, pady=(12, 0))
+        self.frame_top_loader.pack(fill="x", padx=16, pady=(16, 0))
 
         self.frame_file_btns = ctk.CTkFrame(self.frame_top_loader, fg_color="transparent")
-        self.frame_file_btns.pack(fill="x", pady=(0, 5))
+        self.frame_file_btns.pack(fill="x", pady=(0, 6))
 
         self.btn_select_folder = ctk.CTkButton(self.frame_file_btns, text="Chọn Thư Mục", height=32, corner_radius=CORNER,
-                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_folder)
-        self.btn_select_folder.pack(side="left", expand=True, fill="x", padx=(0, 5))
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.select_folder)
+        self.btn_select_folder.pack(side="left", expand=True, fill="x", padx=(0, 6))
 
         self.btn_select_images = ctk.CTkButton(self.frame_file_btns, text="Chọn File Ảnh", height=32, corner_radius=CORNER,
-                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=("Segoe UI", 12), command=self.select_images)
-        self.btn_select_images.pack(side="right", expand=True, fill="x", padx=(5, 0))
+                                               fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.select_images)
+        self.btn_select_images.pack(side="right", expand=True, fill="x", padx=(6, 0))
 
-        self.lbl_drag_drop = ctk.CTkLabel(self.frame_top_loader, text="Hoặc kéo thả trực tiếp vào giao diện", text_color=TEXT_MUTED, font=("Segoe UI", 11, "italic"))
-        self.lbl_drag_drop.pack(pady=(0, 5))
+        self.lbl_drag_drop = ctk.CTkLabel(self.frame_top_loader, text="Hoặc kéo thả trực tiếp vào giao diện", text_color=TEXT_MUTED, font=(FONT_FAMILY_UI, 11, "italic"))
+        self.lbl_drag_drop.pack(pady=(0, 6))
 
         self.frame_controls = ctk.CTkFrame(self.panel_left, fg_color="transparent")
-        self.frame_controls.pack(pady=(6, 6))
+        self.frame_controls.pack(pady=(8, 8))
 
-        self.btn_zoom_out = ctk.CTkButton(self.frame_controls, text="−", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_out)
+        self.btn_zoom_out = ctk.CTkButton(self.frame_controls, text="−", width=30, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.zoom_out)
         self.btn_zoom_out.pack(side="left", padx=(0, 4))
+        HoverTip(self.btn_zoom_out, "Thu nhỏ")
 
-        self.lbl_zoom = ctk.CTkLabel(self.frame_controls, text=f"{self.zoom_percent}%", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=40)
+        self.lbl_zoom = ctk.CTkLabel(self.frame_controls, text=f"{self.zoom_percent}%", font=(FONT_FAMILY_UI, 11, "bold"), text_color=TEXT_MAIN, width=44)
         self.lbl_zoom.pack(side="left")
         self.lbl_zoom.configure(cursor="hand2")
         self.lbl_zoom.bind("<Button-1>", self.zoom_fit)  # click the % to fit the page again
+        HoverTip(self.lbl_zoom, "Bấm để vừa khung")
 
-        self.btn_zoom_in = ctk.CTkButton(self.frame_controls, text="+", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.zoom_in)
-        self.btn_zoom_in.pack(side="left", padx=(4, 15))
+        self.btn_zoom_in = ctk.CTkButton(self.frame_controls, text="+", width=30, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.zoom_in)
+        self.btn_zoom_in.pack(side="left", padx=(4, 16))
+        HoverTip(self.btn_zoom_in, "Phóng to")
 
-        self.btn_prev = ctk.CTkButton(self.frame_controls, text="<", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.prev_image, state="disabled")
+        self.btn_prev = ctk.CTkButton(self.frame_controls, text="<", width=30, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.prev_image, state="disabled")
         self.btn_prev.pack(side="left", padx=(0, 4))
+        HoverTip(self.btn_prev, "Trang trước")
 
-        self.lbl_page = ctk.CTkLabel(self.frame_controls, text="0 / 0  ▾", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN, width=78, height=24, fg_color=BTN_IDLE, corner_radius=CORNER)
+        self.lbl_page = ctk.CTkLabel(self.frame_controls, text="0 / 0  ▾", font=(FONT_FAMILY_UI, 11, "bold"), text_color=TEXT_MAIN, width=82, height=28, fg_color=BTN_IDLE, corner_radius=CORNER)
         self.lbl_page.pack(side="left")
         self.lbl_page.configure(cursor="hand2")
         self.lbl_page.bind("<Button-1>", self.open_page_menu)  # "3 / 19 ▾" drops down the list of pages
         self.bind("<Control-g>", self.open_page_picker)
+        HoverTip(self.lbl_page, "Chọn nhanh trang")
 
-        self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.next_image, state="disabled")
+        self.btn_next = ctk.CTkButton(self.frame_controls, text=">", width=30, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.next_image, state="disabled")
         self.btn_next.pack(side="left", padx=(4, 4))
+        HoverTip(self.btn_next, "Trang sau")
 
-        self.btn_thumbnails = ctk.CTkButton(self.frame_controls, text="▦", width=28, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI Symbol", 13), command=self.open_page_picker)
-        self.btn_thumbnails.pack(side="left", padx=(0, 10))
+        self.btn_thumbnails = ctk.CTkButton(self.frame_controls, text="▦", width=30, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI Symbol", 13), command=self.open_page_picker)
+        self.btn_thumbnails.pack(side="left", padx=(0, 12))
         HoverTip(self.btn_thumbnails, "Xem ảnh thu nhỏ (Ctrl+G)\nXem mọi trang cùng lúc, bấm một trang để nhảy tới.\nĐang OCR thì chỉ xem.")
 
-        self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=30, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, font=("Segoe UI", 12), command=self.toggle_crop_mode, state="disabled")
+        self.btn_crop_ocr = ctk.CTkButton(self.frame_controls, text="✂", width=32, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.toggle_crop_mode, state="disabled")
         self.btn_crop_ocr.pack(side="left", padx=(0, 6))
+        HoverTip(self.btn_crop_ocr, "Khoanh vùng để OCR lại")
 
-        self.btn_toggle_overlay = ctk.CTkButton(self.frame_controls, text="Box", width=46, height=24, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.toggle_box_overlay, state="disabled")
+        self.btn_toggle_overlay = ctk.CTkButton(self.frame_controls, text="Box", width=48, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 11, "bold"), command=self.toggle_box_overlay, state="disabled")
         self.btn_toggle_overlay.pack(side="left", padx=(0, 0))
+        HoverTip(self.btn_toggle_overlay, "Bật/tắt khung chữ trên ảnh")
 
-        self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.canvas_frame.pack(expand=True, fill="both", padx=15, pady=(0, 15))
+        self.canvas_frame = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
+        self.canvas_frame.pack(expand=True, fill="both", padx=16, pady=(0, 16))
         self.canvas_frame.grid_rowconfigure(0, weight=1)
         self.canvas_frame.grid_columnconfigure(0, weight=1)
 
@@ -114,7 +128,7 @@ class PreviewCropMixin:
             yscrollcommand=lambda *view: (self.vbar.set(*view), self._on_view_changed()),
             xscrollcommand=lambda *view: (self.hbar.set(*view), self._on_view_changed()),
         )
-        self.img_canvas.create_text(250, 300, text="Drop Images Here", fill=TEXT_MUTED, font=("Segoe UI", 13), tags="placeholder")
+        self.img_canvas.create_text(250, 300, text="Kéo thả ảnh hoặc thư mục vào đây", fill=TEXT_MUTED, font=(FONT_FAMILY_UI, 13), tags="placeholder")
         self.img_canvas.bind("<Configure>", self._on_canvas_resize)
         self.img_canvas.bind("<ButtonPress-1>", self._on_canvas_primary_press)
         self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
@@ -125,13 +139,13 @@ class PreviewCropMixin:
         self.img_canvas.bind("<ButtonPress-2>", self._on_canvas_pan_start)
         self.img_canvas.bind("<B2-Motion>", self._on_canvas_pan_move)
 
-        self.frame_crop_confirm = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BTN_PRIMARY)
-        self.lbl_crop_confirm = ctk.CTkLabel(self.frame_crop_confirm, text="Vùng đã chọn", font=("Segoe UI", 11, "bold"), text_color=TEXT_MAIN)
-        self.lbl_crop_confirm.pack(side="left", padx=(10, 8), pady=6)
-        self.btn_confirm_crop = ctk.CTkButton(self.frame_crop_confirm, text="OCR vùng này", width=105, height=26, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11, "bold"), command=self.confirm_crop_ocr)
-        self.btn_confirm_crop.pack(side="left", padx=(0, 6), pady=6)
-        self.btn_cancel_crop = ctk.CTkButton(self.frame_crop_confirm, text="Hủy", width=60, height=26, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Segoe UI", 11), command=self.cancel_crop_selection)
-        self.btn_cancel_crop.pack(side="left", padx=(0, 10), pady=6)
+        self.frame_crop_confirm = ctk.CTkFrame(self.panel_left, fg_color=BG_INPUT, corner_radius=CORNER_PANEL, border_width=1, border_color=BTN_PRIMARY)
+        self.lbl_crop_confirm = ctk.CTkLabel(self.frame_crop_confirm, text="Vùng đã chọn", font=FONT_SECTION, text_color=TEXT_MAIN)
+        self.lbl_crop_confirm.pack(side="left", padx=(12, 8), pady=8)
+        self.btn_confirm_crop = ctk.CTkButton(self.frame_crop_confirm, text="OCR vùng này", width=108, height=28, corner_radius=CORNER, fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT, font=(FONT_FAMILY_UI, 11, "bold"), command=self.confirm_crop_ocr)
+        self.btn_confirm_crop.pack(side="left", padx=(0, 6), pady=8)
+        self.btn_cancel_crop = ctk.CTkButton(self.frame_crop_confirm, text="Hủy", width=64, height=28, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_CAPTION, command=self.cancel_crop_selection)
+        self.btn_cancel_crop.pack(side="left", padx=(0, 12), pady=8)
 
     # ================================
     # XỬ LÝ ẢNH & ZOOM TỰ ĐỘNG KHỚP

@@ -48,10 +48,20 @@ from ObyG.ui.theme import (
     BTN_PRIMARY,
     BTN_PR_HOVER,
     CORNER,
+    CORNER_PANEL,
+    CORNER_SM,
     EXPORT_CHOICES,
+    FONT_BODY,
+    FONT_BUTTON,
+    FONT_CAPTION,
     FONT_FAMILY_UI,
+    FONT_MONO,
+    FONT_SECTION,
+    FONT_TITLE,
+    STATUS_WARN,
     TEXT_MAIN,
     TEXT_MUTED,
+    TEXT_ON_ACCENT,
 )
 
 
@@ -83,59 +93,59 @@ class SettingsPanelMixin:
     # ---------------------------------------------------------
     def setup_right_panel(self):
         self.panel_right = ctk.CTkFrame(self, fg_color="transparent")
-        self.panel_right.grid(row=0, column=1, padx=(5, 15), pady=15, sticky="nsew")
+        self.panel_right.grid(row=0, column=1, padx=(8, 16), pady=16, sticky="nsew")
 
         self.frame_setup = ctk.CTkFrame(self.panel_right, fg_color="transparent")
         self.frame_setup.pack(expand=True, fill="both")
 
         self.frame_setup_header = ctk.CTkFrame(self.frame_setup, fg_color="transparent")
-        self.frame_setup_header.pack(fill="x", pady=(0, 10))
-        self.lbl_title_right = ctk.CTkLabel(self.frame_setup_header, text="CÀI ĐẶT & XỬ LÝ", font=("Segoe UI", 13, "bold"), text_color=TEXT_MAIN)
+        self.frame_setup_header.pack(fill="x", pady=(0, 12))
+        self.lbl_title_right = ctk.CTkLabel(self.frame_setup_header, text="CÀI ĐẶT & XỬ LÝ", font=FONT_TITLE, text_color=TEXT_MAIN)
         self.lbl_title_right.pack(side="left")
         self.btn_check_update = ctk.CTkButton(
             self.frame_setup_header,
             text="↻ Cập nhật",
-            width=95,
-            height=26,
+            width=100,
+            height=28,
             corner_radius=CORNER,
             fg_color=BTN_IDLE,
             hover_color=BTN_HOVER,
             border_width=1,
             border_color=BORDER,
             text_color=TEXT_MAIN,
-            font=(FONT_FAMILY_UI, 11),
+            font=FONT_CAPTION,
             command=lambda: self.check_updates_async(manual=True),
         )
         self.btn_check_update.pack(side="right")
 
-        self.frame_api = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.frame_api.pack(fill="x", pady=(0, 15))
+        self.frame_api = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
+        self.frame_api.pack(fill="x", pady=(0, 12))
         self.frame_api_header = ctk.CTkFrame(self.frame_api, fg_color="transparent")
-        self.frame_api_header.pack(fill="x", padx=15, pady=(10, 4))
-        self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
+        self.frame_api_header.pack(fill="x", padx=16, pady=(12, 6))
+        self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_api.pack(side="left")
         self.combo_api_mode = ctk.CTkOptionMenu(
             self.frame_api_header,
             values=list(API_MODE_OPTIONS),
-            width=155,
-            height=24,
+            width=160,
+            height=28,
             fg_color=BG_INPUT,
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
-            font=(FONT_FAMILY_UI, 11),
-            dropdown_font=(FONT_FAMILY_UI, 11),
+            font=FONT_CAPTION,
+            dropdown_font=FONT_CAPTION,
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
         self.frame_api_row = ctk.CTkFrame(self.frame_api, fg_color="transparent")
-        self.frame_api_row.pack(fill="x", padx=15, pady=(0, 15))
-        self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 12))
+        self.frame_api_row.pack(fill="x", padx=16, pady=(0, 16))
+        self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN, font=FONT_BODY)
         self.entry_api.pack(side="left", expand=True, fill="x", padx=(0, 8))
         self.btn_refresh_models = ctk.CTkButton(
             self.frame_api_row,
             text="↻ Tải Model",
-            width=105,
+            width=108,
             height=32,
             corner_radius=CORNER,
             fg_color=BTN_IDLE,
@@ -143,19 +153,19 @@ class SettingsPanelMixin:
             border_width=1,
             border_color=BORDER,
             text_color=TEXT_MAIN,
-            font=("Segoe UI", 12),
+            font=FONT_BUTTON,
             command=lambda: self.refresh_models_async(manual=True),
         )
         self.btn_refresh_models.pack(side="right")
 
-        self.frame_options = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.frame_options.pack(fill="x", pady=(0, 15))
+        self.frame_options = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
+        self.frame_options.pack(fill="x", pady=(0, 12))
         self.frame_options.grid_columnconfigure(0, weight=2)
         self.frame_options.grid_columnconfigure(1, weight=2)
         self.frame_options.grid_columnconfigure(2, weight=1)
 
-        self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
-        self.lbl_model.grid(row=0, column=0, padx=(15, 5), pady=(10, 2), sticky="w")
+        self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_model.grid(row=0, column=0, padx=(16, 6), pady=(12, 4), sticky="w")
         self.combo_model = ctk.CTkOptionMenu(
             self.frame_options,
             values=[m.name for m in DEFAULT_FALLBACK_MODELS],
@@ -163,31 +173,31 @@ class SettingsPanelMixin:
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
-            font=(FONT_FAMILY_UI, 12),
-            dropdown_font=(FONT_FAMILY_UI, 12),
+            font=FONT_BODY,
+            dropdown_font=FONT_BODY,
             command=self.on_model_selected,
         )
-        self.combo_model.grid(row=1, column=0, padx=(15, 5), pady=(0, 8), sticky="ew")
+        self.combo_model.grid(row=1, column=0, padx=(16, 6), pady=(0, 8), sticky="ew")
         self.combo_model.set(DEFAULT_MODEL)
 
-        self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
-        self.lbl_thinking.grid(row=0, column=1, padx=5, pady=(10, 2), sticky="w")
+        self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_thinking.grid(row=0, column=1, padx=6, pady=(12, 4), sticky="w")
         self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
                                                 fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
-                                                font=(FONT_FAMILY_UI, 12), dropdown_font=(FONT_FAMILY_UI, 12))
-        self.combo_thinking.grid(row=1, column=1, padx=5, pady=(0, 8), sticky="ew")
+                                                font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_thinking.grid(row=1, column=1, padx=6, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
-        self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
-        self.lbl_threads.grid(row=0, column=2, padx=(5, 15), pady=(10, 2), sticky="w")
+        self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_threads.grid(row=0, column=2, padx=(6, 16), pady=(12, 4), sticky="w")
         self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER, corner_radius=CORNER,
-                                               font=(FONT_FAMILY_UI, 12), dropdown_font=(FONT_FAMILY_UI, 12))
-        self.combo_threads.grid(row=1, column=2, padx=(5, 15), pady=(0, 8), sticky="ew")
+                                               font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_threads.grid(row=1, column=2, padx=(6, 16), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
-        self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=("Segoe UI", 11), text_color=TEXT_MUTED)
-        self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=15, pady=(2, 2), sticky="w")
+        self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
         self.combo_prompt_mode = ctk.CTkOptionMenu(
             self.frame_options,
             values=list(PROMPT_MODE_LABELS.values()),
@@ -195,78 +205,78 @@ class SettingsPanelMixin:
             button_color=BTN_IDLE,
             button_hover_color=BTN_HOVER,
             corner_radius=CORNER,
-            font=(FONT_FAMILY_UI, 12),
-            dropdown_font=(FONT_FAMILY_UI, 12),
+            font=FONT_BODY,
+            dropdown_font=FONT_BODY,
         )
-        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=15, pady=(0, 12), sticky="ew")
+        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
 
-        self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
-        self.frame_control.pack(fill="x", pady=(0, 15))
+        self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
+        self.frame_control.pack(fill="x", pady=(0, 12))
 
         self.frame_action = ctk.CTkFrame(self.frame_control, fg_color="transparent")
-        self.frame_action.pack(fill="x", padx=15, pady=(15, 10))
+        self.frame_action.pack(fill="x", padx=16, pady=(16, 10))
 
-        self.btn_start = ctk.CTkButton(self.frame_action, text="Start OCR", height=38, width=120, corner_radius=CORNER,
-                                       fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, font=("Segoe UI", 13, "bold"), command=self.start_ocr_thread)
+        self.btn_start = ctk.CTkButton(self.frame_action, text="Bắt đầu OCR", height=38, width=128, corner_radius=CORNER,
+                                       fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT, font=FONT_TITLE, command=self.start_ocr_thread)
         self.btn_start.pack(side="left")
 
         # NÚT TẠM DỪNG / TIẾP TỤC
-        self.btn_pause = ctk.CTkButton(self.frame_action, text="Pause", height=38, width=100, corner_radius=CORNER,
+        self.btn_pause = ctk.CTkButton(self.frame_action, text="Tạm dừng", height=38, width=104, corner_radius=CORNER,
                                        fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER,
-                                       font=("Segoe UI", 12), command=self.toggle_pause, state="disabled")
-        self.btn_pause.pack(side="left", padx=(10, 0))
+                                       text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.toggle_pause, state="disabled")
+        self.btn_pause.pack(side="left", padx=(8, 0))
 
-        self.btn_stop = ctk.CTkButton(self.frame_action, text="Stop", height=38, width=90, corner_radius=CORNER,
+        self.btn_stop = ctk.CTkButton(self.frame_action, text="Dừng", height=38, width=84, corner_radius=CORNER,
                                       fg_color=BTN_IDLE, hover_color=BTN_HOVER, border_width=1, border_color=BORDER,
-                                      font=("Segoe UI", 12), command=self.stop_and_review, state="disabled")
-        self.btn_stop.pack(side="left", padx=(10, 0))
+                                      text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.stop_and_review, state="disabled")
+        self.btn_stop.pack(side="left", padx=(8, 0))
 
-        self.lbl_file_count = ctk.CTkLabel(self.frame_action, text="Files: 0", text_color=TEXT_MUTED, font=("Segoe UI", 12))
+        self.lbl_file_count = ctk.CTkLabel(self.frame_action, text="Số ảnh: 0", text_color=TEXT_MUTED, font=FONT_BODY)
         self.lbl_file_count.pack(side="right")
 
         self.frame_progress = ctk.CTkFrame(self.frame_control, fg_color="transparent")
-        self.frame_progress.pack(fill="x", padx=15, pady=(0, 15))
+        self.frame_progress.pack(fill="x", padx=16, pady=(0, 16))
 
-        self.lbl_status_main = ctk.CTkLabel(self.frame_progress, text="Ready", text_color=TEXT_MUTED, font=("Segoe UI", 11))
-        self.lbl_status_main.pack(anchor="w", pady=(0, 2))
+        self.lbl_status_main = ctk.CTkLabel(self.frame_progress, text="Sẵn sàng", text_color=TEXT_MUTED, font=FONT_CAPTION)
+        self.lbl_status_main.pack(anchor="w", pady=(0, 4))
 
-        self.progress_bar = ctk.CTkProgressBar(self.frame_progress, height=4, corner_radius=0, progress_color=BTN_PRIMARY, fg_color=BG_INPUT)
+        self.progress_bar = ctk.CTkProgressBar(self.frame_progress, height=6, corner_radius=CORNER_SM, progress_color=BTN_PRIMARY, fg_color=BG_INPUT)
         self.progress_bar.pack(fill="x")
         self.progress_bar.set(0)
 
         self.frame_log_header = ctk.CTkFrame(self.frame_setup, fg_color="transparent")
-        self.frame_log_header.pack(fill="x", pady=(0, 4))
+        self.frame_log_header.pack(fill="x", pady=(0, 6))
         self.lbl_log_title = ctk.CTkLabel(self.frame_log_header, text="NHẬT KÝ XỬ LÝ", font=(FONT_FAMILY_UI, 11, "bold"), text_color=TEXT_MUTED)
         self.lbl_log_title.pack(side="left")
         self.btn_clear_log = ctk.CTkButton(
             self.frame_log_header,
             text="Xóa",
-            width=48,
-            height=22,
+            width=54,
+            height=26,
             corner_radius=CORNER,
             fg_color=BTN_IDLE,
             hover_color=BTN_HOVER,
             text_color=TEXT_MAIN,
-            font=(FONT_FAMILY_UI, 11),
+            font=FONT_CAPTION,
             command=self.clear_log,
         )
         self.btn_clear_log.pack(side="right")
         self.btn_copy_log = ctk.CTkButton(
             self.frame_log_header,
-            text="Copy log",
-            width=72,
-            height=22,
+            text="Sao chép log",
+            width=92,
+            height=26,
             corner_radius=CORNER,
             fg_color=BTN_IDLE,
             hover_color=BTN_HOVER,
             text_color=TEXT_MAIN,
-            font=(FONT_FAMILY_UI, 11),
+            font=FONT_CAPTION,
             command=self.copy_log_to_clipboard,
         )
         self.btn_copy_log.pack(side="right", padx=(0, 6))
 
-        self.textbox = ctk.CTkTextbox(self.frame_setup, font=("Consolas", 12), fg_color=BG_INPUT, corner_radius=CORNER, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, state="disabled")
+        self.textbox = ctk.CTkTextbox(self.frame_setup, font=FONT_MONO, fg_color=BG_INPUT, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER, text_color=TEXT_MAIN, state="disabled")
         self.textbox.pack(expand=True, fill="both")
         self._configure_log_tags()
 
@@ -315,9 +325,9 @@ class SettingsPanelMixin:
             self.batch_runner.pause()
             self.is_paused = True
             self.set_config_controls_state("normal")
-            self.btn_pause.configure(text="Resume", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER)
-            self.lbl_status_main.configure(text="Paused (có thể chỉnh cấu hình)", text_color="#ffcc00")
-            self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level, Threads hoặc Prompt Mode trước khi Resume.")
+            self.btn_pause.configure(text="Tiếp tục", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
+            self.lbl_status_main.configure(text="Đang tạm dừng (có thể chỉnh cấu hình)", text_color=STATUS_WARN)
+            self.log("⏸️ Tiến trình đã tạm dừng. Có thể chỉnh API Key, API Mode, Model, Thinking Level, Threads hoặc Prompt Mode trước khi Tiếp tục.")
             if hasattr(self, "_sync_page_nav"):
                 self._sync_page_nav()
         else:
@@ -328,8 +338,8 @@ class SettingsPanelMixin:
             new_cfg = self._build_runtime_config()
             self.set_config_controls_state("disabled")
             self.is_paused = False
-            self.btn_pause.configure(text="Pause", fg_color=BTN_IDLE, hover_color=BTN_HOVER)
-            self.lbl_status_main.configure(text=f"Running ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
+            self.btn_pause.configure(text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
+            self.lbl_status_main.configure(text=f"Đang xử lý ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
             self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | prompt={new_cfg.prompt_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
             self.batch_runner.resume(new_cfg)
             if hasattr(self, "_sync_page_nav"):
@@ -537,9 +547,9 @@ class SettingsPanelMixin:
         self.active_checkpoint_file = None
         self.manual_zoom = False
 
-        self.lbl_file_count.configure(text=f"Files: {len(self.image_files)}", text_color=TEXT_MAIN)
+        self.lbl_file_count.configure(text=f"Số ảnh: {len(self.image_files)}", text_color=TEXT_MAIN)
         self.progress_bar.set(0)
-        self.lbl_status_main.configure(text="Ready to Process", text_color=TEXT_MUTED)
+        self.lbl_status_main.configure(text="Sẵn sàng xử lý", text_color=TEXT_MUTED)
 
         self.log(f"📁 Loaded {len(self.image_files)} files.", clear=True)
         self.load_preview_image(0)

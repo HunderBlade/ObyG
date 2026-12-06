@@ -24,7 +24,20 @@ from ObyG.core.updater import (
     is_frozen_executable,
     launch_windows_updater,
 )
-from ObyG.ui.theme import BG_MAIN, BG_PANEL, BORDER, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, TEXT_MAIN, TEXT_MUTED
+from ObyG.ui.theme import (
+    BG_MAIN,
+    BG_PANEL,
+    BORDER,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    CORNER,
+    CORNER_PANEL,
+    FONT_CAPTION,
+    FONT_SECTION,
+    TEXT_MAIN,
+    TEXT_MUTED,
+)
 
 
 class UpdaterUiMixin:
@@ -165,23 +178,23 @@ class UpdaterUiMixin:
         modal.transient(self)
         modal.grab_set()
 
-        panel = ctk.CTkFrame(modal, fg_color=BG_PANEL, corner_radius=CORNER, border_width=1, border_color=BORDER)
+        panel = ctk.CTkFrame(modal, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
         panel.pack(expand=True, fill="both", padx=12, pady=12)
 
         lbl_title = ctk.CTkLabel(
             panel,
             text=f"Đang tải ObyG.exe ({manifest.build_sha})...",
-            font=("Segoe UI", 12, "bold"),
+            font=FONT_SECTION,
             text_color=TEXT_MAIN,
         )
-        lbl_title.pack(anchor="w", padx=15, pady=(14, 8))
+        lbl_title.pack(anchor="w", padx=16, pady=(14, 8))
 
         progress_bar = ctk.CTkProgressBar(panel, height=10, corner_radius=CORNER, fg_color=BG_MAIN, progress_color=BTN_PRIMARY)
-        progress_bar.pack(fill="x", padx=15, pady=(0, 8))
+        progress_bar.pack(fill="x", padx=16, pady=(0, 8))
         progress_bar.set(0)
 
-        lbl_detail = ctk.CTkLabel(panel, text="Đang kết nối...", font=("Segoe UI", 11), text_color=TEXT_MUTED)
-        lbl_detail.pack(anchor="w", padx=15, pady=(0, 10))
+        lbl_detail = ctk.CTkLabel(panel, text="Đang kết nối...", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        lbl_detail.pack(anchor="w", padx=16, pady=(0, 10))
 
         def _on_cancel() -> None:
             cancel_event.set()
@@ -196,7 +209,7 @@ class UpdaterUiMixin:
             fg_color=BTN_IDLE,
             hover_color=BTN_HOVER,
             text_color=TEXT_MAIN,
-            font=("Segoe UI", 11),
+            font=FONT_CAPTION,
             command=_on_cancel,
         )
         btn_cancel.pack(anchor="e", padx=15, pady=(0, 10))

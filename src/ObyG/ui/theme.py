@@ -1,18 +1,30 @@
 """Pure UI theme color, font, and layout constants for ObyG."""
 
 BG_MAIN = "#120e15"
-BG_PANEL = "#1b151f"
-BG_INPUT = "#0c090e"
-BORDER = "#35263b"
-TEXT_MAIN = "#e0d1df"
-TEXT_MUTED = "#8f7d8f"
-BTN_IDLE = "#2f1d33"
-BTN_HOVER = "#4c2b52"
+BG_PANEL = "#1b1520"
+BG_INPUT = "#0d0a10"
+BORDER = "#4a3854"
+TEXT_MAIN = "#eee4ee"
+TEXT_MUTED = "#a896ab"
+TEXT_ON_ACCENT = "#ffffff"
+BTN_IDLE = "#2c1e33"
+BTN_HOVER = "#442c4f"
 BTN_PRIMARY = "#821b44"
 BTN_PR_HOVER = "#a62357"
-CORNER = 2
+STATUS_WARN = "#facc15"
+
+CORNER_PANEL = 10
+CORNER = 6
+CORNER_SM = 4
 
 FONT_FAMILY_UI = "Segoe UI"
+FONT_TITLE = (FONT_FAMILY_UI, 13, "bold")
+FONT_SECTION = (FONT_FAMILY_UI, 12, "bold")
+FONT_BODY = (FONT_FAMILY_UI, 12)
+FONT_CAPTION = (FONT_FAMILY_UI, 11)
+FONT_BUTTON = (FONT_FAMILY_UI, 12)
+FONT_BUTTON_BOLD = (FONT_FAMILY_UI, 12, "bold")
+FONT_MONO = ("Consolas", 12)
 FONT_VI = (FONT_FAMILY_UI, 14)
 FONT_EDITOR = (FONT_FAMILY_UI, 17)   # same size as the lines in the furigana view
 FONT_JP = FONT_EDITOR

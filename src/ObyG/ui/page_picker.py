@@ -7,7 +7,20 @@ import tkinter as tk
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageOps
 
-from ObyG.ui.theme import BG_MAIN, BG_PANEL, BORDER, BTN_HOVER, BTN_IDLE, BTN_PRIMARY, CORNER, FONT_FAMILY_UI, TEXT_MAIN
+from ObyG.ui.theme import (
+    BG_MAIN,
+    BG_PANEL,
+    BORDER,
+    BTN_HOVER,
+    BTN_IDLE,
+    BTN_PRIMARY,
+    CORNER,
+    CORNER_PANEL,
+    FONT_BODY,
+    FONT_FAMILY_UI,
+    TEXT_MAIN,
+    TEXT_ON_ACCENT,
+)
 
 PICKER_COLUMNS = 5
 THUMB_SIZE = (140, 198)
@@ -66,7 +79,7 @@ class PagePickerMixin:
         popup.overrideredirect(True)
         popup.configure(bg=BORDER)
         self._page_menu = popup
-        body = ctk.CTkFrame(popup, fg_color=BG_PANEL, corner_radius=0)
+        body = ctk.CTkFrame(popup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL)
         body.pack(padx=1, pady=1)
 
         count = len(self.image_files)
@@ -80,7 +93,8 @@ class PagePickerMixin:
             current = index == self.current_img_index
             ctk.CTkButton(
                 listing, text=f"Trang {index + 1}", width=PAGE_MENU_WIDTH, height=28, corner_radius=CORNER,
-                fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN,
+                fg_color=BTN_PRIMARY if current else BTN_IDLE, hover_color=BTN_HOVER,
+                text_color=TEXT_ON_ACCENT if current else TEXT_MAIN,
                 font=(FONT_FAMILY_UI, 12, "bold" if current else "normal"),
                 command=lambda i=index: self._pick_from_menu(i),
             ).pack(fill="x", pady=2)
@@ -146,7 +160,7 @@ class PagePickerMixin:
         window.geometry("900x660")
         window.configure(fg_color=BG_MAIN)
         window.transient(self)
-        grid = ctk.CTkScrollableFrame(window, fg_color=BG_PANEL, corner_radius=CORNER)
+        grid = ctk.CTkScrollableFrame(window, fg_color=BG_PANEL, corner_radius=CORNER_PANEL)
         grid.pack(expand=True, fill="both", padx=8, pady=8)
         for column in range(PICKER_COLUMNS):
             grid.grid_columnconfigure(column, weight=1)
@@ -163,8 +177,8 @@ class PagePickerMixin:
                 corner_radius=CORNER,
                 fg_color=BTN_PRIMARY if current else BTN_IDLE,
                 hover_color=BTN_HOVER,
-                text_color=TEXT_MAIN,
-                font=(FONT_FAMILY_UI, 12),
+                text_color=TEXT_ON_ACCENT if current else TEXT_MAIN,
+                font=FONT_BODY,
                 command=lambda i=index: self._pick_page(i),
             )
             button.grid(row=index // PICKER_COLUMNS, column=index % PICKER_COLUMNS, padx=4, pady=4, sticky="nsew")
