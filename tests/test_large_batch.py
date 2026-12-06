@@ -101,7 +101,6 @@ class TestLargeBatchExecution(unittest.TestCase):
                     completed: dict[int, object] = {}
                     runner = OcrBatchRunner(
                         images,
-                        out_file,
                         RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                         ocr_page_fn=fast_ocr,
                         on_complete=completed.update,
@@ -114,8 +113,10 @@ class TestLargeBatchExecution(unittest.TestCase):
                     self.assertEqual(len(completed), count)
                     self.assertFalse(cp_file.exists())
 
-                    expected = "".join(f"/{img.name}\nocr-{img.stem}\n\n" for img in images)
-                    self.assertEqual(out_file.read_text(encoding="utf-8"), expected)
+                    self.assertEqual(
+                        [completed[i].items for i in range(count)],
+                        [[{"id": 1, "text": f"ocr-{img.stem}"}] for img in images],
+                    )
 
     def test_checkpoint_resume_at_midpoint_and_100pct_completed_edge_case(self) -> None:
         """T006 & C1: Resuming mid-batch skips completed pages and matches uninterrupted output."""
@@ -131,11 +132,12 @@ class TestLargeBatchExecution(unittest.TestCase):
                     def det_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                         return [{"id": 1, "text": f"text-{path.stem}"}]
 
+                    done_full: dict[int, object] = {}
                     r_full = OcrBatchRunner(
                         images,
-                        out_full,
                         RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                         ocr_page_fn=det_ocr,
+                        on_complete=done_full.update,
                         request_delay=0.0,
                         sleep_slice=0.005,
                     )
@@ -155,11 +157,12 @@ class TestLargeBatchExecution(unittest.TestCase):
                         executed_pages.append(path.name)
                         return [{"id": 1, "text": f"text-{path.stem}"}]
 
+                    done_res: dict[int, object] = {}
                     r_res = OcrBatchRunner(
                         images,
-                        out_resumed,
                         RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                         ocr_page_fn=resume_ocr,
+                        on_complete=done_res.update,
                         checkpoint_file=cp_file,
                         initial_completed_pages=initial_pages,
                         request_delay=0.0,
@@ -172,8 +175,8 @@ class TestLargeBatchExecution(unittest.TestCase):
                     self.assertEqual(len(set(executed_pages)), total - done_count)
                     self.assertFalse(cp_file.exists())
                     self.assertEqual(
-                        out_resumed.read_text(encoding="utf-8"),
-                        out_full.read_text(encoding="utf-8"),
+                        [done_res[i].items for i in sorted(done_res)],
+                        [done_full[i].items for i in sorted(done_full)],
                     )
 
         # Edge case C1: 100% already completed in checkpoint
@@ -194,7 +197,6 @@ class TestLargeBatchExecution(unittest.TestCase):
 
             r_done = OcrBatchRunner(
                 images,
-                out_file,
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=never_called,
                 on_complete=done_results.update,
@@ -224,7 +226,6 @@ class TestLargeBatchExecution(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 images,
-                out_file,
                 RuntimeBatchConfig(api_key="super-secret-key", model="m", thinking_level="high", num_threads=1),
                 ocr_page_fn=fail_later,
                 checkpoint_file=cp_file,
@@ -268,7 +269,6 @@ class TestEtaAndLogLimits(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 images,
-                root / "out.txt",
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=lambda p, _c: [{"id": 1, "text": p.stem}],
                 on_progress=lambda d, t, a: three_arg_calls.append((d, t, a)),
@@ -304,7 +304,6 @@ class TestEtaAndLogLimits(unittest.TestCase):
             cfg = RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1)
             runner = OcrBatchRunner(
                 images,
-                None,
                 cfg,
                 ocr_page_fn=fast_ocr,
                 on_progress_snapshot=snapshots.append,
@@ -350,7 +349,6 @@ class TestEtaAndLogLimits(unittest.TestCase):
                     )
                     runner = OcrBatchRunner(
                         images,
-                        None,
                         cfg,
                         ocr_page_fn=ocr_fn,
                         request_delay=0.0,
@@ -412,7 +410,6 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
             cp_file = root / "checkpoints" / "root_abc12345.json"
             runner = OcrBatchRunner(
                 images,
-                None,
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=lambda p, _c: [{"id": 1, "text": f"{p.parent.name}-{p.name}"}],
                 checkpoint_file=cp_file,
@@ -439,7 +436,6 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
             cp_file = root / "checkpoints" / "chap_12345678.json"
             runner = OcrBatchRunner(
                 images,
-                root / "out.txt",
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1),
                 ocr_page_fn=lambda p, _c: [{"id": 1, "text": p.stem}],
                 checkpoint_file=cp_file,

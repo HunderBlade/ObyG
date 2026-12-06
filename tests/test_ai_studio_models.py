@@ -225,7 +225,6 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 image_files=[img],
-                output_file=out,
                 initial_config=RuntimeBatchConfig(
                     api_key="AIzaKey",
                     model="gemini-3.5-flash-lite",

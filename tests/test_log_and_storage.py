@@ -112,7 +112,6 @@ class TestBatchRunnerLoggingAndDeduplication(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 image_files=images,
-                output_file=tmp_dir / "out.txt",
                 initial_config=cfg,
                 ocr_page_fn=_fake_ocr,
                 on_log=logs.append,

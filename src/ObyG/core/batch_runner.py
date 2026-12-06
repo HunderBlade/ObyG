@@ -24,7 +24,6 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
-from ObyG.core.furigana import strip_ruby
 from ObyG.core.gemini_client import FatalOcrError, _sanitize_error_message, format_friendly_api_error
 
 
@@ -99,7 +98,6 @@ class OcrBatchRunner:
     def __init__(
         self,
         image_files: list[Path],
-        output_file: Path | None,
         initial_config: RuntimeBatchConfig,
         ocr_page_fn: Callable[[Path, RuntimeBatchConfig], list[dict[str, Any]]],
         on_log: Callable[[str], None] | None = None,
@@ -119,7 +117,6 @@ class OcrBatchRunner:
         page_keys: list[str] | None = None,
     ) -> None:
         self._image_files = list(image_files)
-        self._output_file = Path(output_file) if output_file is not None else None
         if page_keys is not None and len(page_keys) == len(self._image_files):
             self._page_keys = list(page_keys)
         else:
@@ -149,7 +146,6 @@ class OcrBatchRunner:
         self._pending: deque[PageTask] = deque()
         self._total = len(self._image_files)
         self._results: dict[int, PageResult] = {}
-        self._next_flush_index = 0
         self._completed_count = 0
         self._completed_in_session = 0
         self._in_flight_count = 0
@@ -186,7 +182,6 @@ class OcrBatchRunner:
             supports_thinking=supports_thinking,
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
-            export_furigana=bool(cfg.export_furigana),
         )
 
     def _log(self, msg: str) -> None:
@@ -220,8 +215,6 @@ class OcrBatchRunner:
         self._batch_start_time = time.time()
         self._paused_at = None
         self._paused_total = 0.0
-        if self._output_file is not None and self._output_file.exists():
-            self._output_file.unlink()
 
         if self._total == 0:
             self._done_event.set()
@@ -246,7 +239,6 @@ class OcrBatchRunner:
                 else:
                     self._pending.append(PageTask(page_index=i, image_path=path, filename=page_key))
 
-            self._flush_contiguous_locked()
             completed_now = self._completed_count
             pending_count = len(self._pending)
 
@@ -340,20 +332,6 @@ class OcrBatchRunner:
             step = min(self._sleep_slice, duration - slept)
             time.sleep(step)
             slept += step
-
-    def _flush_contiguous_locked(self) -> None:
-        """Append contiguous completed pages starting at _next_flush_index (caller holds _lock)."""
-        while self._next_flush_index in self._results:
-            res = self._results[self._next_flush_index]
-            if self._output_file is not None:
-                export_ruby = self._config.export_furigana
-                plain_text = "\n".join(
-                    str(item["text"]) if export_ruby else strip_ruby(str(item["text"]))
-                    for item in res.items
-                )
-                with open(self._output_file, "a", encoding="utf-8") as out:
-                    out.write(f"/{res.filename}\n{plain_text}\n\n")
-            self._next_flush_index += 1
 
     def _abort_fatal(self, exc: Exception) -> None:
         notify_cb = None
@@ -463,7 +441,6 @@ class OcrBatchRunner:
                     if self._fatal_error is not None or self._stopped:
                         return
                     self._results[task.page_index] = result
-                    self._flush_contiguous_locked()
                     self._completed_count += 1
                     self._completed_in_session += 1
                     completed_now = self._completed_count

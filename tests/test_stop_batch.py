@@ -25,7 +25,7 @@ class TestStopBatch(unittest.TestCase):
                 raise second_page_error
 
             runner = OcrBatchRunner(
-                image_files=pages, output_file=folder / "out.txt",
+                image_files=pages,
                 initial_config=RuntimeBatchConfig(api_key="k", model="m", thinking_level="low", num_threads=1,
                                                   supports_thinking=True),
                 ocr_page_fn=ocr, checkpoint_file=folder / "cp.json", request_delay=0, max_retry_delay=0,

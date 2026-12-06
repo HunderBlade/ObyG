@@ -137,7 +137,6 @@ class OcrWorkflowMixin:
         self.save_settings()
         self.is_running = True
         self.is_paused = False
-        self.batch_start_time = time.time()
         self.ocr_results.clear()
         self.original_ocr_results.clear()
         self.__dict__.pop("page_ruby", None)
@@ -159,7 +158,6 @@ class OcrWorkflowMixin:
         try:
             self.batch_runner = OcrBatchRunner(
                 image_files=self.image_files,
-                output_file=None,
                 initial_config=runtime_cfg,
                 ocr_page_fn=self._ocr_single_page,
                 on_log=self.log,

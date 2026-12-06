@@ -103,7 +103,6 @@ class TestDualApiKeySupport(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 image_files=[p1, p2],
-                output_file=out,
                 initial_config=RuntimeBatchConfig(
                     api_key="AQ.Key1",
                     model="gemini-3.5-flash-lite",

@@ -193,7 +193,7 @@ class TestSkipFailingPage(unittest.TestCase):
             cp = Path(tmp) / "cp.json"
             done: dict = {}
             runner = OcrBatchRunner(
-                files, Path(tmp) / "out.txt", RuntimeBatchConfig("k", "m", "high", 1), ocr,
+                files, RuntimeBatchConfig("k", "m", "high", 1), ocr,
                 on_log=logs.append, on_complete=done.update, checkpoint_file=cp,
                 request_delay=0, max_retry_delay=0.1, sleep_slice=0.005, max_page_retries=2,
             )

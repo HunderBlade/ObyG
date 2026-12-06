@@ -41,7 +41,6 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.output_file = None
         self.current_img_index = 0
         self.is_running = False
-        self.batch_start_time = 0
 
         # Biến quản lý Tạm dừng/Tiếp tục & đa luồng
         self.batch_runner: OcrBatchRunner | None = None

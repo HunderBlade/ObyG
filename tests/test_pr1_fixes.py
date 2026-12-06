@@ -60,31 +60,27 @@ class TestCheckpointAndExportFurigana(unittest.TestCase):
         self.assertRegex(path.name, r"^One_Piece_Vol_1_[0-9a-f]{8}\.json$")
         self.assertEqual(path.parent, cp_dir)
 
-    def test_batch_flush_respects_export_furigana_while_checkpoint_keeps_ruby(self) -> None:
-        for export_ruby, expected_out in ((False, "学校に行く"), (True, "学校《がっこう》に行く")):
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                img = root / "001.png"
-                img.write_bytes(b"img")
-                out_file = root / "out.txt"
-                cp_file = root / "chap_checkpoint.json"
-                cfg = RuntimeBatchConfig(
-                    api_key="k", model="m", thinking_level="high",
-                    num_threads=1, export_furigana=export_ruby,
-                )
-                runner = OcrBatchRunner(
-                    [img], out_file, cfg,
-                    ocr_page_fn=lambda _p, _c: [{"id": 1, "text": "学校《がっこう》に行く"}],
-                    checkpoint_file=cp_file,
-                    request_delay=0.0,
-                    clear_on_complete=False,
-                )
-                runner.start()
-                self.assertTrue(runner.wait(timeout=5.0))
-                self.assertIn(expected_out, out_file.read_text(encoding="utf-8"))
-                self.assertNotIn("《》" if not export_ruby else "NOPE", out_file.read_text(encoding="utf-8"))
-                cp = load_checkpoint(cp_file)
-                self.assertEqual(cp.pages["001.png"][0]["text"], "学校《がっこう》に行く")
+    def test_checkpoint_keeps_ruby_across_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img = root / "001.png"
+            img.write_bytes(b"img")
+            cp_file = root / "chap_checkpoint.json"
+            cfg = RuntimeBatchConfig(
+                api_key="k", model="m", thinking_level="high",
+                num_threads=1,
+            )
+            runner = OcrBatchRunner(
+                [img], cfg,
+                ocr_page_fn=lambda _p, _c: [{"id": 1, "text": "学校《がっこう》に行く"}],
+                checkpoint_file=cp_file,
+                request_delay=0.0,
+                clear_on_complete=False,
+            )
+            runner.start()
+            self.assertTrue(runner.wait(timeout=5.0))
+            cp = load_checkpoint(cp_file)
+            self.assertEqual(cp.pages["001.png"][0]["text"], "学校《がっこう》に行く")
 
     def test_edit_export_respects_export_furigana_toggle(self) -> None:
         self.assertEqual(_ExportHost(False)._export_results()[0][0]["text"], "学校に行く")
@@ -173,7 +169,7 @@ class TestStopRaceAndDebugAndJpeg(unittest.TestCase):
             img.write_bytes(b"img")
             cfg = RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=1)
             runner = OcrBatchRunner(
-                [img], root / "out.txt", cfg,
+                [img], cfg,
                 ocr_page_fn=lambda _p, _c: (_ for _ in ()).throw(RuntimeError("boom")),
                 request_delay=0.0,
             )

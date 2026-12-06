@@ -100,11 +100,12 @@ class TestOcrBatchRunner(unittest.TestCase):
                 return [{"id": 1, "text": f"text-{path.stem}"}]
 
             t0 = time.perf_counter()
+            done1: dict[int, object] = {}
             r1 = OcrBatchRunner(
                 images,
-                out_1,
                 RuntimeBatchConfig(api_key="k1", model="m", thinking_level="high", num_threads=1),
                 ocr_page_fn=uniform_ocr,
+                on_complete=done1.update,
                 request_delay=0.0,
                 sleep_slice=0.01,
             )
@@ -131,11 +132,12 @@ class TestOcrBatchRunner(unittest.TestCase):
                         active_now -= 1
 
             t1 = time.perf_counter()
+            done2: dict[int, object] = {}
             r2 = OcrBatchRunner(
                 images,
-                out_2,
                 RuntimeBatchConfig(api_key="k2", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=reversed_ocr,
+                on_complete=done2.update,
                 request_delay=0.0,
                 sleep_slice=0.01,
             )
@@ -146,7 +148,10 @@ class TestOcrBatchRunner(unittest.TestCase):
             self.assertLessEqual(max_concurrent, 2)
             self.assertGreaterEqual(max_concurrent, 2)
             self.assertLessEqual(d2, d1 * 0.65, f"Expected >=35% speedup: 1-thread={d1:.3f}s, 2-thread={d2:.3f}s")
-            self.assertEqual(out_2.read_text(encoding="utf-8"), out_1.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [done2[i].items for i in sorted(done2)],
+                [done1[i].items for i in sorted(done1)],
+            )
 
     def test_isolated_transient_retry_and_fatal_error_recovery(self) -> None:
         """T009: Transient failure on page 1 retries without blocking page 2; FatalOcrError aborts cleanly."""
@@ -170,7 +175,6 @@ class TestOcrBatchRunner(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 images,
-                out_file,
                 RuntimeBatchConfig(api_key="secret-xyz", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=flaky_ocr,
                 on_log=logs.append,
@@ -196,7 +200,6 @@ class TestOcrBatchRunner(unittest.TestCase):
 
             runner_fatal = OcrBatchRunner(
                 images,
-                root / "fatal.txt",
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=fatal_ocr,
                 on_fatal_error=fatal_called.append,
@@ -231,11 +234,12 @@ class TestOcrBatchRunner(unittest.TestCase):
                         after_scale_up.set()
                 return [{"id": 1, "text": f"{cfg.api_key}:{cfg.thinking_level}"}]
 
+            done_pages: dict[int, object] = {}
             runner = OcrBatchRunner(
                 images,
-                out_file,
                 RuntimeBatchConfig(api_key="key-1", model="m", thinking_level="high", num_threads=2),
                 ocr_page_fn=inspect_ocr,
+                on_complete=done_pages.update,
                 request_delay=0.0,
                 sleep_slice=0.01,
             )
@@ -263,9 +267,7 @@ class TestOcrBatchRunner(unittest.TestCase):
             self.assertTrue(any(k == "key-2" and t == "low" and n == 4 for _, k, t, n in seen_configs))
             self.assertTrue(any(k == "key-3" and t == "none" and n == 1 for _, k, t, n in seen_configs))
 
-            content = out_file.read_text(encoding="utf-8")
-            for img in images:
-                self.assertIn(f"/{img.name}\n", content)
+            self.assertEqual(len(done_pages), len(images))
 
     def test_monotonic_progress_and_intact_log_lines(self) -> None:
         """T015: Progress callbacks increase monotonically 1..N and log lines are never interleaved."""
@@ -282,7 +284,6 @@ class TestOcrBatchRunner(unittest.TestCase):
 
             runner = OcrBatchRunner(
                 images,
-                out_file,
                 RuntimeBatchConfig(api_key="k", model="m", thinking_level="high", num_threads=3),
                 ocr_page_fn=fast_ocr,
                 on_log=logs.append,

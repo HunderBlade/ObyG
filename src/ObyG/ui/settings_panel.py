@@ -314,7 +314,6 @@ class SettingsPanelMixin:
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
-            export_furigana=self._export_furigana_selected(),
         )
 
     def toggle_pause(self):

@@ -83,7 +83,6 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
-    export_furigana: bool = False
 
 
 @dataclass(frozen=True)
