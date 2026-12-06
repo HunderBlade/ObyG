@@ -109,5 +109,21 @@ class TestFaintStrokeDoesNotBlockTheSplit(unittest.TestCase):
         self.assertGreaterEqual(pixels(items[1])[0], 380)
 
 
+class TestRightFuriganaCoverage(unittest.TestCase):
+    def test_multi_column_bubble_absorbs_furigana_on_rightmost_column(self) -> None:
+        img = blank()
+        cols = [column(img, 700 - i * 40, 220, 5) for i in range(2)]
+        # Furigana on the rightmost column (outside the main column rects)
+        for k in range(3):
+            img[225 + k * 14:233 + k * 14, cols[0][2] + 6:cols[0][2] + 14] = 0
+        page = som.find_columns(img)
+        marks = [mark_of(page, c) for c in cols]
+        raw = json.dumps([
+            item("あいうえおかきくけこ", (cols[1][0], cols[0][1], cols[0][2] + 14, cols[0][3]), [([marks[0]], "あいうえお"), ([marks[1]], "かきくけこ")]),
+        ])
+        items, _ = som.resolve_response(raw, page)
+        self.assertGreaterEqual(pixels(items[0])[2], cols[0][2] + 14)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ObyG.core import reading_layout as layout
 from ObyG.core import text_boxes as tb
 from ObyG.core.som_candidates import _wide_dot_chains
 from ObyG.core.som_types import (
@@ -20,6 +21,7 @@ from ObyG.core.som_types import (
     _area,
     _char_capacity,
     _is_display_block,
+    _is_latin_block,
     _union_all,
 )
 
@@ -748,6 +750,59 @@ def _repair_box(box: tuple, text: str, guess: tuple | None, page: _Page, marks: 
     if short and _area(guess) > 1.8 * _area(box) and tb._inter(box, guess) >= 0.6 * _area(box):
         return tb._union(box, guess)
     return box
+
+
+def _absorb_right_furigana(box: tuple, text: str, page: _Page) -> tuple:
+    """Include small furigana glyphs sitting just right of a vertical column without crossing a wall or screentone."""
+    ch = page.ch
+    if _is_latin_block(text) or box[3] - box[1] < 1.2 * ch or (box[2] - box[0]) > 3.5 * (box[3] - box[1]):
+        return box
+    np = tb.np
+    x, y, w, h, a = (page.stats[:, k] for k in range(5))
+    long_side = np.maximum(w, h)
+    short_side = np.maximum(1.0, np.minimum(w, h))
+    small_mask = (long_side <= 0.72 * ch) & (a >= 6.0)
+    small_mask[0] = False
+    small_cx = x[small_mask] + w[small_mask] / 2.0
+    small_cy = y[small_mask] + h[small_mask] / 2.0
+
+    cand = (
+        small_mask
+        & (long_side >= 0.12 * ch)
+        & (w <= 0.65 * ch)
+        & (a >= np.maximum(6.0, 0.15 * w * h))
+        & ~((long_side > 0.55 * ch) & (long_side > 3.5 * short_side))
+        & (x >= box[2] - 0.15 * ch)
+        & (x <= box[2] + 0.85 * ch)
+        & (x + w <= box[2] + 0.95 * ch)
+        & (y >= box[1] - 0.35 * ch)
+        & (y + h <= box[3] + 0.35 * ch)
+    )
+    ids = np.nonzero(cand)[0]
+    if ids.size == 0:
+        return box
+
+    kept = []
+    for i in ids:
+        c = tb._comp_rect(page.stats, int(i))
+        cx, cy = (c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0
+        crowd = int(((abs(small_cx - cx) <= ch) & (abs(small_cy - cy) <= ch)).sum())
+        if crowd > 8:
+            continue
+        if c[0] > box[2] + 3 and layout.has_ink_wall(
+            page.gray, (box[0], min(box[1], c[1]), box[2], max(box[3], c[3])), c
+        ):
+            continue
+        kept.append(c)
+
+    if not kept:
+        return box
+    return (
+        box[0],
+        max(box[1] - 0.3 * ch, min(box[1], min(c[1] for c in kept))),
+        min(box[2] + 0.95 * ch, max(box[2], max(c[2] for c in kept))),
+        min(box[3] + 0.3 * ch, max(box[3], max(c[3] for c in kept))),
+    )
 
 
 def _trim_overlapping_titles(items: list[dict[str, Any]]) -> None:

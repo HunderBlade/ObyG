@@ -176,6 +176,45 @@ class TestDotsAndGroups(unittest.TestCase):
         self.assertTrue(covers(got, tail), (got, tail))
         self.assertTrue(covers(got, lead), (got, lead))
 
+    def test_right_side_furigana_is_absorbed_without_crossing_wall_or_screentone(self) -> None:
+        def marks_for(page, box) -> list[int]:
+            return [
+                n for n, r in enumerate(page.rects, 1)
+                if r[0] >= box[0] - 3 and r[2] <= box[2] + 3 and r[1] >= box[1] - 3 and r[3] <= box[3] + 3
+            ]
+
+        img = blank()
+        col = draw_column(img, 700, 200, 5)
+        # Small furigana glyphs just to the right of the vertical column
+        for k in range(3):
+            img[205 + k * 14:213 + k * 14, col[2] + 6:col[2] + 13] = 0
+        page = som.find_columns(img)
+        raw = answer({"marks": marks_for(page, col), "box_2d": to_box_2d(*col), "text": "あいうえお"})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertGreaterEqual(got[2], col[2] + 13, got)
+
+        # Bubble wall between column and right-side glyphs blocks absorption
+        img_walled = blank()
+        col_w = draw_column(img_walled, 700, 200, 5)
+        img_walled[190:380, col_w[2] + 4:col_w[2] + 6] = 0
+        for k in range(3):
+            img_walled[205 + k * 14:213 + k * 14, col_w[2] + 10:col_w[2] + 17] = 0
+        page_w = som.find_columns(img_walled)
+        raw_w = answer({"marks": marks_for(page_w, col_w), "box_2d": to_box_2d(*col_w), "text": "あいうえお"})
+        got_w = px(som.resolve_response(raw_w, page_w)[0][0]["box_2d"])
+        self.assertLess(got_w[2], col_w[2] + 12, got_w)
+
+        # Dense screentone lattice to the right is not absorbed
+        img_tone = blank()
+        col_t = draw_column(img_tone, 700, 200, 5)
+        for yy in range(200, 350, 10):
+            for xx in range(col_t[2] + 6, col_t[2] + 36, 10):
+                img_tone[yy:yy + 4, xx:xx + 4] = 0
+        page_t = som.find_columns(img_tone)
+        raw_t = answer({"marks": marks_for(page_t, col_t), "box_2d": to_box_2d(*col_t), "text": "あいうえお"})
+        got_t = px(som.resolve_response(raw_t, page_t)[0][0]["box_2d"])
+        self.assertLess(got_t[2], col_t[2] + 15, got_t)
+
 
 class TestSkipFailingPage(unittest.TestCase):
     def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:

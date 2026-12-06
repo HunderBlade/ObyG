@@ -28,6 +28,7 @@ from ObyG.core.prompts import (
 from ObyG.core.som_box_repair import (
     _absorb_bang,
     _absorb_ellipsis_below,
+    _absorb_right_furigana,
     _absorb_tail,
     _below_avatar,
     _beside_portrait,
@@ -313,6 +314,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             box = _follow_dot_tail(box, block.text, page)
             box = box if _is_display_block(block, page) else _absorb_tail(_trim_art_sides(box, block, page), page)
             box = _column_tail(_below_avatar(_beside_portrait(box, block.text, page), block.text, page), block.text, block.guess, page)
+            box = _absorb_right_furigana(box, block.text, page)
             item["box_2d"] = to_box_2d(_plate_row(box, block.text, page))
         elif block.box_2d is None and block.guess is not None:
             item["box_2d"] = [round(block.guess[1] / H * 1000), round(block.guess[0] / W * 1000),
@@ -337,6 +339,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         if items[i]["box_2d"]:
             box = _px(items[i]["box_2d"], W, H)
             done = _absorb_tail(_absorb_ellipsis_below(_absorb_bang(box, items[i]["text"], page), items[i]["text"], page), page)
+            done = _absorb_right_furigana(done, items[i]["text"], page)
             done = _plate_row(done, items[i]["text"], page)
             if done != box:
                 items[i] = {**items[i], "box_2d": to_box_2d(done)}
