@@ -70,9 +70,17 @@ class HoverTip:
     def __init__(self, widget, text: str) -> None:
         self.widget, self.text = widget, text
         self._timer = self._window = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<ButtonPress>", self.hide, add="+")
+        try:
+            targets = [widget]
+            widget.bind("<Enter>", self._schedule, add="+")
+        except NotImplementedError:
+            buttons = getattr(widget, "_buttons_dict", None)
+            targets = list(buttons.values()) if isinstance(buttons, dict) else list(widget.winfo_children())
+        for target in targets:
+            if target is not widget:
+                target.bind("<Enter>", self._schedule, add="+")
+            target.bind("<Leave>", self.hide, add="+")
+            target.bind("<ButtonPress>", self.hide, add="+")
 
     def _schedule(self, _event=None) -> None:
         self.hide()

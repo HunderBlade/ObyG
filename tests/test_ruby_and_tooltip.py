@@ -50,6 +50,19 @@ class TestHoverTipSafety(unittest.TestCase):
             self.assertNotIn("from ObyG.ui.page_picker import HoverTip", content)
             self.assertIn("from ObyG.ui.dialogs import HoverTip", content)
 
+    def test_hover_tip_falls_back_to_child_buttons_when_bind_not_implemented(self) -> None:
+        btn_a, btn_b = _DestroyedWidget(), _DestroyedWidget()
+
+        class _SegmentedDummy:
+            _buttons_dict = {"A": btn_a, "B": btn_b}
+
+            def bind(self, *_args, **_kwargs):
+                raise NotImplementedError
+
+        HoverTip(_SegmentedDummy(), "Export hint")
+        self.assertEqual(btn_a.bindings, ["<Enter>", "<Leave>", "<ButtonPress>"])
+        self.assertEqual(btn_b.bindings, ["<Enter>", "<Leave>", "<ButtonPress>"])
+
 
 class _DummyRubyHost(RubyViewMixin):
     def __init__(self) -> None:
