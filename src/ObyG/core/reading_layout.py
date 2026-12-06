@@ -16,7 +16,7 @@ FRAME_SHARE = 0.5             # share of the line next to a gutter that a panel 
 STEP_CHARS = 1.5              # a new cluster of columns starts this many characters lower/higher ...
 WIDE_GAP_WIDTHS = 0.9         # ... after a gap this wide (in column widths)
 WIDE_PITCH_RATIO = 1.4        # ... or a column pitch this much larger than the block's usual pitch
-MERGE_GAP_CHARS = 0.8         # neighbouring blocks closer than this ...
+MERGE_GAP_CHARS = 1.15        # neighbouring blocks closer than this ...
 MERGE_TOP_CHARS = 1.5         # ... whose tops differ less than this are one utterance
 
 _SENTENCE_END = re.compile(r"(…|‥|\.{2,}|[。！？!?」』])\s*$")
@@ -145,6 +145,18 @@ def has_ink_wall(gray: Any, left: tuple, right: tuple) -> bool:
     return any(int(stats[i][cv2.CC_STAT_HEIGHT]) >= 0.8 * (y2 - y1) for i in range(1, count))
 
 
+def has_horizontal_ink_wall(gray: Any, top: tuple, bottom: tuple) -> bool:
+    """True when one continuous horizontal stroke (bubble outline, panel frame) runs between two stacked lines."""
+    cv2 = tb.cv2
+    y1, y2 = int(top[3]) + 1, int(bottom[1])
+    x1, x2 = int(max(top[0], bottom[0])), int(min(top[2], bottom[2]))
+    if y2 - y1 < 3 or x2 - x1 < 8:
+        return False
+    strip = (gray[y1:y2, x1:x2] < tb.INK_THRESHOLD).astype(tb.np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(strip, connectivity=8)
+    return any(int(stats[i][cv2.CC_STAT_WIDTH]) >= 0.8 * (x2 - x1) for i in range(1, count))
+
+
 def same_utterance(first: dict, second: dict, ch: float, gray: Any) -> bool:
     """Whether two vertical blocks (first read before second, so to its right) belong together.
     Each dict has text, box (pixel rect) and width (typical column width)."""
@@ -157,7 +169,7 @@ def same_utterance(first: dict, second: dict, ch: float, gray: Any) -> bool:
         return False
     if abs(right[1] - left[1]) > MERGE_TOP_CHARS * unit:
         return False
-    if tb._overlap_ratio(right[1], right[3], left[1], left[3]) < 0.6:
+    if tb._overlap_ratio(right[1], right[3], left[1], left[3]) < 0.5:
         return False
     narrow, wide = sorted((max(1.0, first["width"]), max(1.0, second["width"])))
     if wide / narrow > 1.8:

@@ -91,6 +91,7 @@ from ObyG.core.som_grouping import (
     _read_extras,
     _side_dots,
     _split_block,
+    _supplement_marks_in_box,
     _swallowed_art,
 )
 from ObyG.core.som_types import (
@@ -255,6 +256,11 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         if not selected and guess is not None:
             selected = _marks_in_box(text, guess, page, claimed)
             claimed.update(selected)
+        elif selected and guess is not None:
+            sup = _supplement_marks_in_box(selected, text, guess, page, claimed)
+            if sup:
+                selected = selected + sup
+                claimed.update(sup)
         if not selected:  # nothing usable: fall back to Gemini's own box
             has_invalid = has_invalid or guess is None
             blocks.append(_Block(text, guess, [], [], ruby=list(entry_ruby)))

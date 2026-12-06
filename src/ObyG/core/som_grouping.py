@@ -90,20 +90,69 @@ def _forgotten_columns(selected: list[int], text: str, page: _Page, claimed: set
     return chosen[len(selected):]
 
 
-def _covered_columns(selected: list[int], guess: tuple | None, page: _Page, claimed: set[int]) -> list[int]:
-    """Unnamed vertical columns lying inside Gemini's box next to the named ones."""
+def _between_ink_wall(a: tuple, b: tuple, page: _Page) -> bool:
+    """True if a continuous bubble/panel stroke separates two rects horizontally or vertically."""
+    if a[2] < b[0]:
+        return layout.has_ink_wall(page.gray, a, b)
+    if b[2] < a[0]:
+        return layout.has_ink_wall(page.gray, b, a)
+    if a[3] < b[1]:
+        return layout.has_horizontal_ink_wall(page.gray, a, b)
+    if b[3] < a[1]:
+        return layout.has_horizontal_ink_wall(page.gray, b, a)
+    return False
+
+
+def _supplement_marks_in_box(selected: list[int], text: str, guess: tuple | None, page: _Page, claimed: set[int]) -> list[int]:
+    """When selected marks lack capacity for the text, pull in unclaimed marks inside guess with no wall."""
     if guess is None or not selected:
         return []
+    if _char_capacity([page.rects[i] for i in selected]) >= 0.65 * max(1, tb._text_len(text)):
+        return []
+    ch = page.ch
     body = _union_all([page.rects[i] for i in selected])
+    found = []
+    for i, r in enumerate(page.rects):
+        if i in selected or i in claimed:
+            continue
+        if r[3] - r[1] < 0.55 * ch or r[2] - r[0] < 0.35 * ch:
+            continue
+        if tb._inter(r, guess) < 0.75 * _area(r) or _area(r) > 1.5 * _area(guess):
+            continue
+        if _between_ink_wall(r, body, page):
+            continue
+        found.append(i)
+    return found
+
+
+def _covered_columns(selected: list[int], guess: tuple | None, page: _Page, claimed: set[int]) -> list[int]:
+    """Unnamed vertical columns (or horizontal lines) lying inside Gemini's box next to the named ones."""
+    if guess is None or not selected:
+        return []
+    ch = page.ch
+    body = _union_all([page.rects[i] for i in selected])
+    sel_rects = [page.rects[i] for i in selected if i not in page.chains]
+    horizontal_body = bool(sel_rects) and (
+        sum(r[2] - r[0] >= 1.3 * (r[3] - r[1]) for r in sel_rects)
+        > sum(r[3] - r[1] > r[2] - r[0] for r in sel_rects)
+    )
     widths = sorted(page.rects[i][2] - page.rects[i][0] for i in selected)
     usual = widths[len(widths) // 2]
     found = []
     for i, r in enumerate(page.rects):
         w, h = r[2] - r[0], r[3] - r[1]
-        if i in claimed or i in selected or i in page.chains or h < 2 * w or not 0.65 * usual <= w <= 1.5 * usual:
+        if i in claimed or i in selected or i in page.chains:
             continue
-        if tb._inter(r, guess) >= 0.7 * _area(r) and tb._overlap_ratio(r[1], r[3], body[1], body[3]) >= 0.6 \
-                and max(r[0] - body[2], body[0] - r[2]) <= 1.5 * page.ch:
+        if tb._inter(r, guess) < 0.75 * _area(r) or _between_ink_wall(r, body, page):
+            continue
+        if horizontal_body:
+            if w >= 1.2 * h and tb._overlap_ratio(r[0], r[2], body[0], body[2]) >= 0.4 \
+                    and max(r[1] - body[3], body[1] - r[3]) <= 1.2 * ch:
+                found.append(i)
+            continue
+        if h >= 1.2 * w and 0.5 * usual <= w <= 1.6 * usual \
+                and tb._overlap_ratio(r[1], r[3], body[1], body[3]) >= 0.3 \
+                and max(r[0] - body[2], body[0] - r[2]) <= 2.2 * ch:
             found.append(i)
     return found
 
@@ -703,14 +752,39 @@ def _after_comma(first: _Block, second: _Block, page: _Page) -> bool:
     )
 
 
+def _horizontal_pair_mergeable(first: _Block, second: _Block, page: _Page) -> bool:
+    """Conservatively merge two stacked horizontal lines in the same bubble when there is no wall."""
+    a, b = _union_all(first.rects), _union_all(second.rects)
+    marks_horizontal = (
+        all(r[2] - r[0] >= 1.2 * (r[3] - r[1]) for r in first.rects)
+        and all(r[2] - r[0] >= 1.2 * (r[3] - r[1]) for r in second.rects)
+    )
+    if not (marks_horizontal or (_is_latin_block(first.text) and _is_latin_block(second.text))):
+        return False
+    top_text, top_box, bot_box = (first.text, a, b) if (a[1] + a[3]) <= (b[1] + b[3]) else (second.text, b, a)
+    if layout._SENTENCE_END.search(top_text.strip()):
+        return False
+    top_h, bot_h = top_box[3] - top_box[1], bot_box[3] - bot_box[1]
+    if max(top_h, bot_h) / max(1.0, min(top_h, bot_h)) > 1.6:
+        return False
+    if tb._overlap_ratio(top_box[0], top_box[2], bot_box[0], bot_box[2]) < 0.5:
+        return False
+    gap = bot_box[1] - top_box[3]
+    if not (-0.1 * min(top_h, bot_h) <= gap <= 1.05 * min(top_h, bot_h)):
+        return False
+    return not layout.has_horizontal_ink_wall(page.gray, top_box, bot_box)
+
+
 def _mergeable(first: _Block, second: _Block, panels: list, page: _Page) -> bool:
     if not first.rects or not second.rects or first.box_2d or second.box_2d:
-        return False
-    if _is_latin_block(first.text) or _is_latin_block(second.text):
         return False
     if _DOTS_ONLY.match(first.text) or _DOTS_ONLY.match(second.text):
         return False
     if layout.panel_index(panels, _union_all(first.rects)) != layout.panel_index(panels, _union_all(second.rects)):
+        return False
+    if _horizontal_pair_mergeable(first, second, page):
+        return True
+    if _is_latin_block(first.text) or _is_latin_block(second.text):
         return False
     broken = first.text.endswith("、") or min(tb._text_len(first.text), tb._text_len(second.text)) <= 3
     if broken and _is_display_block(first, page) and _is_display_block(second, page):  # a title broken into pieces
@@ -731,15 +805,20 @@ def _merge_blocks(blocks: list[_Block], panels: list, page: _Page) -> list[_Bloc
                 if not _mergeable(first, second, panels, page):
                     continue
                 a, b = _union_all(first.rects), _union_all(second.rects)
+                horiz = _horizontal_pair_mergeable(first, second, page)
                 title = _is_display_block(first, page) and _is_display_block(second, page)
-                if not title and b[0] + b[2] > a[0] + a[2] and tb._overlap_ratio(a[1], a[3], b[1], b[3]) >= 0.5:
+                if horiz:
+                    if (b[1] + b[3]) < (a[1] + a[3]):
+                        first, second = second, first
+                elif not title and b[0] + b[2] > a[0] + a[2] and tb._overlap_ratio(a[1], a[3], b[1], b[3]) >= 0.5:
                     first, second = second, first
                 guess = None
                 if first.guess is not None and second.guess is not None:
                     guess = tb._union(first.guess, second.guess)
                 display = _is_display_block(first, page) and _is_display_block(second, page)
+                sep = " " if (horiz and _is_latin_block(first.text) and _is_latin_block(second.text)) else ""
                 blocks[i] = _Block(
-                    first.text + second.text, guess, first.rects + second.rects, [],
+                    first.text + sep + second.text, guess, first.rects + second.rects, [],
                     keep_guess=display or first.keep_guess or second.keep_guess,
                     ruby=first.ruby + second.ruby,
                 )

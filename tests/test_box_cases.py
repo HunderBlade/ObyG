@@ -174,5 +174,21 @@ class TestBottomPunctuationCoverage(unittest.TestCase):
         self.assertLess(got_t[3], col_t[3] + 10, got_t)
 
 
+class TestOuterColumnAndAntiSplit(unittest.TestCase):
+    def test_short_outer_column_inside_guess_is_recovered(self) -> None:
+        img = blank()
+        right = column(img, 700, 200, 6)
+        left = column(img, 650, 240, 2)  # shorter staggered outer column
+        page = som.find_columns(img)
+        r_mark = mark_of(page, right)
+        raw = json.dumps([
+            item("あいうえおかきく", (left[0] - 4, 196, right[2] + 4, right[3] + 4), [([r_mark], "あいうえおかきく")]),
+        ])
+        items, _ = som.resolve_response(raw, page)
+        self.assertEqual(len(items), 1)
+        got = pixels(items[0])
+        self.assertLessEqual(got[0], left[0] + 2, got)
+
+
 if __name__ == "__main__":
     unittest.main()

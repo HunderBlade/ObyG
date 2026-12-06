@@ -82,6 +82,19 @@ class TestMergeByDistance(unittest.TestCase):
     def test_a_bubble_outline_between_the_columns_blocks_the_merge(self) -> None:
         self.assertEqual(len(self.two_items(660, 300, wall=True)[0]), 2)
 
+    def test_horizontal_ink_wall_and_mild_stagger_rules(self) -> None:
+        img = blank()
+        top = (200, 300, 420, 330)
+        bot = (200, 350, 420, 380)
+        self.assertFalse(layout.has_horizontal_ink_wall(img, top, bot))
+        img[338:341, 190:430] = 0
+        self.assertTrue(layout.has_horizontal_ink_wall(img, top, bot))
+
+        # Mild vertical stagger with overlap >= 0.5 and no ink wall merges
+        a = {"text": "あいうえお", "box": (700, 300, 724, 460), "width": 24}
+        b = {"text": "かきくけこ", "box": (652, 330, 676, 490), "width": 24}
+        self.assertTrue(layout.same_utterance(a, b, 24.0, blank()))
+
 
 @unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
 class TestAnswerCleanup(unittest.TestCase):

@@ -290,6 +290,48 @@ class TestDotsAndGroups(unittest.TestCase):
         got_c = px(som.resolve_response(raw_c, page_c)[0][0]["box_2d"])
         self.assertGreaterEqual(got_c[3], col_c[3] + 22, got_c)
 
+    def test_capacity_supplementation_and_horizontal_line_merge(self) -> None:
+        # Selected only inner column when text needs 2 columns -> pulls outer column inside guess
+        img = blank()
+        cols = [draw_column(img, 700 - i * 44, 200, 5) for i in range(2)]
+        page = som.find_columns(img)
+        inner_mark = self.number(page, cols[0])
+        guess = to_box_2d(cols[1][0] - 4, 196, cols[0][2] + 4, cols[0][3] + 4)
+        raw = answer({"marks": [inner_mark], "box_2d": guess, "text": "あいうえおかきくけこ"})
+        got = px(som.resolve_response(raw, page)[0][0]["box_2d"])
+        self.assertTrue(covers(got, cols[1]), (got, cols[1]))
+
+        # Stacked horizontal English lines in same bubble merge into one utterance
+        img_h = blank()
+        draw_column(img_h, 820, 120, 4)  # anchor vertical column so find_columns computes page.ch
+        for k in range(5):
+            img_h[400:420, 300 + k * 22:318 + k * 22] = 0
+            img_h[404:416, 304 + k * 22:314 + k * 22] = 255
+            img_h[438:458, 300 + k * 22:318 + k * 22] = 0
+            img_h[442:454, 304 + k * 22:314 + k * 22] = 255
+        page_h = som.find_columns(img_h)
+        m1 = next(n for n, r in enumerate(page_h.rects, 1) if r[0] < 500 and r[1] <= 405 and r[3] <= 430)
+        m2 = next(n for n, r in enumerate(page_h.rects, 1) if r[0] < 500 and r[1] >= 435 and r[3] >= 455)
+        raw_h = answer(
+            {"marks": [m1], "box_2d": to_box_2d(296, 396, 412, 424), "text": "HELLO"},
+            {"marks": [m2], "box_2d": to_box_2d(296, 434, 412, 462), "text": "WORLD!"},
+        )
+        items_h, _ = som.resolve_response(raw_h, page_h)
+        self.assertEqual([i["text"] for i in items_h], ["HELLO WORLD!"])
+
+        # A horizontal bubble wall between the two English lines blocks the merge
+        img_hw = img_h.copy()
+        img_hw[428:431, 290:420] = 0
+        page_hw = som.find_columns(img_hw)
+        mw1 = next(n for n, r in enumerate(page_hw.rects, 1) if r[0] < 500 and r[1] <= 405 and r[3] <= 428)
+        mw2 = next(n for n, r in enumerate(page_hw.rects, 1) if r[0] < 500 and r[1] >= 435 and r[3] >= 455)
+        raw_hw = answer(
+            {"marks": [mw1], "box_2d": to_box_2d(296, 396, 412, 424), "text": "HELLO"},
+            {"marks": [mw2], "box_2d": to_box_2d(296, 434, 412, 462), "text": "WORLD!"},
+        )
+        items_hw, _ = som.resolve_response(raw_hw, page_hw)
+        self.assertEqual([i["text"] for i in items_hw], ["HELLO", "WORLD!"])
+
 
 class TestSkipFailingPage(unittest.TestCase):
     def test_page_is_skipped_after_max_retries_and_batch_continues(self) -> None:
