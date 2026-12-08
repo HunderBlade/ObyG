@@ -19,6 +19,7 @@ from ObyG.core.config import (
     DEFAULT_THEME,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
+    DEFAULT_TRANSLATION_VIEW_MODE,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
     RuntimeBatchConfig,
@@ -27,11 +28,13 @@ from ObyG.core.config import (
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     THREAD_OPTIONS,
+    TRANSLATION_VIEW_LABELS,
     load_config,
     normalize_api_mode,
     normalize_num_threads,
     normalize_prompt_mode,
     normalize_theme,
+    normalize_translation_view_mode,
     save_config,
 )
 from ObyG.core.export import build_default_export_path, folder_export_path
@@ -469,6 +472,10 @@ class SettingsPanelMixin:
         choice = self.__dict__.get("seg_export")
         if choice is not None:
             choice.set(EXPORT_CHOICES[1 if cfg.export_furigana else 0])
+        self.translation_view_mode = normalize_translation_view_mode(cfg.translation_view_mode)
+        seg_view = self.__dict__.get("seg_trans_view")
+        if seg_view is not None:
+            seg_view.set(TRANSLATION_VIEW_LABELS[self.translation_view_mode])
         self.apply_theme(cfg.theme, persist=False)
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
@@ -483,6 +490,9 @@ class SettingsPanelMixin:
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             export_furigana=self._export_furigana_selected(),
             theme=normalize_theme(getattr(self, "theme_mode", DEFAULT_THEME)),
+            translation_view_mode=normalize_translation_view_mode(
+                getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
+            ),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 

@@ -36,7 +36,12 @@ from ObyG.core.config import (
     write_text_atomic,
 )
 from ObyG.core.editor_state import append_edit_items, renumber_edit_items
-from ObyG.core.export import build_default_export_path, format_chapter_export_text
+from ObyG.core.export import (
+    build_default_export_path,
+    derive_bilingual_export_paths,
+    format_chapter_export_text,
+    has_any_translation,
+)
 from ObyG.core.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -292,8 +297,11 @@ class OcrWorkflowMixin:
             for idx, res in results.items():
                 self.ocr_results[idx] = res.items
                 self.original_ocr_results[idx] = copy.deepcopy(res.items)
-            self.enter_edit_mode()
             failed = [res.filename for _, res in sorted(results.items()) if res.failed]
+            if hasattr(self, "_maybe_prompt_and_translate") and self.__dict__.get("combo_prompt_mode") is not None:
+                self._maybe_prompt_and_translate()
+            else:
+                self.enter_edit_mode()
             if failed:
                 messagebox.showwarning(
                     "Có trang bị lỗi",
@@ -357,7 +365,7 @@ class OcrWorkflowMixin:
     # ================================
     # CHUYỂN ĐỔI GIAO DIỆN EDIT
     # ================================
-    def enter_edit_mode(self):
+    def enter_edit_mode(self, just_translated: bool = False):
         self.is_running = False
         self.is_paused = False
         self.batch_runner = None
@@ -375,6 +383,10 @@ class OcrWorkflowMixin:
         if hasattr(self, "_take_furigana"):
             for page in list(self.__dict__.get("ocr_results", {})):
                 self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
+        has_trans = just_translated or has_any_translation(self.__dict__.get("ocr_results", {}))
+        self.show_vi_in_toggle = bool(has_trans)
+        if hasattr(self, "_apply_translation_view_layout"):
+            self._apply_translation_view_layout(repopulate=False)
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
         if hasattr(self, "_sync_overlay_toggle_button"):
@@ -628,7 +640,11 @@ class OcrWorkflowMixin:
         if not self._write_export_file(chosen):
             return False
         if chosen != self.saved_output_path:
-            self.log(f"💾 Đã lưu: {chosen}")
+            exported = self.__dict__.get("last_exported_paths")
+            if exported and len(exported) == 2:
+                self.log(f"💾 Đã lưu: {exported[0]} và {exported[1]}")
+            else:
+                self.log(f"💾 Đã lưu: {chosen}")
         self.saved_output_path = chosen
         if hasattr(self, "btn_save_draft"):
             self.btn_save_draft.configure(text="Đã lưu ✓")
@@ -637,12 +653,20 @@ class OcrWorkflowMixin:
 
     def _write_export_file(self, target: Path) -> bool:
         try:
-            content = format_chapter_export_text(
-                self.image_files,
-                self._export_results() if hasattr(self, "_export_results") else self.ocr_results,
-            )
-            write_text_atomic(target, content)
-            self.output_file = target
+            jap_results = self._export_results() if hasattr(self, "_export_results") else self.ocr_results
+            if has_any_translation(self.ocr_results):
+                jap_path, vi_path = derive_bilingual_export_paths(target)
+                jap_content = format_chapter_export_text(self.image_files, jap_results, field="text")
+                vi_content = format_chapter_export_text(self.image_files, self.ocr_results, field="vi_text")
+                write_text_atomic(jap_path, jap_content)
+                write_text_atomic(vi_path, vi_content)
+                self.output_file = jap_path
+                self.last_exported_paths = (jap_path, vi_path)
+            else:
+                content = format_chapter_export_text(self.image_files, jap_results, field="text")
+                write_text_atomic(target, content)
+                self.output_file = target
+                self.last_exported_paths = (target,)
             return True
         except Exception as exc:
             messagebox.showerror("Lỗi lưu file", str(exc))
@@ -651,10 +675,19 @@ class OcrWorkflowMixin:
     def _folder_target(self) -> Path | bool | None:
         """The opened folder's own file; None to ask for a name instead, False to not save at all."""
         target = self.__dict__.get("folder_output_path")
-        if target is None or not target.exists():
+        if target is None:
+            return None
+        if has_any_translation(self.__dict__.get("ocr_results", {})):
+            jap_path, vi_path = derive_bilingual_export_paths(target)
+            exists = jap_path.exists() or vi_path.exists()
+            existing_desc = "\n".join(str(p) for p in (jap_path, vi_path) if p.exists())
+        else:
+            exists = target.exists()
+            existing_desc = str(target)
+        if not exists:
             return target
         choice = ask_choice(
-            self, "File đã tồn tại", f"Đã có file:\n{target}",
+            self, "File đã tồn tại", f"Đã có file:\n{existing_desc}",
             [("Ghi đè", "replace"), ("Chọn tên khác", "rename"), ("Quay lại", None)],
         )
         if choice is None:
@@ -662,7 +695,7 @@ class OcrWorkflowMixin:
         return target if choice == "replace" else None
 
     def finish_editing(self):
-        if self.is_reocr_running:
+        if self.is_reocr_running or getattr(self, "is_translating", False):
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -676,13 +709,17 @@ class OcrWorkflowMixin:
             clear_checkpoint(self.active_checkpoint_file, on_error=self.log)
             self.active_checkpoint_file = None
 
-        messagebox.showinfo("Thành công", f"Đã lưu file: {self.output_file}")
+        exported = self.__dict__.get("last_exported_paths")
+        if exported and len(exported) == 2:
+            messagebox.showinfo("Thành công", f"Đã lưu 2 file:\n{exported[0]}\n{exported[1]}")
+        else:
+            messagebox.showinfo("Thành công", f"Đã lưu file: {self.output_file}")
         if self.output_file.parent.exists():
             os.startfile(self.output_file.parent)
         self.exit_edit_mode(cancelled=False)
 
     def cancel_editing(self) -> None:
-        if self.is_reocr_running:
+        if self.is_reocr_running or getattr(self, "is_translating", False):
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -700,6 +737,12 @@ class OcrWorkflowMixin:
         self._exit_crop_mode()
         if hasattr(self, "_hide_ruby_view"):
             self._hide_ruby_view()
+        if hasattr(self, "grid_columnconfigure"):
+            try:
+                self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
+                self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
+            except (tk.TclError, AttributeError):
+                pass
         self._clear_edit_histories()
         self.saved_output_path = None
         if hasattr(self, "btn_crop_ocr"):

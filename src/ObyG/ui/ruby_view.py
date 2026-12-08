@@ -79,8 +79,17 @@ class RubyViewMixin:
             for page, items in self.ocr_results.items()
         }
 
+    def _is_pure_vi_view(self) -> bool:
+        mode = self.__dict__.get("translation_view_mode", "toggle")
+        return mode == "toggle" and bool(self.__dict__.get("show_vi_in_toggle", False))
+
     def toggle_ruby_view(self) -> None:
-        if not self.is_edit_mode or getattr(self, "is_reocr_running", False) or not self._page_has_ruby():
+        if (
+            not self.is_edit_mode
+            or getattr(self, "is_reocr_running", False)
+            or self._is_pure_vi_view()
+            or not self._page_has_ruby()
+        ):
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -98,7 +107,26 @@ class RubyViewMixin:
         button = self.__dict__.get("btn_ruby")
         if button is None:
             return
-        usable = bool(self.__dict__.get("is_edit_mode")) and self._page_has_ruby()
+        pure_vi = self._is_pure_vi_view()
+        if pure_vi:
+            self._hide_ruby_view()
+            try:
+                button.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+            return
+        try:
+            if not button.winfo_ismapped():
+                anchor = self.__dict__.get("lbl_reocr_status")
+                if anchor is not None:
+                    button.pack(side="left", padx=(0, 8), before=anchor)
+                else:
+                    button.pack(side="left", padx=(0, 8))
+        except (tk.TclError, AttributeError):
+            pass
+
+        view_mode = self.__dict__.get("translation_view_mode", "toggle")
+        usable = bool(self.__dict__.get("is_edit_mode")) and self._page_has_ruby() and view_mode == "toggle"
         wanted = bool(self.__dict__.get("ruby_wanted"))
         if not (usable and wanted):
             self._hide_ruby_view()

@@ -34,6 +34,21 @@ PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 DEFAULT_THEME = THEME_DARK
+TRANSLATION_VIEW_TOGGLE = "toggle"
+TRANSLATION_VIEW_SPLIT3 = "split3"
+TRANSLATION_VIEW_INTERLEAVED = "interleaved"
+TRANSLATION_VIEW_MODES = (
+    TRANSLATION_VIEW_TOGGLE,
+    TRANSLATION_VIEW_SPLIT3,
+    TRANSLATION_VIEW_INTERLEAVED,
+)
+DEFAULT_TRANSLATION_VIEW_MODE = TRANSLATION_VIEW_TOGGLE
+TRANSLATION_VIEW_LABELS = {
+    TRANSLATION_VIEW_TOGGLE: "Đổi JP/VI",
+    TRANSLATION_VIEW_SPLIT3: "3 cột",
+    TRANSLATION_VIEW_INTERLEAVED: "So le",
+}
+TRANSLATION_VIEW_BY_LABEL = {label: key for key, label in TRANSLATION_VIEW_LABELS.items()}
 THREAD_OPTIONS = tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1))
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
@@ -73,6 +88,7 @@ class AppConfig:
     prompt_mode: str = DEFAULT_PROMPT_MODE
     export_furigana: bool = False
     theme: str = DEFAULT_THEME
+    translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
 
 
 @dataclass(frozen=True)
@@ -138,6 +154,20 @@ def normalize_theme(value: Any) -> str:
     if isinstance(value, str) and value.strip().lower() == THEME_LIGHT:
         return THEME_LIGHT
     return DEFAULT_THEME
+
+
+def normalize_translation_view_mode(value: Any) -> str:
+    """Return a valid translation view mode key from a key or display label."""
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in TRANSLATION_VIEW_MODES:
+            return candidate
+        if candidate in TRANSLATION_VIEW_BY_LABEL:
+            return TRANSLATION_VIEW_BY_LABEL[candidate]
+        lowered = candidate.lower()
+        if lowered in TRANSLATION_VIEW_MODES:
+            return lowered
+    return DEFAULT_TRANSLATION_VIEW_MODE
 
 
 def normalize_num_threads(value: Any) -> int:
@@ -209,6 +239,7 @@ def load_config(
         prompt_mode=prompt_mode,
         export_furigana=data.get("export_furigana") is True,
         theme=normalize_theme(data.get("theme")),
+        translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
     )
 
 
@@ -244,6 +275,7 @@ def save_config(
         "num_threads": normalize_num_threads(config.num_threads),
         "export_furigana": bool(config.export_furigana),
         "theme": normalize_theme(config.theme),
+        "translation_view_mode": normalize_translation_view_mode(config.translation_view_mode),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))
@@ -292,6 +324,9 @@ def load_checkpoint(
             except (TypeError, ValueError):
                 item_id = idx + 1
             clean_item: dict[str, Any] = {"id": item_id, "text": str(item.get("text", ""))}
+            raw_vi = item.get("vi_text")
+            if isinstance(raw_vi, str) and raw_vi != "":
+                clean_item["vi_text"] = raw_vi
             norm_box = normalize_box_2d(item.get("box_2d"))
             if norm_box is not None:
                 clean_item["box_2d"] = norm_box
