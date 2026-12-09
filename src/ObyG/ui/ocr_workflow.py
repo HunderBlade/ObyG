@@ -36,7 +36,12 @@ from ObyG.core.config import (
     write_text_atomic,
 )
 from ObyG.core.editor_state import append_edit_items, renumber_edit_items
-from ObyG.core.export import build_default_export_path, format_chapter_export_text
+from ObyG.core.export import (
+    build_default_export_path,
+    derive_bilingual_export_paths,
+    format_chapter_export_text,
+    has_any_translation,
+)
 from ObyG.core.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -56,6 +61,7 @@ from ObyG.core.image_utils import (
 )
 from ObyG.ui.notify import notify_if_away
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.furigana import parse_segments
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
     OcrBoxItem,
@@ -66,9 +72,17 @@ from ObyG.core.prompts import (
     parse_ocr_response_texts,
 )
 from ObyG.ui.dialogs import ask_choice
-from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT, menu_style
+from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
+from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT
 
 REOCR_MAX_RETRY_DELAY = 10.0
+
+
+def _count_ruby_items(items: list[dict]) -> int:
+    return sum(
+        1 for it in items
+        if any(reading is not None for _, reading in parse_segments(str(it.get("text", ""))))
+    )
 
 
 def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
@@ -229,7 +243,10 @@ class OcrWorkflowMixin:
             items, has_invalid_box = parse_ocr_response_items(text)
             return self._build_edit_items_from_parsed(items, image_path), has_invalid_box
 
-        return [image_part, get_ocr_prompt(cfg.prompt_mode, is_region=False)], list[OcrBoxItem], _parse_plain
+        plain_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=False)
+        if marks_supported(cfg.prompt_mode):
+            plain_prompt += REGION_RUBY_PROMPT
+        return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
 
     def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
         contents, schema, parse = self._prepare_page_request(image_path, cfg)
@@ -262,6 +279,9 @@ class OcrWorkflowMixin:
                 return
             self.ocr_results[result.page_index] = result.items
             self.original_ocr_results[result.page_index] = copy.deepcopy(result.items)
+            if not result.failed and result.items and hasattr(self, "log"):
+                ruby_cnt = _count_ruby_items(result.items)
+                self.log(f"📖 {result.filename}: {len(result.items)} dòng ({ruby_cnt} dòng có furigana)")
 
         self.after(0, _store)
 
@@ -292,8 +312,11 @@ class OcrWorkflowMixin:
             for idx, res in results.items():
                 self.ocr_results[idx] = res.items
                 self.original_ocr_results[idx] = copy.deepcopy(res.items)
-            self.enter_edit_mode()
             failed = [res.filename for _, res in sorted(results.items()) if res.failed]
+            if hasattr(self, "_maybe_prompt_and_translate") and self.__dict__.get("combo_prompt_mode") is not None:
+                self._maybe_prompt_and_translate()
+            else:
+                self.enter_edit_mode()
             if failed:
                 messagebox.showwarning(
                     "Có trang bị lỗi",
@@ -357,7 +380,7 @@ class OcrWorkflowMixin:
     # ================================
     # CHUYỂN ĐỔI GIAO DIỆN EDIT
     # ================================
-    def enter_edit_mode(self):
+    def enter_edit_mode(self, just_translated: bool = False):
         self.is_running = False
         self.is_paused = False
         self.batch_runner = None
@@ -375,6 +398,11 @@ class OcrWorkflowMixin:
         if hasattr(self, "_take_furigana"):
             for page in list(self.__dict__.get("ocr_results", {})):
                 self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
+        has_trans = just_translated or has_any_translation(self.__dict__.get("ocr_results", {}))
+        trans_enabled = self._is_translation_ui_enabled() if hasattr(self, "_is_translation_ui_enabled") else True
+        self.show_vi_in_toggle = bool(has_trans) if trans_enabled else False
+        if hasattr(self, "_apply_translation_view_layout"):
+            self._apply_translation_view_layout(repopulate=False)
         if hasattr(self, "btn_crop_ocr"):
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
         if hasattr(self, "_sync_overlay_toggle_button"):
@@ -388,44 +416,59 @@ class OcrWorkflowMixin:
     def show_reocr_options_menu(self, event=None) -> None:
         if not self.is_edit_mode or self.is_reocr_running:
             return
-        style = menu_style(self)
-        menu = tk.Menu(self, **style)
         main_model = self.combo_model.get()
-        menu.add_command(
-            label=f"Mặc định (theo cấu hình chính: {main_model})",
-            command=lambda: self._set_reocr_overrides(None, None),
-        )
-        menu.add_separator()
-        model_menu = tk.Menu(menu, **style)
-        for m_name in self.model_options:
-            prefix = "✓ " if self.reocr_model_override == m_name else "   "
-            model_menu.add_command(
-                label=f"{prefix}{m_name}",
+        active_model = self.reocr_model_override or main_model
+        active_think = self.reocr_thinking_override or self.combo_thinking.get()
+        is_default = self.reocr_model_override is None and self.reocr_thinking_override is None
+
+        model_items = [
+            MenuAction(
+                label=m_name,
+                checked=(self.reocr_model_override == m_name),
                 command=lambda n=m_name: self._set_reocr_overrides(n, self.reocr_thinking_override),
             )
-        menu.add_cascade(label="Chọn Model tạm thời", menu=model_menu)
+            for m_name in self.model_options
+        ]
+        entries: list = [
+            MenuSection("CẤU HÌNH RE-OCR"),
+            MenuAction(
+                label=f"Mặc định ({main_model})",
+                checked=is_default,
+                command=lambda: self._set_reocr_overrides(None, None),
+            ),
+            MenuSeparator(),
+            MenuDrilldown(
+                label="Model tạm thời",
+                value_hint=active_model,
+                title="Chọn Model tạm thời",
+                items=model_items,
+            ),
+        ]
 
-        active_model = self.reocr_model_override or main_model
         opt = self.model_options.get(active_model)
         if opt is None or opt.supports_thinking:
-            think_menu = tk.Menu(menu, **style)
-            for lvl in THINKING_OPTIONS:
-                prefix = "✓ " if self.reocr_thinking_override == lvl else "   "
-                think_menu.add_command(
-                    label=f"{prefix}{lvl}",
+            think_items = [
+                MenuAction(
+                    label=lvl,
+                    checked=(self.reocr_thinking_override == lvl),
                     command=lambda lv=lvl: self._set_reocr_overrides(self.reocr_model_override, lv),
                 )
-            menu.add_cascade(label="Chọn Thinking Level", menu=think_menu)
+                for lvl in THINKING_OPTIONS
+            ]
+            entries.append(
+                MenuDrilldown(
+                    label="Thinking Level",
+                    value_hint=active_think,
+                    title="Chọn Thinking Level",
+                    items=think_items,
+                )
+            )
 
-        try:
-            if event is not None:
-                menu.tk_popup(event.x_root, event.y_root)
-            else:
-                bx = self.btn_reocr_menu.winfo_rootx()
-                by = self.btn_reocr_menu.winfo_rooty() + self.btn_reocr_menu.winfo_height()
-                menu.tk_popup(bx, by)
-        finally:
-            menu.grab_release()
+        menu = ModernPopupMenu(self, entries, min_width=240, trigger_widget=getattr(self, "btn_reocr_menu", None))
+        if event is not None:
+            menu.show_at(event.x_root, event.y_root)
+        else:
+            menu.show_below(self.btn_reocr_menu)
 
     def _set_reocr_overrides(self, model_name: str | None, thinking_level: str | None) -> None:
         self.reocr_model_override = model_name
@@ -438,8 +481,9 @@ class OcrWorkflowMixin:
             self.lbl_reocr_status.configure(text="Đang OCR..." if busy else "")
         for attr in (
             "btn_move_up", "btn_move_down", "btn_add_box", "btn_del_box", "btn_reset",
-            "btn_reocr", "btn_reocr_menu", "btn_save_draft", "btn_cancel_edit", "btn_done", "seg_export",
-            "btn_crop_ocr", "btn_prev", "btn_next",
+            "btn_reocr", "btn_reocr_menu", "btn_translate", "btn_translate_menu",
+            "btn_save_draft", "btn_cancel_edit", "btn_done", "seg_export",
+            "seg_trans_view", "btn_toggle_lang", "btn_crop_ocr", "btn_prev", "btn_next",
         ):
             widget = getattr(self, attr, None)
             if widget is not None:
@@ -448,12 +492,14 @@ class OcrWorkflowMixin:
                 except (tk.TclError, AttributeError):
                     pass
         if busy:
-            for attr in ("btn_undo", "btn_redo"):
+            for attr in ("btn_undo", "btn_redo", "btn_ruby"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state="disabled")
         else:
             self._update_undo_redo_buttons()
+            if hasattr(self, "_sync_ruby_view"):
+                self._sync_ruby_view()
             idx = self.current_img_index
             if hasattr(self, "btn_prev"):
                 self.btn_prev.configure(state="normal" if idx > 0 else "disabled")
@@ -462,10 +508,13 @@ class OcrWorkflowMixin:
         if hasattr(self, "_sync_overlay_toggle_button"):
             self._sync_overlay_toggle_button()
         for row in self.edit_rows:
-            try:
-                row["entry"].configure(state=state)
-            except (tk.TclError, AttributeError):
-                pass
+            for key in ("entry", "jp_entry", "vi_entry"):
+                w = row.get(key)
+                if w is not None:
+                    try:
+                        w.configure(state=state)
+                    except (tk.TclError, AttributeError):
+                        pass
 
     def trigger_reocr_current_page(self) -> None:
         if not self.is_edit_mode or self.is_reocr_running or not self.image_files:
@@ -563,6 +612,9 @@ class OcrWorkflowMixin:
                         return
                     if not self.is_edit_mode or self.current_img_index != page_idx:
                         return
+                    if hasattr(self, "log"):
+                        ruby_cnt = _count_ruby_items(result_items)
+                        self.log(f"📖 Re-OCR {img_path.name}: {len(result_items)} dòng ({ruby_cnt} dòng có furigana)")
                     if hasattr(self, "_take_furigana"):
                         fresh = self._take_furigana(page_idx, result_items, replace=crop_box is None)
                     else:
@@ -628,7 +680,11 @@ class OcrWorkflowMixin:
         if not self._write_export_file(chosen):
             return False
         if chosen != self.saved_output_path:
-            self.log(f"💾 Đã lưu: {chosen}")
+            exported = self.__dict__.get("last_exported_paths")
+            if exported and len(exported) == 2:
+                self.log(f"💾 Đã lưu: {exported[0]} và {exported[1]}")
+            else:
+                self.log(f"💾 Đã lưu: {chosen}")
         self.saved_output_path = chosen
         if hasattr(self, "btn_save_draft"):
             self.btn_save_draft.configure(text="Đã lưu ✓")
@@ -637,12 +693,20 @@ class OcrWorkflowMixin:
 
     def _write_export_file(self, target: Path) -> bool:
         try:
-            content = format_chapter_export_text(
-                self.image_files,
-                self._export_results() if hasattr(self, "_export_results") else self.ocr_results,
-            )
-            write_text_atomic(target, content)
-            self.output_file = target
+            jap_results = self._export_results() if hasattr(self, "_export_results") else self.ocr_results
+            if has_any_translation(self.ocr_results):
+                jap_path, vi_path = derive_bilingual_export_paths(target)
+                jap_content = format_chapter_export_text(self.image_files, jap_results, field="text")
+                vi_content = format_chapter_export_text(self.image_files, self.ocr_results, field="vi_text")
+                write_text_atomic(jap_path, jap_content)
+                write_text_atomic(vi_path, vi_content)
+                self.output_file = jap_path
+                self.last_exported_paths = (jap_path, vi_path)
+            else:
+                content = format_chapter_export_text(self.image_files, jap_results, field="text")
+                write_text_atomic(target, content)
+                self.output_file = target
+                self.last_exported_paths = (target,)
             return True
         except Exception as exc:
             messagebox.showerror("Lỗi lưu file", str(exc))
@@ -651,10 +715,19 @@ class OcrWorkflowMixin:
     def _folder_target(self) -> Path | bool | None:
         """The opened folder's own file; None to ask for a name instead, False to not save at all."""
         target = self.__dict__.get("folder_output_path")
-        if target is None or not target.exists():
+        if target is None:
+            return None
+        if has_any_translation(self.__dict__.get("ocr_results", {})):
+            jap_path, vi_path = derive_bilingual_export_paths(target)
+            exists = jap_path.exists() or vi_path.exists()
+            existing_desc = "\n".join(str(p) for p in (jap_path, vi_path) if p.exists())
+        else:
+            exists = target.exists()
+            existing_desc = str(target)
+        if not exists:
             return target
         choice = ask_choice(
-            self, "File đã tồn tại", f"Đã có file:\n{target}",
+            self, "File đã tồn tại", f"Đã có file:\n{existing_desc}",
             [("Ghi đè", "replace"), ("Chọn tên khác", "rename"), ("Quay lại", None)],
         )
         if choice is None:
@@ -662,7 +735,7 @@ class OcrWorkflowMixin:
         return target if choice == "replace" else None
 
     def finish_editing(self):
-        if self.is_reocr_running:
+        if self.is_reocr_running or getattr(self, "is_translating", False):
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -676,13 +749,17 @@ class OcrWorkflowMixin:
             clear_checkpoint(self.active_checkpoint_file, on_error=self.log)
             self.active_checkpoint_file = None
 
-        messagebox.showinfo("Thành công", f"Đã lưu file: {self.output_file}")
+        exported = self.__dict__.get("last_exported_paths")
+        if exported and len(exported) == 2:
+            messagebox.showinfo("Thành công", f"Đã lưu 2 file:\n{exported[0]}\n{exported[1]}")
+        else:
+            messagebox.showinfo("Thành công", f"Đã lưu file: {self.output_file}")
         if self.output_file.parent.exists():
             os.startfile(self.output_file.parent)
         self.exit_edit_mode(cancelled=False)
 
     def cancel_editing(self) -> None:
-        if self.is_reocr_running:
+        if self.is_reocr_running or getattr(self, "is_translating", False):
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -700,6 +777,12 @@ class OcrWorkflowMixin:
         self._exit_crop_mode()
         if hasattr(self, "_hide_ruby_view"):
             self._hide_ruby_view()
+        if hasattr(self, "grid_columnconfigure"):
+            try:
+                self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
+                self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
+            except (tk.TclError, AttributeError):
+                pass
         self._clear_edit_histories()
         self.saved_output_path = None
         if hasattr(self, "btn_crop_ocr"):

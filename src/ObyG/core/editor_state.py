@@ -18,37 +18,65 @@ DRAG_THRESHOLD_PX = 5
 WESTERN_JOIN_PUNCT = frozenset({",", ".", "!", "?", ":", ";"})
 
 
-def _make_edit_item(item_id: int, text: str, box_2d: Any = None) -> dict[str, Any]:
-    """Build an EditItem dict, omitting box_2d when None for backward compatibility."""
+def _make_edit_item(
+    item_id: int,
+    text: str,
+    box_2d: Any = None,
+    vi_text: Any = "",
+) -> dict[str, Any]:
+    """Build an EditItem dict, omitting box_2d when None and vi_text when empty."""
     item: dict[str, Any] = {"id": item_id, "text": text}
     norm_box = normalize_box_2d(box_2d)
     if norm_box is not None:
         item["box_2d"] = norm_box
+    vi_str = str(vi_text) if vi_text is not None else ""
+    if vi_str:
+        item["vi_text"] = vi_str
     return item
 
 
 def renumber_edit_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Copy the items with id = position in the table (1-based), preserving valid box_2d."""
-    return [_make_edit_item(idx + 1, str(item.get("text", "")), item.get("box_2d")) for idx, item in enumerate(items)]
+    """Copy the items with id = position in the table (1-based), preserving box_2d and vi_text."""
+    return [
+        _make_edit_item(
+            idx + 1,
+            str(item.get("text", "")),
+            item.get("box_2d"),
+            item.get("vi_text", ""),
+        )
+        for idx, item in enumerate(items)
+    ]
 
 
 def split_edit_item_at_cursor(
     items: list[dict[str, Any]],
     index: int,
     cursor_pos: int,
+    field: str = "text",
 ) -> tuple[list[dict[str, Any]], int]:
-    """Split edit item at index around cursor_pos and return (updated_items, new_index)."""
+    """Split edit item at index around cursor_pos on field ('text' or 'vi_text')."""
     if index < 0 or index >= len(items):
         raise IndexError(f"Edit item index out of range: {index}")
+    if field not in ("text", "vi_text"):
+        raise ValueError(f"field must be 'text' or 'vi_text', got {field!r}")
 
-    raw_text = str(items[index].get("text", ""))
+    raw_text = str(items[index].get(field, ""))
     clamped = max(0, min(int(cursor_pos), len(raw_text)))
     before = raw_text[:clamped].rstrip()
     after = raw_text[clamped:].lstrip()
 
     updated = renumber_edit_items(items)
-    updated[index]["text"] = before
-    updated.insert(index + 1, {"id": 0, "text": after})
+    if before:
+        updated[index][field] = before
+    elif field == "vi_text":
+        updated[index].pop("vi_text", None)
+    else:
+        updated[index]["text"] = ""
+
+    new_item: dict[str, Any] = {"id": 0, "text": after if field == "text" else ""}
+    if field == "vi_text" and after:
+        new_item["vi_text"] = after
+    updated.insert(index + 1, new_item)
     return renumber_edit_items(updated), index + 1
 
 
@@ -172,7 +200,7 @@ def merge_edit_items(
     items: list[dict[str, Any]],
     target_index: int,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Merge items[target_index + 1] into items[target_index]."""
+    """Merge items[target_index + 1] into items[target_index] for both text and vi_text."""
     if target_index < 0 or target_index + 1 >= len(items):
         raise IndexError(f"Merge target index out of range: {target_index}")
 
@@ -182,6 +210,14 @@ def merge_edit_items(
         updated[target_index + 1]["text"],
     )
     updated[target_index]["text"] = merged_text
+    merged_vi, _ = smart_join_texts(
+        str(updated[target_index].get("vi_text", "")),
+        str(updated[target_index + 1].get("vi_text", "")),
+    )
+    if merged_vi:
+        updated[target_index]["vi_text"] = merged_vi
+    else:
+        updated[target_index].pop("vi_text", None)
     updated.pop(target_index + 1)
     return renumber_edit_items(updated), target_index, cursor_pos
 
@@ -190,9 +226,10 @@ def merge_edit_items(
 class EditSnapshot:
     """Immutable per-page editor state snapshot for Undo/Redo."""
 
-    items: tuple[tuple[int, str, tuple[int, int, int, int] | None], ...]
+    items: tuple[tuple[int, str, tuple[int, int, int, int] | None, str], ...]
     selected_row: int = -1
     cursor_pos: int = 0
+    selected_field: str = "text"
 
     @classmethod
     def from_items(
@@ -200,13 +237,15 @@ class EditSnapshot:
         items: list[dict[str, Any]],
         selected_row: int = -1,
         cursor_pos: int = 0,
+        selected_field: str = "text",
     ) -> "EditSnapshot":
+        field_key = "vi_text" if selected_field == "vi_text" else "text"
         normalized = renumber_edit_items(items)
         if not normalized:
-            return cls(items=(), selected_row=-1, cursor_pos=0)
+            return cls(items=(), selected_row=-1, cursor_pos=0, selected_field=field_key)
         clamped_row = max(0, min(int(selected_row), len(normalized) - 1)) if selected_row >= 0 else -1
         if clamped_row >= 0:
-            max_cursor = len(normalized[clamped_row]["text"])
+            max_cursor = len(str(normalized[clamped_row].get(field_key, "")))
             clamped_cursor = max(0, min(int(cursor_pos), max_cursor))
         else:
             clamped_cursor = 0
@@ -215,13 +254,17 @@ class EditSnapshot:
                 item["id"],
                 item["text"],
                 tuple(item["box_2d"]) if "box_2d" in item else None,
+                str(item.get("vi_text", "")),
             )
             for item in normalized
         )
-        return cls(items=frozen_items, selected_row=clamped_row, cursor_pos=clamped_cursor)
+        return cls(items=frozen_items, selected_row=clamped_row, cursor_pos=clamped_cursor, selected_field=field_key)
 
     def to_items(self) -> list[dict[str, Any]]:
-        return [_make_edit_item(item_id, text, box_2d) for item_id, text, box_2d in self.items]
+        return [
+            _make_edit_item(entry[0], entry[1], entry[2], entry[3] if len(entry) > 3 else "")
+            for entry in self.items
+        ]
 
 
 class EditPageHistory:
