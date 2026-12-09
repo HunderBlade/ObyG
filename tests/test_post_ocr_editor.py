@@ -1181,26 +1181,32 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         app2._apply_snapshot(EditSnapshot.from_items([], selected_row=-1, cursor_pos=0))
         self.assertEqual(len(ruby_refreshes), 2)
 
-    def test_show_context_menu_uses_modern_popup_at_cursor(self) -> None:
+    def test_show_context_menu_always_calls_grab_release(self) -> None:
         from ObyG.ui import editor_panel
 
-        captured: list[tuple] = []
+        events: list[str] = []
 
-        class _FakePopup:
-            def __init__(self, _master, entries, **_kw) -> None:
-                captured.append(("init", [e.label for e in entries]))
+        class _FakeMenu:
+            def __init__(self, *_a, **_kw) -> None:
+                pass
 
-            def show_at(self, x: int, y: int) -> None:
-                captured.append(("show_at", x, y))
+            def add_command(self, **_kw) -> None:
+                pass
+
+            def tk_popup(self, _x: int, _y: int) -> None:
+                events.append("popup")
+
+            def grab_release(self) -> None:
+                events.append("grab_release")
 
         host = editor_panel.EditorPanelMixin()
-        with patch("ObyG.ui.editor_panel.ModernPopupMenu", _FakePopup):
+        with (
+            patch("ObyG.ui.editor_panel.tk.Menu", _FakeMenu),
+            patch("ObyG.ui.editor_panel.menu_style", return_value={}),
+        ):
             host.show_context_menu(SimpleNamespace(x_root=10, y_root=20), SimpleNamespace(_entry=None))
 
-        self.assertEqual(
-            captured,
-            [("init", ["Copy", "Cut", "Paste"]), ("show_at", 10, 20)],
-        )
+        self.assertEqual(events, ["popup", "grab_release"])
 
 
 if __name__ == "__main__":

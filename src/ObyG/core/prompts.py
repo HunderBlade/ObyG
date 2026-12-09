@@ -50,7 +50,7 @@ class SomRubyOcrItem(SomOcrItem):
 
 
 RUBY_PROMPT = r"""
-FURIGANA: (this overrides the rule about excluding furigana for the "ruby" field) for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. Inspect every kanji carefully and do not skip even a single small printed furigana.
+FURIGANA: for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. Check every item and do not skip any printed furigana.
 - Add an entry only when small characters are actually printed next to the base (to the right in vertical text, above in horizontal text). Nothing printed there means no entry: never supply a reading from your own knowledge of the word, and never turn katakana into hiragana to fill one in.
 - The base may be kanji, kana or Latin letters, and the printed reading may say anything (authors play with words): copy it exactly as printed, even if it differs from the normal reading.
 - "base" is exactly the characters of "text" that the small characters stand beside, no more. When separate small readings sit beside separate characters, return one entry per character; a single reading spread across a whole word stays one entry.

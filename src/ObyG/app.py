@@ -8,7 +8,7 @@ import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import DEFAULT_THEME, DEFAULT_TRANSLATION_MODE, DEFAULT_TRANSLATION_VIEW_MODE
+from ObyG.core.config import DEFAULT_THEME
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
 from ObyG.core.updater import cleanup_stale_installers, is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
@@ -18,7 +18,6 @@ from ObyG.ui.preview_crop import PreviewCropMixin
 from ObyG.ui.ruby_view import RubyViewMixin
 from ObyG.ui.settings_panel import SettingsPanelMixin
 from ObyG.ui.theme import BG_MAIN
-from ObyG.ui.translation_workflow import TranslationWorkflowMixin
 from ObyG.ui.updater_ui import UpdaterUiMixin
 
 ctk.set_appearance_mode("Dark")
@@ -32,7 +31,7 @@ class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
         self.configure(fg_color=BG_MAIN)
 
 
-class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, TranslationWorkflowMixin, UpdaterUiMixin, PagePickerMixin, RubyViewMixin, DnDCTk):
+class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflowMixin, UpdaterUiMixin, PagePickerMixin, RubyViewMixin, DnDCTk):
     def __init__(self):
         super().__init__()
         self.title("ObyG")
@@ -71,14 +70,6 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.reocr_model_override: str | None = None
         self.reocr_thinking_override: str | None = None
         self.is_reocr_running: bool = False
-        self.translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
-        self.translation_mode: str = DEFAULT_TRANSLATION_MODE
-        self.show_vi_in_toggle: bool = False
-        self.selected_field: str = "text"
-        self.is_translating: bool = False
-        self._translate_cancel_event = None
-        self.translate_model_override: str | None = None
-        self.translate_thinking_override: str | None = None
         self.is_crop_mode: bool = False
         self.crop_rect_id: int | None = None
         self.crop_start_xy: tuple[float, float] | None = None

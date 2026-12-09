@@ -8,7 +8,6 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 
 from ObyG.core.furigana import PageRuby, join_segments, parse_segments, strip_ruby
-from ObyG.ui.dropdown import MenuAction, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -21,6 +20,7 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    menu_style,
     resolve_color,
 )
 
@@ -56,22 +56,6 @@ def parse_has_ruby(text: str) -> bool:
     return any(reading is not None for _, reading in parse_segments(text))
 
 
-def _clip_text_to_width(text: str, max_width: float, measure) -> str:
-    """Return the longest prefix of text whose measured width fits within max_width."""
-    if not text or max_width <= 0:
-        return ""
-    if measure(text) <= max_width:
-        return text
-    lo, hi = 0, len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if measure(text[:mid]) <= max_width:
-            lo = mid
-        else:
-            hi = mid - 1
-    return text[:lo]
-
-
 class RubyViewMixin:
     """Mixin for the furigana view that can replace the edit table."""
 
@@ -95,35 +79,8 @@ class RubyViewMixin:
             for page, items in self.ocr_results.items()
         }
 
-    def _is_pure_vi_view(self) -> bool:
-        if hasattr(self, "_is_translation_ui_enabled") and not self._is_translation_ui_enabled():
-            return False
-        mode = self.__dict__.get("translation_view_mode", "toggle")
-        return mode == "toggle" and bool(self.__dict__.get("show_vi_in_toggle", False))
-
     def toggle_ruby_view(self) -> None:
-        if (
-            not self.is_edit_mode
-            or getattr(self, "is_reocr_running", False)
-            or getattr(self, "is_translating", False)
-            or self._is_pure_vi_view()
-        ):
-            return
-        if not self._page_has_ruby():
-            status = self.__dict__.get("lbl_reocr_status")
-            if status is not None:
-                msg = "Trang này không có furigana"
-                try:
-                    status.configure(text=msg)
-                    if hasattr(self, "after"):
-                        self.after(
-                            3000,
-                            lambda s=status, m=msg: s.configure(text="")
-                            if s.cget("text") == m
-                            else None,
-                        )
-                except (tk.TclError, AttributeError):
-                    pass
+        if not self.is_edit_mode or getattr(self, "is_reocr_running", False) or not self._page_has_ruby():
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -141,41 +98,7 @@ class RubyViewMixin:
         button = self.__dict__.get("btn_ruby")
         if button is None:
             return
-        pure_vi = self._is_pure_vi_view()
-        if pure_vi:
-            self._hide_ruby_view()
-            try:
-                button.pack_forget()
-            except (tk.TclError, AttributeError):
-                pass
-            return
-        try:
-            if not button.winfo_ismapped():
-                anchor = self.__dict__.get("lbl_reocr_status")
-                if anchor is not None:
-                    button.pack(side="left", padx=(0, 8), before=anchor)
-                else:
-                    button.pack(side="left", padx=(0, 8))
-        except (tk.TclError, AttributeError):
-            pass
-
-        is_translating = bool(getattr(self, "is_translating", False))
-        is_reocr = bool(getattr(self, "is_reocr_running", False))
-        busy = not bool(self.__dict__.get("is_edit_mode")) or is_translating or is_reocr
-        has_ruby = self._page_has_ruby()
-        usable = (not busy) and has_ruby
-        tip = self.__dict__.get("_tip_ruby")
-        if tip is not None:
-            if usable:
-                tip.text = "Bật/tắt hiển thị furigana"
-            elif is_translating:
-                tip.text = "Đang dịch, tạm khóa hiển thị furigana"
-            elif is_reocr:
-                tip.text = "Đang OCR lại, tạm khóa hiển thị furigana"
-            elif not has_ruby:
-                tip.text = "Trang này không có furigana"
-            else:
-                tip.text = "Bật/tắt hiển thị furigana"
+        usable = bool(self.__dict__.get("is_edit_mode")) and self._page_has_ruby()
         wanted = bool(self.__dict__.get("ruby_wanted"))
         if not (usable and wanted):
             self._hide_ruby_view()
@@ -183,10 +106,8 @@ class RubyViewMixin:
             self.refresh_ruby_view()
         else:
             self._show_ruby_view()
-        if busy:
+        if not usable:
             button.configure(state="disabled", fg_color=BG_PANEL, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
-        elif not has_ruby:
-            button.configure(state="normal", fg_color=BG_PANEL, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
         elif wanted:
             button.configure(state="normal", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
         else:
@@ -270,15 +191,11 @@ class RubyViewMixin:
         if self.__dict__.get("_ruby_page") != self.current_img_index:
             self._ruby_page, self._ruby_selection = self.current_img_index, None
         self._ruby_units, self._ruby_rows, self._ruby_numbers = [], [], []
-        self._ruby_vi_boxes: list[tuple[int, tuple[float, float, float, float]]] = []
-        self._ruby_jp_clips: dict[int, tuple[float, float]] = {}
         scrolled = self.scroll_list._parent_canvas.canvasy(0)
         items = self._with_furigana(self.current_img_index, getattr(self, "ocr_results", {}).get(self.current_img_index, []))
         for index, (item, row) in enumerate(zip(items, getattr(self, "edit_rows", []))):
-            frame, label = row["frame"], row["lbl"]
-            jp_entry = row.get("jp_entry") or row["entry"]
-            vi_entry = row.get("vi_entry")
-            inner = jp_entry._entry
+            frame, label, entry = row["frame"], row["lbl"], row["entry"]
+            inner = entry._entry
             # the widgets' own font descriptions: a Font object built from them rounds to another size
             base, number = inner.cget("font"), label._label.cget("font")
             measure = lambda text, font=base: int(canvas.tk.call("font", "measure", font, text))
@@ -295,57 +212,16 @@ class RubyViewMixin:
             self._ruby_numbers.append((x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height()))
             text = str(item.get("text", ""))
             plain = strip_ruby(text)
-            jp_clip_left = frame.winfo_x() + jp_entry.winfo_x() + inner.winfo_x()
-            jp_clip_right = jp_clip_left + inner.winfo_width()
-            self._ruby_jp_clips[index] = (jp_clip_left, jp_clip_right)
-            left = jp_clip_left + 1 - measure(plain[:inner.index("@0")])
-            middle = top + jp_entry.winfo_y() + inner.winfo_y() + inner.winfo_height() / 2
+            left = frame.winfo_x() + entry.winfo_x() + inner.winfo_x() + 1 - measure(plain[:inner.index("@0")])
+            middle = top + entry.winfo_y() + inner.winfo_y() + inner.winfo_height() / 2
             half = int(canvas.tk.call("font", "metrics", base, "-linespace")) / 2
             for x, unit_width, chunk, ruby in place_units(text, measure):
-                u_left = left + x
-                u_right = u_left + unit_width
-                if u_right > jp_clip_left and u_left < jp_clip_right:
-                    canvas.create_text(u_left, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
-                    if ruby:
-                        canvas.create_text(
-                            u_left + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
-                            fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
-                self._ruby_units.append((index, (u_left, top, u_right, bottom), chunk, ruby))
-
-            if vi_entry is not None and vi_entry is not jp_entry:
-                vi_inner = vi_entry._entry
-                vi_clip_left = frame.winfo_x() + vi_entry.winfo_x() + vi_inner.winfo_x()
-                vi_clip_right = vi_clip_left + vi_inner.winfo_width()
-                vi_top = top + vi_entry.winfo_y()
-                vi_bottom = vi_top + vi_entry.winfo_height()
-                self._ruby_vi_boxes.append((index, (vi_clip_left, vi_top, vi_clip_right, vi_bottom)))
-                vi_text = str(item.get("vi_text", ""))
-                vi_font = vi_inner.cget("font")
-                vi_measure = lambda s, font=vi_font: int(canvas.tk.call("font", "measure", font, s))
-                avail_w = max(0.0, vi_clip_right - vi_clip_left - 1)
-                if vi_text:
-                    try:
-                        vi_start = vi_inner.index("@0")
-                    except (tk.TclError, AttributeError):
-                        vi_start = 0
-                    vi_display = _clip_text_to_width(vi_text[vi_start:], avail_w, vi_measure)
-                    try:
-                        vi_fill = vi_inner.cget("fg") or resolve_color(TEXT_MAIN)
-                    except (tk.TclError, AttributeError):
-                        vi_fill = resolve_color(TEXT_MAIN)
-                elif self.__dict__.get("translation_view_mode") == "interleaved":
-                    vi_display = _clip_text_to_width("Bản dịch tiếng Việt...", avail_w, vi_measure)
-                    vi_fill = resolve_color(TEXT_MUTED)
-                else:
-                    vi_display = ""
-                    vi_fill = resolve_color(TEXT_MAIN)
-                if vi_display:
-                    vi_middle = vi_top + vi_inner.winfo_y() + vi_inner.winfo_height() / 2
+                canvas.create_text(left + x, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
+                if ruby:
                     canvas.create_text(
-                        vi_clip_left + 1, vi_middle, text=vi_display, anchor="w",
-                        fill=vi_fill, font=vi_font, tags="rubyvi",
-                    )
-
+                        left + x + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
+                        fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
+                self._ruby_units.append((index, (left + x, top, left + x + unit_width, bottom), chunk, ruby))
             self._ruby_rows.append((top, bottom))
         self._ruby_fonts = [reading_font]  # keep the Tk font alive while the canvas uses it
         self._paint_ruby_selection()
@@ -377,13 +253,7 @@ class RubyViewMixin:
                 return index
         return -1
 
-    def _ruby_vi_at(self, event) -> int:
-        for row_index, (x1, y1, x2, y2) in self.__dict__.get("_ruby_vi_boxes", []):
-            if x1 <= event.x < x2 and y1 <= event.y < y2:
-                return row_index
-        return -1
-
-    def _hover_ruby_number(self, index: int, in_vi: bool = False) -> None:
+    def _hover_ruby_number(self, index: int) -> None:
         boxes = self.__dict__.get("_ruby_numbers", [])
         self._ruby_hover = index if 0 <= index < len(boxes) else -1
         canvas = self.ruby_canvas
@@ -391,30 +261,18 @@ class RubyViewMixin:
         if self._ruby_hover >= 0:
             canvas.create_rectangle(*boxes[index], fill=resolve_color(BTN_HOVER), width=0, tags="hover")
             canvas.tag_raise("number")
-        cursor = "hand2" if self._ruby_hover >= 0 else ("arrow" if in_vi else "xterm")
-        canvas.configure(cursor=cursor)
+        canvas.configure(cursor="hand2" if self._ruby_hover >= 0 else "xterm")
 
     def _on_ruby_motion(self, event) -> None:
         index = self._ruby_number_at(event)
-        in_vi = self._ruby_vi_at(event) >= 0 if index < 0 else False
-        if index != self.__dict__.get("_ruby_hover", -1) or in_vi != self.__dict__.get("_ruby_hover_vi", False):
-            self._ruby_hover_vi = in_vi
-            self._hover_ruby_number(index, in_vi=in_vi)
+        if index != self.__dict__.get("_ruby_hover", -1):
+            self._hover_ruby_number(index)
 
     def _on_ruby_click(self, event) -> None:
         number = self._ruby_number_at(event)
         self._ruby_dragged = self.edit_rows[number] if 0 <= number < len(self.edit_rows) else None
         if self._ruby_dragged is not None:
             self._on_drag_start(event, self._ruby_dragged)
-            return
-        if self._ruby_vi_at(event) >= 0:
-            self._ruby_anchor = (-1, 0, 0)
-            self._ruby_selection = None
-            index = self._ruby_row_at(event)
-            if index >= 0:
-                self.select_row(index, cursor_to_start=True)
-            self.ruby_canvas.focus_set()
-            self._paint_ruby_selection()
             return
         self._ruby_anchor = (self._ruby_unit_at(event), event.x, event.y)
         self._ruby_selection = None
@@ -459,17 +317,8 @@ class RubyViewMixin:
         chosen = self.__dict__.get("_ruby_selection")
         if not chosen:
             return
-        clips = self.__dict__.get("_ruby_jp_clips", {})
-        for row_idx, box, _, _ in self.__dict__.get("_ruby_units", [])[min(chosen):max(chosen) + 1]:
-            x1, y1, x2, y2 = box
-            clip = clips.get(row_idx)
-            if clip is not None:
-                c_left, c_right = clip
-                x1 = max(x1, c_left)
-                x2 = min(x2, c_right)
-                if x2 <= x1:
-                    continue
-            canvas.create_rectangle(x1, y1, x2, y2, fill=resolve_color(SELECTION_FILL), width=0, tags="selection")
+        for _, box, _, _ in self.__dict__.get("_ruby_units", [])[min(chosen):max(chosen) + 1]:
+            canvas.create_rectangle(*box, fill=resolve_color(SELECTION_FILL), width=0, tags="selection")
         canvas.tag_raise("rubytext")
 
     def select_all_ruby(self, _event=None) -> str:
@@ -492,19 +341,19 @@ class RubyViewMixin:
         return "break"
 
     def _on_ruby_menu(self, event) -> None:
-        entries = [
-            MenuAction("Copy kèm furigana", shortcut="Ctrl+C", command=self.copy_ruby_selection),
-            MenuAction("Copy chữ thuần", command=lambda: self.copy_ruby_selection(furigana=False)),
-            MenuSeparator(),
-            MenuAction("Chọn tất cả", shortcut="Ctrl+A", command=self.select_all_ruby),
-        ]
-        ModernPopupMenu(self, entries, min_width=220).show_at(event.x_root, event.y_root)
+        menu = tk.Menu(self, **menu_style(self))
+        menu.add_command(label="Copy kèm furigana  (Ctrl+C)", command=self.copy_ruby_selection)
+        menu.add_command(label="Copy chữ thuần", command=lambda: self.copy_ruby_selection(furigana=False))
+        menu.add_separator()
+        menu.add_command(label="Chọn tất cả  (Ctrl+A)", command=self.select_all_ruby)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _on_ruby_double_click(self, event) -> None:
         index = self._ruby_row_at(event)
         if index >= 0 and self._ruby_number_at(event) < 0:
-            vi_row = self._ruby_vi_at(event)
-            self.selected_field = "vi_text" if vi_row == index else "text"
             self.ruby_wanted = False  # back to the table to edit this line
             self._sync_ruby_view()
             self.select_row(index, cursor_to_start=True)

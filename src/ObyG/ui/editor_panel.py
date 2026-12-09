@@ -7,21 +7,6 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from ObyG.core.config import (
-    DEFAULT_TRANSLATION_VIEW_MODE,
-    PROMPT_MODE_MANGA_VI,
-    TRANSLATION_MODE_AFTER,
-    TRANSLATION_MODE_NONE,
-    TRANSLATION_VIEW_INTERLEAVED,
-    TRANSLATION_VIEW_LABELS,
-    TRANSLATION_VIEW_MODES,
-    TRANSLATION_VIEW_SPLIT3,
-    TRANSLATION_VIEW_TOGGLE,
-    normalize_prompt_mode,
-    normalize_translation_mode,
-    normalize_translation_view_mode,
-)
-from ObyG.core.export import has_any_translation
 from ObyG.core.editor_state import (
     DRAG_THRESHOLD_PX,
     EDIT_TYPING_DEBOUNCE_MS,
@@ -43,7 +28,6 @@ from ObyG.core.editor_state import (
     split_edit_item_at_cursor,
 )
 from ObyG.ui.dialogs import HoverTip
-from ObyG.ui.dropdown import MenuAction, ModernPopupMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -67,15 +51,9 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    menu_style,
     resolve_color,
 )
-
-
-def _safe_attr(obj, name: str, default=None):
-    """Read an attribute without triggering tk.Misc.__getattr__ recursion on uninitialized Tk shells."""
-    if isinstance(obj, tk.Misc) and "tk" not in obj.__dict__:
-        return obj.__dict__.get(name, default)
-    return getattr(obj, name, default)
 
 
 class EditorPanelMixin:
@@ -92,40 +70,33 @@ class EditorPanelMixin:
         self.frame_actions = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
         self.frame_actions.pack(fill="x", padx=12, pady=(0, 8))
 
-        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_up)
-        self.btn_move_up.pack(side="left", padx=(0, 4))
+        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_up)
+        self.btn_move_up.pack(side="left", padx=(0, 5))
 
-        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_down)
-        self.btn_move_down.pack(side="left", padx=(0, 6))
+        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_down)
+        self.btn_move_down.pack(side="left", padx=(0, 8))
 
-        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.undo_edit, state="disabled")
-        self.btn_undo.pack(side="left", padx=(0, 4))
+        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.undo_edit, state="disabled")
+        self.btn_undo.pack(side="left", padx=(0, 5))
 
-        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.redo_edit, state="disabled")
-        self.btn_redo.pack(side="left", padx=(0, 6))
+        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.redo_edit, state="disabled")
+        self.btn_redo.pack(side="left", padx=(0, 8))
 
-        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.add_box)
-        self.btn_add_box.pack(side="left", padx=(0, 4))
+        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.add_box)
+        self.btn_add_box.pack(side="left", padx=(0, 5))
 
-        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.delete_box)
-        self.btn_del_box.pack(side="left", padx=(0, 6))
+        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.delete_box)
+        self.btn_del_box.pack(side="left", padx=(0, 8))
 
-        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Đặt lại", width=74, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.reset_page_text)
-        self.btn_reset.pack(side="left", padx=(0, 6))
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Đặt lại", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.reset_page_text)
+        self.btn_reset.pack(side="left", padx=(0, 8))
 
-        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=64, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.trigger_reocr_current_page)
+        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.trigger_reocr_current_page)
         self.btn_reocr.pack(side="left", padx=(0, 2))
         self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
 
         self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_CAPTION, command=self.show_reocr_options_menu)
-        self.btn_reocr_menu.pack(side="left", padx=(0, 6))
-
-        self.btn_translate = ctk.CTkButton(self.frame_toolbar, text="Dịch", width=52, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=lambda: self.trigger_translate_in_edit_mode("untranslated"))
-        self.btn_translate.pack(side="left", padx=(0, 2))
-        self.btn_translate.bind("<Button-3>", self.show_translate_options_menu)
-
-        self.btn_translate_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_CAPTION, command=self.show_translate_options_menu)
-        self.btn_translate_menu.pack(side="left", padx=(0, 8))
+        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
 
         self.btn_ruby = ctk.CTkButton(self.frame_toolbar, text="ふりがな", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=("Yu Gothic UI", 12), command=self.toggle_ruby_view)
         self.btn_ruby.pack(side="left", padx=(0, 8))
@@ -140,11 +111,9 @@ class EditorPanelMixin:
             (self.btn_reset, "Khôi phục toàn bộ chữ gốc của trang này"),
             (self.btn_reocr, "Chạy lại OCR cho trang hiện tại"),
             (self.btn_reocr_menu, "Chọn model / mức suy luận cho Re-OCR"),
-            (self.btn_translate, "Dịch các trang chưa dịch sang tiếng Việt"),
-            (self.btn_translate_menu, "Tuỳ chọn dịch chương / dịch lại trang / chọn model"),
+            (self.btn_ruby, "Bật/tắt hiển thị furigana"),
         ):
             HoverTip(button, hint)
-        self._tip_ruby = HoverTip(self.btn_ruby, "Bật/tắt hiển thị furigana")
 
         self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=(FONT_FAMILY_UI, 11, "italic"), text_color=TEXT_MUTED)
         self.lbl_reocr_status.pack(side="left", padx=(0, 6))
@@ -168,42 +137,6 @@ class EditorPanelMixin:
             "• Xuất kèm furigana: lưu dạng 漢字《かんじ》",
         )
 
-        self.frame_trans_bar = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
-        self.frame_trans_bar.pack(fill="x", padx=12, pady=(0, 6))
-
-        self.seg_trans_view = ctk.CTkSegmentedButton(
-            self.frame_trans_bar,
-            values=[TRANSLATION_VIEW_LABELS[m] for m in TRANSLATION_VIEW_MODES],
-            height=28,
-            corner_radius=CORNER,
-            fg_color=BG_INPUT,
-            selected_color=ROW_SELECTED,
-            selected_hover_color=BTN_HOVER,
-            unselected_color=BG_INPUT,
-            unselected_hover_color=BTN_IDLE,
-            text_color=TEXT_MAIN,
-            font=FONT_BODY,
-            command=self.on_translation_view_selected,
-        )
-        self.seg_trans_view.set(TRANSLATION_VIEW_LABELS[DEFAULT_TRANSLATION_VIEW_MODE])
-        self.seg_trans_view.pack(side="left")
-        HoverTip(self.seg_trans_view, "Chọn giao diện xem bản dịch: Đổi JP/VI, 3 cột, hoặc So le")
-
-        self.btn_toggle_lang = ctk.CTkButton(
-            self.frame_trans_bar,
-            text="Hiện bản Việt",
-            width=116,
-            height=28,
-            corner_radius=CORNER,
-            fg_color=BTN_IDLE,
-            hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            font=FONT_BUTTON,
-            command=self.toggle_translation_language,
-        )
-        self.btn_toggle_lang.pack(side="left", padx=(8, 0))
-        HoverTip(self.btn_toggle_lang, "Bật/tắt nhanh giữa bản Nhật và bản Việt (Ctrl+T)")
-
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")
         self.frame_header.grid_columnconfigure(1, weight=1)
@@ -214,31 +147,17 @@ class EditorPanelMixin:
         self.lbl_col_text = ctk.CTkLabel(self.frame_header, text="Text", font=FONT_SECTION, text_color=TEXT_MAIN)
         self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
 
-        self.lbl_col_vi = ctk.CTkLabel(self.frame_header, text="Tiếng Việt", font=FONT_SECTION, text_color=TEXT_MAIN)
-
         self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
         self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
 
-    def _trigger_entry_clipboard_action(self, entry, virtual_event: str) -> None:
-        inner = getattr(entry, "_entry", None)
-        if inner is None:
-            return
-        try:
-            inner.focus_set()
-        except tk.TclError:
-            pass
-        try:
-            inner.event_generate(virtual_event)
-        except tk.TclError:
-            pass
-
     def show_context_menu(self, event, entry):
-        entries = [
-            MenuAction("Copy", shortcut="Ctrl+C", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Copy>>")),
-            MenuAction("Cut", shortcut="Ctrl+X", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Cut>>")),
-            MenuAction("Paste", shortcut="Ctrl+V", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Paste>>")),
-        ]
-        ModernPopupMenu(self, entries, min_width=170).show_at(event.x_root, event.y_root)
+        menu = tk.Menu(self, **menu_style(self))
+        menu.add_command(label="Copy", command=lambda: entry._entry.event_generate("<<Copy>>"))
+        menu.add_command(label="Cut", command=lambda: entry._entry.event_generate("<<Cut>>"))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     # ================================
     # LOGIC LỊCH SỬ UNDO / REDO & PHÍM TẮT EDIT MODE
@@ -264,8 +183,6 @@ class EditorPanelMixin:
         widget.bind("<Control-S>", lambda e: self._on_shortcut_save_draft())
         widget.bind("<Control-Shift-S>", lambda e: self._on_shortcut_save_as())
         widget.bind("<Control-Shift-s>", lambda e: self._on_shortcut_save_as())
-        widget.bind("<Control-t>", lambda e: self._on_shortcut_toggle_lang())
-        widget.bind("<Control-T>", lambda e: self._on_shortcut_toggle_lang())
 
     def _on_shortcut_undo(self):
         if not getattr(self, "is_edit_mode", False):
@@ -303,18 +220,17 @@ class EditorPanelMixin:
         if widget is None:
             return None
         for i, row in enumerate(getattr(self, "edit_rows", [])):
-            for key in ("entry", "jp_entry", "vi_entry"):
-                entry = row.get(key)
-                if entry is None:
-                    continue
-                inner = getattr(entry, "_entry", None)
-                if (
-                    widget is entry
-                    or (inner is not None and widget is inner)
-                    or widget == entry
-                    or (inner is not None and widget == inner)
-                ):
-                    return i
+            entry = row.get("entry")
+            if entry is None:
+                continue
+            inner = getattr(entry, "_entry", None)
+            if (
+                widget is entry
+                or (inner is not None and widget is inner)
+                or widget == entry
+                or (inner is not None and widget == inner)
+            ):
+                return i
         return None
 
     def _on_shortcut_delete_box(self, event=None, fallback_row=None):
@@ -360,262 +276,8 @@ class EditorPanelMixin:
         self.save_draft_export(force_save_as=True)
         return "break"
 
-    def _on_shortcut_toggle_lang(self):
-        if not getattr(self, "is_edit_mode", False):
-            return None
-        if not self._is_translation_ui_enabled():
-            return "break"
-        if getattr(self, "is_reocr_running", False) or getattr(self, "is_translating", False):
-            return "break"
-        self.toggle_translation_language()
-        return "break"
-
-    def _is_translation_ui_enabled(self) -> bool:
-        if hasattr(self, "_get_effective_translation_mode"):
-            return self._get_effective_translation_mode() != TRANSLATION_MODE_NONE
-        prompt_combo = self.__dict__.get("combo_prompt_mode")
-        if prompt_combo is not None and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI:
-            return False
-        trans_combo = self.__dict__.get("combo_translation_mode")
-        if trans_combo is not None:
-            return normalize_translation_mode(trans_combo.get()) != TRANSLATION_MODE_NONE
-        if "translation_mode" in self.__dict__:
-            return normalize_translation_mode(self.__dict__["translation_mode"]) != TRANSLATION_MODE_NONE
-        return True
-
-    def _effective_translation_view_mode(self) -> str:
-        if not self._is_translation_ui_enabled():
-            return TRANSLATION_VIEW_TOGGLE
-        return normalize_translation_view_mode(_safe_attr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-
-    def _sync_translate_button_and_bar(self) -> None:
-        enabled = self._is_translation_ui_enabled()
-        bar = self.__dict__.get("frame_trans_bar")
-        if bar is not None:
-            try:
-                if enabled:
-                    if not bar.winfo_ismapped():
-                        hdr = self.__dict__.get("frame_header")
-                        if hdr is not None:
-                            bar.pack(fill="x", padx=12, pady=(0, 6), before=hdr)
-                        else:
-                            bar.pack(fill="x", padx=12, pady=(0, 6))
-                else:
-                    bar.pack_forget()
-            except (tk.TclError, AttributeError):
-                pass
-
-        btn_trans = self.__dict__.get("btn_translate")
-        btn_menu = self.__dict__.get("btn_translate_menu")
-        if not enabled:
-            for w in (btn_trans, btn_menu):
-                if w is not None:
-                    try:
-                        w.pack_forget()
-                    except (tk.TclError, AttributeError):
-                        pass
-            return
-
-        anchor = self.__dict__.get("btn_ruby")
-        if anchor is None or not anchor.winfo_ismapped():
-            anchor = self.__dict__.get("lbl_reocr_status")
-        for w, pad in ((btn_trans, (0, 2)), (btn_menu, (0, 8))):
-            if w is not None:
-                try:
-                    if not w.winfo_ismapped():
-                        if anchor is not None:
-                            w.pack(side="left", padx=pad, before=anchor)
-                        else:
-                            w.pack(side="left", padx=pad)
-                except (tk.TclError, AttributeError):
-                    pass
-
-        if btn_trans is not None:
-            has_trans = has_any_translation(self.__dict__.get("ocr_results", {}))
-            try:
-                if has_trans:
-                    btn_trans.configure(
-                        text="Dịch",
-                        width=52,
-                        fg_color=BTN_IDLE,
-                        hover_color=BTN_HOVER,
-                        text_color=TEXT_MAIN,
-                        command=lambda: self.trigger_translate_in_edit_mode("untranslated"),
-                    )
-                else:
-                    btn_trans.configure(
-                        text="Dịch toàn bộ",
-                        width=94,
-                        fg_color=BTN_PRIMARY,
-                        hover_color=BTN_PR_HOVER,
-                        text_color=TEXT_ON_ACCENT,
-                        command=lambda: self.trigger_translate_in_edit_mode("all"),
-                    )
-            except (tk.TclError, AttributeError):
-                pass
-
-    def _sync_translation_view_controls(self) -> None:
-        self._sync_translate_button_and_bar()
-        raw_mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-        self.translation_view_mode = raw_mode
-        mode = self._effective_translation_view_mode()
-        show_vi = bool(getattr(self, "show_vi_in_toggle", False)) and self._is_translation_ui_enabled()
-        seg = getattr(self, "seg_trans_view", None)
-        if seg is not None:
-            try:
-                seg.set(TRANSLATION_VIEW_LABELS[mode])
-            except (tk.TclError, AttributeError):
-                pass
-        btn_toggle = getattr(self, "btn_toggle_lang", None)
-        if btn_toggle is not None:
-            try:
-                if mode == TRANSLATION_VIEW_TOGGLE:
-                    if not btn_toggle.winfo_ismapped():
-                        btn_toggle.pack(side="left", padx=(8, 0))
-                    btn_toggle.configure(text="Hiện bản Nhật" if show_vi else "Hiện bản Việt")
-                else:
-                    btn_toggle.pack_forget()
-            except (tk.TclError, AttributeError):
-                pass
-        lbl_text = getattr(self, "lbl_col_text", None)
-        lbl_vi = getattr(self, "lbl_col_vi", None)
-        frame_hdr = getattr(self, "frame_header", None)
-        if lbl_text is not None and frame_hdr is not None:
-            try:
-                if mode == TRANSLATION_VIEW_SPLIT3:
-                    frame_hdr.grid_columnconfigure(1, weight=1)
-                    frame_hdr.grid_columnconfigure(2, weight=1)
-                    lbl_text.configure(text="Tiếng Nhật")
-                    if lbl_vi is not None:
-                        lbl_vi.configure(text="Tiếng Việt")
-                        lbl_vi.grid(row=0, column=2, padx=5, pady=3, sticky="w")
-                elif mode == TRANSLATION_VIEW_INTERLEAVED:
-                    frame_hdr.grid_columnconfigure(1, weight=1)
-                    frame_hdr.grid_columnconfigure(2, weight=0)
-                    lbl_text.configure(text="Nhật / Việt")
-                    if lbl_vi is not None:
-                        lbl_vi.grid_forget()
-                else:
-                    frame_hdr.grid_columnconfigure(1, weight=1)
-                    frame_hdr.grid_columnconfigure(2, weight=0)
-                    lbl_text.configure(text="Tiếng Việt" if show_vi else "Text")
-                    if lbl_vi is not None:
-                        lbl_vi.grid_forget()
-            except (tk.TclError, AttributeError):
-                pass
-
-    def _apply_translation_view_layout(self, repopulate: bool = True) -> None:
-        raw_mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-        self.translation_view_mode = raw_mode
-        mode = self._effective_translation_view_mode()
-        if hasattr(self, "grid_columnconfigure"):
-            try:
-                if mode == TRANSLATION_VIEW_SPLIT3:
-                    self.grid_columnconfigure(0, weight=38, minsize=360, uniform="panels")
-                    self.grid_columnconfigure(1, weight=62, minsize=560, uniform="panels")
-                else:
-                    self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
-                    self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
-            except (tk.TclError, AttributeError):
-                pass
-        self._sync_translation_view_controls()
-        if hasattr(self, "_sync_ruby_view"):
-            self._sync_ruby_view()
-        if repopulate and getattr(self, "is_edit_mode", False):
-            prev_row = getattr(self, "selected_row_index", -1)
-            self.populate_edit_table(self.current_img_index, select_default=False)
-            if 0 <= prev_row < len(self.edit_rows):
-                self.select_row(prev_row, cursor_to_start=False)
-
-    def on_translation_view_selected(self, label: str) -> None:
-        new_mode = normalize_translation_view_mode(label)
-        if getattr(self, "is_edit_mode", False):
-            self._flush_typing_snapshot()
-            self.save_current_edit_text()
-        self.translation_view_mode = new_mode
-        if new_mode != TRANSLATION_VIEW_TOGGLE:
-            self.selected_field = "vi_text" if getattr(self, "selected_field", "text") == "vi_text" else "text"
-        else:
-            self.selected_field = "vi_text" if getattr(self, "show_vi_in_toggle", False) else "text"
-        self._apply_translation_view_layout(repopulate=True)
-        if hasattr(self, "save_settings"):
-            self.save_settings()
-
-    def toggle_translation_language(self) -> None:
-        if not getattr(self, "is_edit_mode", False):
-            return
-        self._flush_typing_snapshot()
-        self.save_current_edit_text()
-        if getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE) != TRANSLATION_VIEW_TOGGLE:
-            self.translation_view_mode = TRANSLATION_VIEW_TOGGLE
-            self.show_vi_in_toggle = True
-            self.selected_field = "vi_text"
-            self._apply_translation_view_layout(repopulate=True)
-            if hasattr(self, "save_settings"):
-                self.save_settings()
-            return
-        self.show_vi_in_toggle = not getattr(self, "show_vi_in_toggle", False)
-        self.selected_field = "vi_text" if self.show_vi_in_toggle else "text"
-        self._sync_translation_view_controls()
-        items = self.ocr_results.get(self.current_img_index, [])
-        for i, row in enumerate(self.edit_rows):
-            if i < len(items):
-                jp_txt = str(items[i].get("text", ""))
-                vi_txt = str(items[i].get("vi_text", ""))
-                self._write_row_texts(row, jp_txt, vi_txt)
-                if self.show_vi_in_toggle:
-                    row["jp_entry"] = None
-                    row["vi_entry"] = row["entry"]
-                else:
-                    row["jp_entry"] = row["entry"]
-                    row["vi_entry"] = None
-        if hasattr(self, "_sync_ruby_view"):
-            self._sync_ruby_view()
-        if 0 <= getattr(self, "selected_row_index", -1) < len(self.edit_rows):
-            self.select_row(self.selected_row_index, cursor_to_start=False)
-
-    def _read_row_texts(self, row: dict) -> tuple[str, str]:
-        jp_entry = row.get("jp_entry")
-        vi_entry = row.get("vi_entry")
-        if jp_entry is not None and vi_entry is not None:
-            return jp_entry.get(), vi_entry.get()
-        if _safe_attr(self, "show_vi_in_toggle", False) and self._effective_translation_view_mode() == TRANSLATION_VIEW_TOGGLE and self._is_translation_ui_enabled():
-            return str(row.get("jp_text", "")), row["entry"].get()
-        return row["entry"].get(), str(row.get("vi_text", ""))
-
-    def _write_row_texts(self, row: dict, jp_text: str, vi_text: str) -> None:
-        row["jp_text"] = jp_text
-        row["vi_text"] = vi_text
-        jp_entry = row.get("jp_entry")
-        vi_entry = row.get("vi_entry")
-        if jp_entry is not None and vi_entry is not None:
-            if jp_entry.get() != jp_text:
-                jp_entry.delete(0, tk.END)
-                jp_entry.insert(0, jp_text)
-            if vi_entry.get() != vi_text:
-                vi_entry.delete(0, tk.END)
-                vi_entry.insert(0, vi_text)
-            return
-        target_val = vi_text if (
-            self._effective_translation_view_mode() == TRANSLATION_VIEW_TOGGLE
-            and _safe_attr(self, "show_vi_in_toggle", False)
-            and self._is_translation_ui_enabled()
-        ) else jp_text
-        entry = row["entry"]
-        if entry.get() != target_val:
-            entry.delete(0, tk.END)
-            entry.insert(0, target_val)
-
-    def _get_active_entry_for_row(self, row: dict, field: str | None = None):
-        target_field = field or _safe_attr(self, "selected_field", "text")
-        if target_field == "vi_text" and row.get("vi_entry") is not None:
-            return row["vi_entry"]
-        if row.get("jp_entry") is not None and target_field == "text":
-            return row["jp_entry"]
-        return row.get("entry")
-
     def _get_live_edit_items(self) -> list[dict]:
-        stored_items = _safe_attr(self, "ocr_results", {}).get(_safe_attr(self, "current_img_index", 0), [])
+        stored_items = getattr(self, "ocr_results", {}).get(getattr(self, "current_img_index", 0), [])
         live_items: list[dict] = []
         for i, row in enumerate(self.edit_rows):
             raw_id = row.get("id")
@@ -627,10 +289,7 @@ class EditorPanelMixin:
                     item_id = i + 1
             except (TypeError, ValueError):
                 item_id = i + 1
-            jp_text, vi_text = EditorPanelMixin._read_row_texts(self, row)
-            item_dict: dict = {"id": item_id, "text": jp_text}
-            if vi_text:
-                item_dict["vi_text"] = vi_text
+            item_dict: dict = {"id": item_id, "text": row["entry"].get()}
             box_2d = row.get("box_2d")
             if box_2d is None and i < len(stored_items):
                 box_2d = stored_items[i].get("box_2d")
@@ -640,10 +299,10 @@ class EditorPanelMixin:
         return live_items
 
     def _get_current_cursor_pos(self) -> int:
-        idx = self.__dict__.get("selected_row_index", -1)
+        idx = getattr(self, "selected_row_index", -1)
         if not (0 <= idx < len(self.edit_rows)):
             return 0
-        entry = EditorPanelMixin._get_active_entry_for_row(self, self.edit_rows[idx])
+        entry = self.edit_rows[idx]["entry"]
         inner = getattr(entry, "_entry", entry)
         try:
             return int(inner.index(tk.INSERT))
@@ -653,9 +312,8 @@ class EditorPanelMixin:
     def _capture_current_snapshot(self) -> EditSnapshot:
         return EditSnapshot.from_items(
             self._get_live_edit_items(),
-            selected_row=self.__dict__.get("selected_row_index", -1),
+            selected_row=getattr(self, "selected_row_index", -1),
             cursor_pos=self._get_current_cursor_pos(),
-            selected_field=self.__dict__.get("selected_field", "text"),
         )
 
     def _get_page_history(self, page_index: int) -> EditPageHistory:
@@ -739,7 +397,11 @@ class EditorPanelMixin:
                 row["lbl"].configure(text=str(new_id))
             row["box_2d"] = list(item["box_2d"]) if item.get("box_2d") is not None else None
             row["frame"].configure(fg_color="transparent")
-            self._write_row_texts(row, str(item.get("text", "")), str(item.get("vi_text", "")))
+            entry = row["entry"]
+            new_text = str(item.get("text", ""))
+            if entry.get() != new_text:
+                entry.delete(0, tk.END)
+                entry.insert(0, new_text)
 
         while len(self.edit_rows) > len(items):
             removed = self.edit_rows.pop()
@@ -755,7 +417,6 @@ class EditorPanelMixin:
             new_items = snapshot.to_items()
             self.ocr_results[self.current_img_index] = new_items
             self.selected_row_index = -1
-            self.selected_field = getattr(snapshot, "selected_field", "text")
             self._sync_edit_rows_in_place(new_items)
             self._get_page_history(self.current_img_index)
             if 0 <= snapshot.selected_row < len(self.edit_rows):
@@ -833,32 +494,6 @@ class EditorPanelMixin:
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
 
-    def _bind_row_entry_events(self, entry, row_data: dict, field: str) -> None:
-        def on_focus(e, r=row_data, f=field):
-            try:
-                self.selected_field = f
-                idx = self.edit_rows.index(r)
-                if self.selected_row_index != idx:
-                    self.select_row(idx, cursor_to_start=False)
-                if entry.get() == "Text mới...":
-                    entry.delete(0, tk.END)
-            except ValueError:
-                pass
-
-        entry.bind("<FocusIn>", on_focus)
-        entry.bind("<FocusOut>", lambda e: self._flush_typing_snapshot())
-        entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
-        entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
-        entry.bind("<Button-1>", lambda e: setattr(self, "_picked_row", None), add="+")
-        entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
-        entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
-        entry.bind("<Return>", lambda e, r=row_data, f=field: self.split_box_at_cursor(r, field=f))
-        entry.bind("<KP_Enter>", lambda e, r=row_data, f=field: self.split_box_at_cursor(r, field=f))
-        entry.bind("<<Paste>>", lambda e, r=row_data, f=field: self.handle_paste_single_line(r, field=f))
-        entry.bind("<BackSpace>", lambda e, r=row_data, f=field: self.handle_smart_merge_backspace(r, e, field=f))
-        entry.bind("<Delete>", lambda e, r=row_data, f=field: self._on_delete_key(r, e, field=f))
-        self._bind_edit_shortcuts_to_widget(entry)
-
     def add_row_ui(self, index, item, insert_at: int | None = None):
         row_frame = ctk.CTkFrame(self.scroll_list, fg_color="transparent", corner_radius=0)
         if insert_at is None or insert_at >= len(self.edit_rows):
@@ -867,71 +502,36 @@ class EditorPanelMixin:
             row_frame.pack(fill="x", pady=1, before=self.edit_rows[0]["frame"])
         else:
             row_frame.pack(fill="x", pady=1, after=self.edit_rows[insert_at - 1]["frame"])
-
-        mode = self._effective_translation_view_mode()
-        show_vi = bool(getattr(self, "show_vi_in_toggle", False)) and self._is_translation_ui_enabled()
-        jp_text = str(item.get("text", ""))
-        vi_text = str(item.get("vi_text", ""))
-
         row_frame.grid_columnconfigure(1, weight=1)
-        if mode == TRANSLATION_VIEW_SPLIT3:
-            row_frame.grid_columnconfigure(2, weight=1)
 
         lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=FONT_SECTION, text_color=TEXT_MAIN, width=40, anchor="center")
-        lbl_num.grid(
-            row=0,
-            column=0,
-            rowspan=2 if mode == TRANSLATION_VIEW_INTERLEAVED else 1,
-            padx=(5, 5),
-            pady=(RUBY_STRIP, 1),
-            sticky="ns",
-        )
+        lbl_num.grid(row=0, column=0, padx=(5, 5), pady=(RUBY_STRIP, 1), sticky="ns")
 
-        jp_entry = None
-        vi_entry = None
-        if mode == TRANSLATION_VIEW_SPLIT3:
-            jp_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            jp_entry.grid(row=0, column=1, padx=(5, 4), pady=(RUBY_STRIP, 1), sticky="ew")
-            jp_entry.insert(0, jp_text)
-
-            vi_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            vi_entry.grid(row=0, column=2, padx=(4, 5), pady=(RUBY_STRIP, 1), sticky="ew")
-            vi_entry.insert(0, vi_text)
-            primary_entry = jp_entry
-        elif mode == TRANSLATION_VIEW_INTERLEAVED:
-            jp_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=32)
-            jp_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 0), sticky="ew")
-            jp_entry.insert(0, jp_text)
-
-            vi_entry = ctk.CTkEntry(row_frame, font=FONT_BODY, fg_color="transparent", border_width=0, text_color=TEXT_MUTED, height=30, placeholder_text="Bản dịch tiếng Việt...")
-            vi_entry.grid(row=1, column=1, padx=5, pady=(0, 2), sticky="ew")
-            if vi_text:
-                vi_entry.insert(0, vi_text)
-            primary_entry = jp_entry
-        else:
-            primary_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            primary_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 1), sticky="ew")
-            primary_entry.insert(0, vi_text if show_vi else jp_text)
-            if show_vi:
-                vi_entry = primary_entry
-            else:
-                jp_entry = primary_entry
+        entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
+        entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 1), sticky="ew")
+        entry.insert(0, item["text"])
 
         row_data = {
             "id": int(item["id"]),
             "frame": row_frame,
             "lbl": lbl_num,
-            "entry": primary_entry,
-            "jp_entry": jp_entry,
-            "vi_entry": vi_entry,
-            "jp_text": jp_text,
-            "vi_text": vi_text,
+            "entry": entry,
             "box_2d": list(item["box_2d"]) if item.get("box_2d") is not None else None,
         }
         if insert_at is None or insert_at >= len(self.edit_rows):
             self.edit_rows.append(row_data)
         else:
             self.edit_rows.insert(max(0, insert_at), row_data)
+
+        def on_focus(e, r=row_data):
+            try:
+                idx = self.edit_rows.index(r)
+                if self.selected_row_index != idx:
+                    self.select_row(idx, cursor_to_start=False)
+                if r["entry"].get() == "Text mới...":
+                    r["entry"].delete(0, tk.END)
+            except ValueError:
+                pass
 
         def on_lbl_enter(e, lbl=lbl_num):
             if getattr(self, "_drag_state", None) and self._drag_state.get("active"):
@@ -955,12 +555,19 @@ class EditorPanelMixin:
         lbl_num.bind("<B1-Motion>", lambda e, r=row_data: self._on_drag_motion(e, r))
         lbl_num.bind("<ButtonRelease-1>", lambda e, r=row_data: self._on_drag_release(e, r))
 
-        if jp_entry is not None and vi_entry is not None:
-            self._bind_row_entry_events(jp_entry, row_data, "text")
-            self._bind_row_entry_events(vi_entry, row_data, "vi_text")
-        else:
-            active_field = "vi_text" if (mode == TRANSLATION_VIEW_TOGGLE and show_vi) else "text"
-            self._bind_row_entry_events(primary_entry, row_data, active_field)
+        entry.bind("<FocusIn>", on_focus)
+        entry.bind("<FocusOut>", lambda e: self._flush_typing_snapshot())
+        entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
+        entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
+        entry.bind("<Button-1>", lambda e: setattr(self, "_picked_row", None), add="+")  # now editing the text
+        entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
+        entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
+        entry.bind("<Return>", lambda e, r=row_data: self.split_box_at_cursor(r))
+        entry.bind("<KP_Enter>", lambda e, r=row_data: self.split_box_at_cursor(r))
+        entry.bind("<<Paste>>", lambda e, r=row_data: self.handle_paste_single_line(r))
+        entry.bind("<BackSpace>", lambda e, r=row_data: self.handle_smart_merge_backspace(r, e))
+        entry.bind("<Delete>", lambda e, r=row_data: self._on_delete_key(r, e))
+        self._bind_edit_shortcuts_to_widget(entry)
 
     def _ensure_drag_indicator(self):
         indicator = getattr(self, "_drag_indicator", None)
@@ -1096,11 +703,9 @@ class EditorPanelMixin:
         except (tk.TclError, AttributeError):
             return False
 
-    def _on_delete_key(self, row_data, event=None, field: str | None = None):
+    def _on_delete_key(self, row_data, event=None):
         if not self._row_is_picked(row_data) or self.__dict__.get("is_reocr_running"):
-            if field is None:
-                return self.handle_smart_merge_delete(row_data, event)
-            return self.handle_smart_merge_delete(row_data, event, field=field)
+            return self.handle_smart_merge_delete(row_data, event)
         self.delete_picked_row()
         return "break"
 
@@ -1135,7 +740,11 @@ class EditorPanelMixin:
                 row["id"] = int(updated[i]["id"])
                 row["box_2d"] = list(updated[i]["box_2d"]) if updated[i].get("box_2d") is not None else None
                 row["lbl"].configure(text=str(updated[i]["id"]))
-                self._write_row_texts(row, str(updated[i].get("text", "")), str(updated[i].get("vi_text", "")))
+                entry = row["entry"]
+                new_text = updated[i]["text"]
+                if entry.get() != new_text:
+                    entry.delete(0, tk.END)
+                    entry.insert(0, new_text)
         else:
             self.populate_edit_table(self.current_img_index, select_default=False)
         self._pick_row(new_idx)
@@ -1156,11 +765,10 @@ class EditorPanelMixin:
                 if updated[target_index].get("box_2d") is not None
                 else None
             )
-            self._write_row_texts(
-                target_row,
-                str(updated[target_index].get("text", "")),
-                str(updated[target_index].get("vi_text", "")),
-            )
+            entry = target_row["entry"]
+            if entry.get() != updated[target_index]["text"]:
+                entry.delete(0, tk.END)
+                entry.insert(0, updated[target_index]["text"])
             removed_row = self.edit_rows.pop(target_index + 1)
             removed_row["frame"].destroy()
             if self.selected_row_index == target_index + 1:
@@ -1172,7 +780,7 @@ class EditorPanelMixin:
         self.select_row(merged_idx, cursor_pos=cursor_pos)
         self._record_structural_snapshot()
 
-    def handle_smart_merge_backspace(self, row_data, event=None, field: str | None = None):
+    def handle_smart_merge_backspace(self, row_data, event=None):
         if event is not None:
             try:
                 event_state = int(getattr(event, "state", 0))
@@ -1186,7 +794,7 @@ class EditorPanelMixin:
             return None
         if idx <= 0:
             return None
-        entry = EditorPanelMixin._get_active_entry_for_row(self, row_data, field=field)
+        entry = row_data["entry"]
         inner = getattr(entry, "_entry", entry)
         try:
             if inner.selection_present():
@@ -1199,7 +807,7 @@ class EditorPanelMixin:
         self._perform_smart_merge(idx - 1)
         return "break"
 
-    def handle_smart_merge_delete(self, row_data, event=None, field: str | None = None):
+    def handle_smart_merge_delete(self, row_data, event=None):
         if event is not None:
             try:
                 event_state = int(getattr(event, "state", 0))
@@ -1213,7 +821,7 @@ class EditorPanelMixin:
             return None
         if idx >= len(self.edit_rows) - 1:
             return None
-        entry = EditorPanelMixin._get_active_entry_for_row(self, row_data, field=field)
+        entry = row_data["entry"]
         inner = getattr(entry, "_entry", entry)
         try:
             if inner.selection_present():
@@ -1227,18 +835,14 @@ class EditorPanelMixin:
         self._perform_smart_merge(idx)
         return "break"
 
-    def split_box_at_cursor(self, row_data, field: str | None = None):
+    def split_box_at_cursor(self, row_data):
         try:
             idx = self.edit_rows.index(row_data)
         except ValueError:
             return "break"
 
-        active_field = field or _safe_attr(self, "selected_field", "text")
-        if active_field not in ("text", "vi_text"):
-            active_field = "text"
-        self.selected_field = active_field
         self._flush_typing_snapshot()
-        entry = EditorPanelMixin._get_active_entry_for_row(self, row_data, field=active_field)
+        entry = row_data["entry"]
         raw_text = entry.get()
         cursor_pos = entry.index(tk.INSERT)
         self.save_current_edit_text()
@@ -1246,23 +850,14 @@ class EditorPanelMixin:
         if idx >= len(data_list):
             return "break"
 
-        if active_field == "vi_text":
-            if raw_text:
-                data_list[idx]["vi_text"] = raw_text
-            else:
-                data_list[idx].pop("vi_text", None)
-        else:
-            data_list[idx]["text"] = raw_text
-
-        updated, new_idx = split_edit_item_at_cursor(data_list, idx, cursor_pos, field=active_field)
+        data_list[idx]["text"] = raw_text
+        updated, new_idx = split_edit_item_at_cursor(data_list, idx, cursor_pos)
         self.ocr_results[self.current_img_index] = updated
         if len(self.edit_rows) + 1 == len(updated):
-            EditorPanelMixin._write_row_texts(
-                self,
-                row_data,
-                str(updated[idx].get("text", "")),
-                str(updated[idx].get("vi_text", "")),
-            )
+            upper_text = updated[idx]["text"]
+            if entry.get() != upper_text:
+                entry.delete(0, tk.END)
+                entry.insert(0, upper_text)
             self.add_row_ui(new_idx, updated[new_idx], insert_at=new_idx)
         else:
             self.populate_edit_table(self.current_img_index, select_default=False)
@@ -1271,7 +866,7 @@ class EditorPanelMixin:
         self._record_structural_snapshot()
         return "break"
 
-    def handle_paste_single_line(self, row_data, field: str | None = None):
+    def handle_paste_single_line(self, row_data):
         try:
             pasted = self.clipboard_get()
         except tk.TclError:
@@ -1279,7 +874,7 @@ class EditorPanelMixin:
 
         self._flush_typing_snapshot()
         cleaned = normalize_pasted_single_line(pasted)
-        entry = EditorPanelMixin._get_active_entry_for_row(self, row_data, field=field)
+        entry = row_data["entry"]
         inner = getattr(entry, "_entry", entry)
         if inner.selection_present():
             inner.delete(tk.SEL_FIRST, tk.SEL_LAST)
@@ -1373,7 +968,7 @@ class EditorPanelMixin:
                     row["frame"].configure(fg_color="transparent")
 
         self.edit_rows[index]["frame"].configure(fg_color=ROW_SELECTED)
-        target_entry = EditorPanelMixin._get_active_entry_for_row(self, self.edit_rows[index])
+        target_entry = self.edit_rows[index]["entry"]
 
         if target_entry is not None:
             self._focus_row_entry(target_entry, index, cursor_to_start=cursor_to_start, cursor_pos=cursor_pos)
@@ -1401,13 +996,7 @@ class EditorPanelMixin:
         data_list = self.ocr_results.get(self.current_img_index, [])
         for i, row in enumerate(self.edit_rows):
             if i < len(data_list):
-                jp_text, vi_text = self._read_row_texts(row)
-                data_list[i]["text"] = jp_text.strip()
-                vi_clean = vi_text.strip()
-                if vi_clean:
-                    data_list[i]["vi_text"] = vi_clean
-                else:
-                    data_list[i].pop("vi_text", None)
+                data_list[i]["text"] = row["entry"].get().strip()
 
     def _move_selected_box(self, direction: int):
         idx = self.selected_row_index
@@ -1425,11 +1014,9 @@ class EditorPanelMixin:
             self.edit_rows[pos]["id"] = int(updated[pos]["id"])
             self.edit_rows[pos]["box_2d"] = list(updated[pos]["box_2d"]) if updated[pos].get("box_2d") is not None else None
             self.edit_rows[pos]["lbl"].configure(text=str(updated[pos]["id"]))
-            self._write_row_texts(
-                self.edit_rows[pos],
-                str(updated[pos].get("text", "")),
-                str(updated[pos].get("vi_text", "")),
-            )
+            entry = self.edit_rows[pos]["entry"]
+            entry.delete(0, tk.END)
+            entry.insert(0, updated[pos]["text"])
 
         self.select_row(new_idx, cursor_to_start=True)
         self._record_structural_snapshot()

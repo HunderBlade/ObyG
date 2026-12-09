@@ -19,27 +19,19 @@ from ObyG.core.config import (
     DEFAULT_THEME,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
-    DEFAULT_TRANSLATION_MODE,
-    DEFAULT_TRANSLATION_VIEW_MODE,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
-    PROMPT_MODE_MANGA_VI,
     RuntimeBatchConfig,
     THEME_DARK,
     THEME_LIGHT,
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     THREAD_OPTIONS,
-    TRANSLATION_MODES,
-    TRANSLATION_MODE_LABELS,
-    TRANSLATION_VIEW_LABELS,
     load_config,
     normalize_api_mode,
     normalize_num_threads,
     normalize_prompt_mode,
     normalize_theme,
-    normalize_translation_mode,
-    normalize_translation_view_mode,
     save_config,
 )
 from ObyG.core.export import build_default_export_path, folder_export_path
@@ -51,7 +43,6 @@ from ObyG.core.gemini_client import (
 )
 from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
 from ObyG.ui.dialogs import HoverTip
-from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -151,12 +142,21 @@ class SettingsPanelMixin:
         self.frame_api_header.pack(fill="x", padx=16, pady=(12, 6))
         self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_api.pack(side="left")
-        self.combo_api_mode = ModernOptionMenu(
+        self.combo_api_mode = ctk.CTkOptionMenu(
             self.frame_api_header,
             values=list(API_MODE_OPTIONS),
-            width=164,
+            width=160,
             height=28,
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
+            corner_radius=CORNER,
             font=FONT_CAPTION,
+            dropdown_font=FONT_CAPTION,
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
@@ -188,11 +188,19 @@ class SettingsPanelMixin:
 
         self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_model.grid(row=0, column=0, padx=(16, 6), pady=(12, 4), sticky="w")
-        self.combo_model = ModernOptionMenu(
+        self.combo_model = ctk.CTkOptionMenu(
             self.frame_options,
             values=[m.name for m in DEFAULT_FALLBACK_MODELS],
-            height=32,
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
+            corner_radius=CORNER,
             font=FONT_BODY,
+            dropdown_font=FONT_BODY,
             command=self.on_model_selected,
         )
         self.combo_model.grid(row=1, column=0, padx=(16, 6), pady=(0, 8), sticky="ew")
@@ -200,56 +208,40 @@ class SettingsPanelMixin:
 
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=6, pady=(12, 4), sticky="w")
-        self.combo_thinking = ModernOptionMenu(
-            self.frame_options,
-            values=list(THINKING_OPTIONS),
-            height=32,
-            font=FONT_BODY,
-        )
+        self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
+                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
+                                                text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
+                                                corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
         self.combo_thinking.grid(row=1, column=1, padx=6, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(6, 16), pady=(12, 4), sticky="w")
-        self.combo_threads = ModernOptionMenu(
-            self.frame_options,
-            values=list(THREAD_OPTIONS),
-            height=32,
-            font=FONT_BODY,
-        )
+        self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
+                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
+                                               text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
+                                               corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
         self.combo_threads.grid(row=1, column=2, padx=(6, 16), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
         self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
-        self.combo_prompt_mode = ModernOptionMenu(
+        self.combo_prompt_mode = ctk.CTkOptionMenu(
             self.frame_options,
             values=list(PROMPT_MODE_LABELS.values()),
-            height=32,
+            fg_color=BG_INPUT,
+            button_color=BTN_IDLE,
+            button_hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            dropdown_fg_color=BG_PANEL,
+            dropdown_hover_color=BTN_HOVER,
+            dropdown_text_color=TEXT_MAIN,
+            corner_radius=CORNER,
             font=FONT_BODY,
-            command=self.on_prompt_mode_selected,
+            dropdown_font=FONT_BODY,
         )
-        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 8), sticky="ew")
+        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
-
-        self.lbl_translation_mode = ctk.CTkLabel(self.frame_options, text="Chế độ dịch:", font=FONT_CAPTION, text_color=TEXT_MUTED)
-        self.lbl_translation_mode.grid(row=4, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
-        self.combo_translation_mode = ModernOptionMenu(
-            self.frame_options,
-            values=[TRANSLATION_MODE_LABELS[m] for m in TRANSLATION_MODES],
-            height=32,
-            font=FONT_BODY,
-            command=self.on_translation_mode_selected,
-        )
-        self.combo_translation_mode.grid(row=5, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")
-        self.combo_translation_mode.set(TRANSLATION_MODE_LABELS[DEFAULT_TRANSLATION_MODE])
-        HoverTip(
-            self.combo_translation_mode,
-            "Chọn thời điểm dịch sang tiếng Việt:\n"
-            "• Không dịch: chỉ OCR, ẩn công cụ dịch trong Edit Mode\n"
-            "• Dịch sau: OCR xong vào Edit Mode sửa thoại rồi bấm 'Dịch toàn bộ'\n"
-            "• Dịch trước: tự động dịch ngay khi OCR xong",
-        )
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
         self.frame_control.pack(fill="x", pady=(0, 12))
@@ -334,32 +326,6 @@ class SettingsPanelMixin:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
-        self._sync_translation_mode_control_state(state)
-
-    def _get_selected_translation_mode(self) -> str:
-        combo = self.__dict__.get("combo_translation_mode")
-        if combo is not None:
-            return normalize_translation_mode(combo.get())
-        return normalize_translation_mode(getattr(self, "translation_mode", DEFAULT_TRANSLATION_MODE))
-
-    def _sync_translation_mode_control_state(self, base_state: str = "normal") -> None:
-        combo = self.__dict__.get("combo_translation_mode")
-        if combo is None:
-            return
-        prompt_combo = self.__dict__.get("combo_prompt_mode")
-        is_vi_prompt = (
-            prompt_combo is not None
-            and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI
-        )
-        combo.configure(state="disabled" if (base_state == "disabled" or is_vi_prompt) else "normal")
-
-    def on_prompt_mode_selected(self, _value=None) -> None:
-        self._sync_translation_mode_control_state("normal")
-        self.save_settings()
-
-    def on_translation_mode_selected(self, value=None) -> None:
-        self.translation_mode = normalize_translation_mode(value)
-        self.save_settings()
 
     def _export_furigana_selected(self) -> bool:
         choice = self.__dict__.get("seg_export")
@@ -500,18 +466,9 @@ class SettingsPanelMixin:
         self.sync_thinking_menu_for_model(saved_model)
         self.combo_threads.set(str(cfg.num_threads))
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[normalize_prompt_mode(cfg.prompt_mode)])
-        self.translation_mode = normalize_translation_mode(cfg.translation_mode)
-        combo_trans = self.__dict__.get("combo_translation_mode")
-        if combo_trans is not None:
-            combo_trans.set(TRANSLATION_MODE_LABELS[self.translation_mode])
-        self._sync_translation_mode_control_state("normal")
         choice = self.__dict__.get("seg_export")
         if choice is not None:
             choice.set(EXPORT_CHOICES[1 if cfg.export_furigana else 0])
-        self.translation_view_mode = normalize_translation_view_mode(cfg.translation_view_mode)
-        seg_view = self.__dict__.get("seg_trans_view")
-        if seg_view is not None:
-            seg_view.set(TRANSLATION_VIEW_LABELS[self.translation_view_mode])
         self.apply_theme(cfg.theme, persist=False)
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
@@ -526,10 +483,6 @@ class SettingsPanelMixin:
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             export_furigana=self._export_furigana_selected(),
             theme=normalize_theme(getattr(self, "theme_mode", DEFAULT_THEME)),
-            translation_view_mode=normalize_translation_view_mode(
-                getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
-            ),
-            translation_mode=self._get_selected_translation_mode(),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 
