@@ -142,9 +142,9 @@ class EditorPanelMixin:
             (self.btn_reocr_menu, "Chọn model / mức suy luận cho Re-OCR"),
             (self.btn_translate, "Dịch các trang chưa dịch sang tiếng Việt"),
             (self.btn_translate_menu, "Tuỳ chọn dịch chương / dịch lại trang / chọn model"),
-            (self.btn_ruby, "Bật/tắt hiển thị furigana"),
         ):
             HoverTip(button, hint)
+        self._tip_ruby = HoverTip(self.btn_ruby, "Bật/tắt hiển thị furigana")
 
         self.lbl_reocr_status = ctk.CTkLabel(self.frame_toolbar, text="", font=(FONT_FAMILY_UI, 11, "italic"), text_color=TEXT_MUTED)
         self.lbl_reocr_status.pack(side="left", padx=(0, 6))
@@ -203,21 +203,6 @@ class EditorPanelMixin:
         )
         self.btn_toggle_lang.pack(side="left", padx=(8, 0))
         HoverTip(self.btn_toggle_lang, "Bật/tắt nhanh giữa bản Nhật và bản Việt (Ctrl+T)")
-
-        self.btn_ruby_trans = ctk.CTkButton(
-            self.frame_trans_bar,
-            text="ふりがな",
-            width=70,
-            height=28,
-            corner_radius=CORNER,
-            fg_color=BTN_IDLE,
-            hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            font=("Yu Gothic UI", 12),
-            command=self.toggle_ruby_view,
-        )
-        self.btn_ruby_trans.pack(side="right")
-        HoverTip(self.btn_ruby_trans, "Bật/tắt hiển thị furigana")
 
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")

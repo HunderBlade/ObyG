@@ -120,23 +120,10 @@ class RubyViewMixin:
         return any(parse_has_ruby(str(item.get("text", "")))
                    for item in self._with_furigana(self.__dict__.get("current_img_index"), items))
 
-    def _active_ruby_button(self):
-        trans_enabled = self._is_translation_ui_enabled() if hasattr(self, "_is_translation_ui_enabled") else False
-        btn_toolbar = self.__dict__.get("btn_ruby")
-        btn_trans = self.__dict__.get("btn_ruby_trans")
-        if trans_enabled and btn_trans is not None:
-            return btn_trans, btn_toolbar, True
-        return btn_toolbar, btn_trans, False
-
     def _sync_ruby_view(self) -> None:
         """The chosen mode is remembered across pages; a page without furigana is shown in the table and
         its button greyed out, and the next page with furigana comes back in the furigana view."""
-        button, inactive_button, in_trans_bar = self._active_ruby_button()
-        if inactive_button is not None:
-            try:
-                inactive_button.pack_forget()
-            except (tk.TclError, AttributeError):
-                pass
+        button = self.__dict__.get("btn_ruby")
         if button is None:
             return
         pure_vi = self._is_pure_vi_view()
@@ -149,23 +136,35 @@ class RubyViewMixin:
             return
         try:
             if not button.winfo_ismapped():
-                if in_trans_bar:
-                    button.pack(side="right")
+                anchor = self.__dict__.get("lbl_reocr_status")
+                if anchor is not None:
+                    button.pack(side="left", padx=(0, 8), before=anchor)
                 else:
-                    anchor = self.__dict__.get("lbl_reocr_status")
-                    if anchor is not None:
-                        button.pack(side="left", padx=(0, 8), before=anchor)
-                    else:
-                        button.pack(side="left", padx=(0, 8))
+                    button.pack(side="left", padx=(0, 8))
         except (tk.TclError, AttributeError):
             pass
 
+        is_translating = bool(getattr(self, "is_translating", False))
+        is_reocr = bool(getattr(self, "is_reocr_running", False))
+        has_ruby = self._page_has_ruby()
         usable = (
             bool(self.__dict__.get("is_edit_mode"))
-            and not getattr(self, "is_translating", False)
-            and not getattr(self, "is_reocr_running", False)
-            and self._page_has_ruby()
+            and not is_translating
+            and not is_reocr
+            and has_ruby
         )
+        tip = self.__dict__.get("_tip_ruby")
+        if tip is not None:
+            if usable:
+                tip.text = "Bật/tắt hiển thị furigana"
+            elif is_translating:
+                tip.text = "Đang dịch, tạm khóa hiển thị furigana"
+            elif is_reocr:
+                tip.text = "Đang OCR lại, tạm khóa hiển thị furigana"
+            elif not has_ruby:
+                tip.text = "Trang này không có furigana"
+            else:
+                tip.text = "Bật/tắt hiển thị furigana"
         wanted = bool(self.__dict__.get("ruby_wanted"))
         if not (usable and wanted):
             self._hide_ruby_view()
@@ -221,13 +220,7 @@ class RubyViewMixin:
         self.ruby_canvas.place_forget()
         self.ruby_canvas.delete("all")  # nothing old to flash the next time it is shown
         self.update_idletasks()
-        for attr in ("btn_ruby", "btn_ruby_trans"):
-            btn = self.__dict__.get(attr)
-            if btn is not None:
-                try:
-                    btn.configure(fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
-                except (tk.TclError, AttributeError):
-                    pass
+        self.btn_ruby.configure(fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
 
     def _on_ruby_wheel(self, event) -> str:
         delta = int(getattr(event, "delta", 0) or 0)

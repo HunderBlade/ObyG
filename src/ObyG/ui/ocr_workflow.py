@@ -235,7 +235,10 @@ class OcrWorkflowMixin:
             items, has_invalid_box = parse_ocr_response_items(text)
             return self._build_edit_items_from_parsed(items, image_path), has_invalid_box
 
-        return [image_part, get_ocr_prompt(cfg.prompt_mode, is_region=False)], list[OcrBoxItem], _parse_plain
+        plain_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=False)
+        if marks_supported(cfg.prompt_mode):
+            plain_prompt += REGION_RUBY_PROMPT
+        return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
 
     def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
         contents, schema, parse = self._prepare_page_request(image_path, cfg)

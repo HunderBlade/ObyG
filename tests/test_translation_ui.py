@@ -359,34 +359,62 @@ class TestTranslationUiModes(unittest.TestCase):
         self.assertEqual(host.btn_translate._cfg.get("text"), "Dịch")
         self.assertEqual(host.btn_translate._cfg.get("fg_color"), BTN_IDLE)
 
-    def test_ruby_button_moves_to_trans_bar_when_translation_enabled(self) -> None:
+    def test_persist_translation_checkpoint_preserves_furigana(self) -> None:
+        from unittest.mock import patch
+
         host = _DummyBilingualEditor()
-        host.btn_ruby_trans = _FakeWidget()
-        host.frame_trans_bar = _FakeWidget()
-        host.frame_header = _FakeWidget()
-        host.btn_translate = _FakeWidget()
-        host.btn_translate_menu = _FakeWidget()
+        host.log = lambda *_a: None
+        host.image_files = [Path("01.png")]
+        host.active_checkpoint_file = Path("dummy_cp.json")
+        host.ocr_results[0][0]["vi_text"] = "Chữ Hán"
+        saved_payloads: list[dict] = []
 
-        # 'none': btn_ruby on toolbar, btn_ruby_trans hidden
+        with (
+            patch("ObyG.ui.translation_workflow.build_page_checkpoint_keys", return_value=["01.png"]),
+            patch(
+                "ObyG.ui.translation_workflow.save_checkpoint",
+                side_effect=lambda _f, p, **_kw: saved_payloads.append(p),
+            ),
+        ):
+            TranslationWorkflowMixin._persist_translation_checkpoint(host)
+
+        self.assertEqual(len(saved_payloads), 1)
+        self.assertEqual(saved_payloads[0]["01.png"][0]["text"], "漢字《かんじ》")
+        self.assertEqual(saved_payloads[0]["01.png"][0]["vi_text"], "Chữ Hán")
+
+    def test_ruby_tooltip_explains_disabled_reason(self) -> None:
+        host = _DummyBilingualEditor()
+        host._tip_ruby = type("Tip", (), {"text": ""})()
         host.translation_mode = TRANSLATION_MODE_NONE
-        host._apply_translation_view_layout(repopulate=False)
-        self.assertTrue(host.btn_ruby.winfo_ismapped())
-        self.assertFalse(host.btn_ruby_trans.winfo_ismapped())
+        host._sync_ruby_view()
+        self.assertEqual(host._tip_ruby.text, "Bật/tắt hiển thị furigana")
 
-        # 'after' in split3: btn_ruby hidden, btn_ruby_trans visible and enabled
-        host.translation_mode = TRANSLATION_MODE_AFTER
-        host.translation_view_mode = TRANSLATION_VIEW_SPLIT3
-        host._apply_translation_view_layout(repopulate=False)
-        self.assertFalse(host.btn_ruby.winfo_ismapped())
-        self.assertTrue(host.btn_ruby_trans.winfo_ismapped())
-        self.assertEqual(host.btn_ruby_trans._cfg.get("state"), "normal")
+        host.ocr_results[0][0]["text"] = "かな"
+        host.__dict__.pop("page_ruby", None)
+        host._sync_ruby_view()
+        self.assertEqual(host._tip_ruby.text, "Trang này không có furigana")
 
-        # 'after' in toggle pure VI: both ruby buttons hidden
-        host.translation_view_mode = TRANSLATION_VIEW_TOGGLE
-        host.show_vi_in_toggle = True
-        host._apply_translation_view_layout(repopulate=False)
-        self.assertFalse(host.btn_ruby.winfo_ismapped())
-        self.assertFalse(host.btn_ruby_trans.winfo_ismapped())
+    def test_plain_ocr_fallback_keeps_ruby_prompt(self) -> None:
+        from unittest.mock import patch
+        from ObyG.core.config import RuntimeBatchConfig
+        from ObyG.core.prompts import REGION_RUBY_PROMPT
+        from ObyG.ui.ocr_workflow import OcrWorkflowMixin
+
+        host = OcrWorkflowMixin()
+        cfg = RuntimeBatchConfig(
+            api_key="k",
+            model="gemini-3.5-flash-lite",
+            thinking_level="high",
+            num_threads=1,
+            prompt_mode=PROMPT_MODE_MANGA_JP_EN,
+        )
+        with (
+            patch("ObyG.ui.ocr_workflow.build_request", return_value=None),
+            patch("ObyG.ui.ocr_workflow.prepare_image_bytes", return_value=(b"img", "image/png")),
+        ):
+            contents, _schema, _parse = host._prepare_page_request(Path("p1.png"), cfg)
+
+        self.assertIn(REGION_RUBY_PROMPT, contents[1])
 
 
 if __name__ == "__main__":

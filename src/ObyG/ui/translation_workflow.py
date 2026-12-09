@@ -191,7 +191,8 @@ class TranslationWorkflowMixin:
         pages_payload: dict[str, list[dict]] = {}
         for idx, label in enumerate(keys):
             if idx in self.ocr_results:
-                pages_payload[label] = self.ocr_results[idx]
+                items = self.ocr_results[idx]
+                pages_payload[label] = self._with_furigana(idx, items) if hasattr(self, "_with_furigana") else items
         if pages_payload:
             save_checkpoint(cp_file, pages_payload, on_error=self.log)
 
@@ -311,7 +312,7 @@ class TranslationWorkflowMixin:
                 except (tk.TclError, AttributeError):
                     pass
         if busy:
-            for attr in ("btn_undo", "btn_redo", "btn_ruby", "btn_ruby_trans"):
+            for attr in ("btn_undo", "btn_redo", "btn_ruby"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state="disabled")
