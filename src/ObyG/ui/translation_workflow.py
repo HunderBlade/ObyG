@@ -302,13 +302,15 @@ class TranslationWorkflowMixin:
                 except (tk.TclError, AttributeError):
                     pass
         if busy:
-            for attr in ("btn_undo", "btn_redo"):
+            for attr in ("btn_undo", "btn_redo", "btn_ruby"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state="disabled")
         else:
             if hasattr(self, "_update_undo_redo_buttons"):
                 self._update_undo_redo_buttons()
+            if hasattr(self, "_sync_ruby_view"):
+                self._sync_ruby_view()
             idx = getattr(self, "current_img_index", 0)
             if hasattr(self, "btn_prev"):
                 self.btn_prev.configure(state="normal" if idx > 0 else "disabled")
