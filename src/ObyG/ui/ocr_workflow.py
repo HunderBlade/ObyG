@@ -384,7 +384,8 @@ class OcrWorkflowMixin:
             for page in list(self.__dict__.get("ocr_results", {})):
                 self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
         has_trans = just_translated or has_any_translation(self.__dict__.get("ocr_results", {}))
-        self.show_vi_in_toggle = bool(has_trans)
+        trans_enabled = self._is_translation_ui_enabled() if hasattr(self, "_is_translation_ui_enabled") else True
+        self.show_vi_in_toggle = bool(has_trans) if trans_enabled else False
         if hasattr(self, "_apply_translation_view_layout"):
             self._apply_translation_view_layout(repopulate=False)
         if hasattr(self, "btn_crop_ocr"):

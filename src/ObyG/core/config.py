@@ -49,6 +49,21 @@ TRANSLATION_VIEW_LABELS = {
     TRANSLATION_VIEW_INTERLEAVED: "So le",
 }
 TRANSLATION_VIEW_BY_LABEL = {label: key for key, label in TRANSLATION_VIEW_LABELS.items()}
+TRANSLATION_MODE_NONE = "none"
+TRANSLATION_MODE_AFTER = "after"
+TRANSLATION_MODE_BEFORE = "before"
+TRANSLATION_MODES = (
+    TRANSLATION_MODE_NONE,
+    TRANSLATION_MODE_AFTER,
+    TRANSLATION_MODE_BEFORE,
+)
+DEFAULT_TRANSLATION_MODE = TRANSLATION_MODE_NONE
+TRANSLATION_MODE_LABELS = {
+    TRANSLATION_MODE_NONE: "Không dịch",
+    TRANSLATION_MODE_AFTER: "Dịch sau",
+    TRANSLATION_MODE_BEFORE: "Dịch trước",
+}
+TRANSLATION_MODE_BY_LABEL = {label: key for key, label in TRANSLATION_MODE_LABELS.items()}
 THREAD_OPTIONS = tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1))
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
@@ -89,6 +104,7 @@ class AppConfig:
     export_furigana: bool = False
     theme: str = DEFAULT_THEME
     translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
+    translation_mode: str = DEFAULT_TRANSLATION_MODE
 
 
 @dataclass(frozen=True)
@@ -170,6 +186,20 @@ def normalize_translation_view_mode(value: Any) -> str:
     return DEFAULT_TRANSLATION_VIEW_MODE
 
 
+def normalize_translation_mode(value: Any) -> str:
+    """Return a valid translation mode key ('none', 'after', 'before') from a key or display label."""
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in TRANSLATION_MODES:
+            return candidate
+        if candidate in TRANSLATION_MODE_BY_LABEL:
+            return TRANSLATION_MODE_BY_LABEL[candidate]
+        lowered = candidate.lower()
+        if lowered in TRANSLATION_MODES:
+            return lowered
+    return DEFAULT_TRANSLATION_MODE
+
+
 def normalize_num_threads(value: Any) -> int:
     """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
     if isinstance(value, bool):
@@ -240,6 +270,7 @@ def load_config(
         export_furigana=data.get("export_furigana") is True,
         theme=normalize_theme(data.get("theme")),
         translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
+        translation_mode=normalize_translation_mode(data.get("translation_mode")),
     )
 
 
@@ -276,6 +307,7 @@ def save_config(
         "export_furigana": bool(config.export_furigana),
         "theme": normalize_theme(config.theme),
         "translation_view_mode": normalize_translation_view_mode(config.translation_view_mode),
+        "translation_mode": normalize_translation_mode(config.translation_mode),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

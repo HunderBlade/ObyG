@@ -11,13 +11,16 @@ from typing import Sequence
 from ObyG.core.config import (
     PROMPT_MODE_MANGA_VI,
     THINKING_OPTIONS,
+    TRANSLATION_MODE_AFTER,
+    TRANSLATION_MODE_BEFORE,
+    TRANSLATION_MODE_NONE,
     normalize_prompt_mode,
+    normalize_translation_mode,
     save_checkpoint,
 )
 from ObyG.core.gemini_client import create_genai_client
 from ObyG.core.image_utils import build_page_checkpoint_keys
 from ObyG.core.translator import TranslationResult, translate_chapter
-from ObyG.ui.dialogs import ask_choice
 from ObyG.ui.theme import (
     BTN_HOVER,
     BTN_IDLE,
@@ -40,22 +43,20 @@ class TranslationWorkflowMixin:
                     return True
         return False
 
-    def _maybe_prompt_and_translate(self) -> None:
-        """Ask user whether to translate after full-chapter OCR (unless already in Vietnamese OCR mode)."""
-        prompt_mode = PROMPT_MODE_MANGA_VI
-        if hasattr(self, "combo_prompt_mode"):
-            prompt_mode = normalize_prompt_mode(self.combo_prompt_mode.get())
-        if prompt_mode == PROMPT_MODE_MANGA_VI or not self._has_translatable_japanese_text():
-            self.enter_edit_mode(just_translated=False)
-            return
+    def _get_effective_translation_mode(self) -> str:
+        prompt_combo = self.__dict__.get("combo_prompt_mode")
+        if prompt_combo is not None and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI:
+            return TRANSLATION_MODE_NONE
+        trans_combo = self.__dict__.get("combo_translation_mode")
+        if trans_combo is not None:
+            return normalize_translation_mode(trans_combo.get())
+        if "translation_mode" in self.__dict__:
+            return normalize_translation_mode(self.__dict__["translation_mode"])
+        return TRANSLATION_MODE_AFTER
 
-        choice = ask_choice(
-            self,
-            "Dịch sang tiếng Việt",
-            "OCR đã hoàn tất. Bạn có muốn dịch toàn bộ chương sang tiếng Việt không?",
-            [("Có", "yes"), ("Không", "no")],
-        )
-        if choice == "yes":
+    def _maybe_prompt_and_translate(self) -> None:
+        """Start post-OCR translation immediately when configured to 'before', otherwise enter Edit Mode."""
+        if self._get_effective_translation_mode() == TRANSLATION_MODE_BEFORE and self._has_translatable_japanese_text():
             self.start_post_ocr_translation()
         else:
             self.enter_edit_mode(just_translated=False)

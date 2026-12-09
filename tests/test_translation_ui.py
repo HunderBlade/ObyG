@@ -9,14 +9,23 @@ import unittest
 
 from ObyG.core.config import (
     AppConfig,
+    DEFAULT_TRANSLATION_MODE,
+    PROMPT_MODE_MANGA_JP_EN,
+    PROMPT_MODE_MANGA_VI,
+    TRANSLATION_MODE_AFTER,
+    TRANSLATION_MODE_BEFORE,
+    TRANSLATION_MODE_NONE,
     TRANSLATION_VIEW_INTERLEAVED,
     TRANSLATION_VIEW_SPLIT3,
     TRANSLATION_VIEW_TOGGLE,
     load_config,
+    normalize_translation_mode,
     save_config,
 )
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ruby_view import RubyViewMixin, _clip_text_to_width
+from ObyG.ui.theme import BTN_IDLE, BTN_PRIMARY
+from ObyG.ui.translation_workflow import TranslationWorkflowMixin
 
 
 class _FakeWidget:
@@ -266,6 +275,89 @@ class TestTranslationUiModes(unittest.TestCase):
         host.toggle_ruby_view()
         self.assertFalse(host.ruby_wanted)
         self.assertFalse(host.ruby_view_visible)
+
+    def test_config_persists_and_normalizes_translation_mode(self) -> None:
+        self.assertEqual(normalize_translation_mode(None), DEFAULT_TRANSLATION_MODE)
+        self.assertEqual(normalize_translation_mode("Không dịch"), TRANSLATION_MODE_NONE)
+        self.assertEqual(normalize_translation_mode("Dịch sau"), TRANSLATION_MODE_AFTER)
+        self.assertEqual(normalize_translation_mode("Dịch trước"), TRANSLATION_MODE_BEFORE)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "config.json"
+            cfg = AppConfig(translation_mode=TRANSLATION_MODE_BEFORE)
+            self.assertTrue(save_config(cfg_file, cfg))
+            loaded = load_config(cfg_file)
+            self.assertEqual(loaded.translation_mode, TRANSLATION_MODE_BEFORE)
+
+    def test_maybe_prompt_and_translate_routes_by_mode_without_popup(self) -> None:
+        class _PromptHost(TranslationWorkflowMixin):
+            def __init__(self, mode_label: str, prompt_label: str = "Manga (JP / EN)") -> None:
+                self.combo_translation_mode = _FakeWidget(mode_label)
+                self.combo_prompt_mode = _FakeWidget(prompt_label)
+                self.ocr_results = {0: [{"id": 1, "text": "日本語"}]}
+                self.started_translate = False
+                self.entered_edit = False
+
+            def start_post_ocr_translation(self) -> None:
+                self.started_translate = True
+
+            def enter_edit_mode(self, just_translated: bool = False) -> None:
+                self.entered_edit = True
+
+        h_before = _PromptHost("Dịch trước")
+        h_before._maybe_prompt_and_translate()
+        self.assertTrue(h_before.started_translate)
+        self.assertFalse(h_before.entered_edit)
+
+        h_after = _PromptHost("Dịch sau")
+        h_after._maybe_prompt_and_translate()
+        self.assertFalse(h_after.started_translate)
+        self.assertTrue(h_after.entered_edit)
+
+        h_none = _PromptHost("Không dịch")
+        h_none._maybe_prompt_and_translate()
+        self.assertFalse(h_none.started_translate)
+        self.assertTrue(h_none.entered_edit)
+
+        h_vi_prompt = _PromptHost("Dịch trước", prompt_label="Manga Tiếng Việt (VI)")
+        h_vi_prompt._maybe_prompt_and_translate()
+        self.assertFalse(h_vi_prompt.started_translate)
+        self.assertTrue(h_vi_prompt.entered_edit)
+
+    def test_edit_mode_controls_by_translation_mode(self) -> None:
+        host = _DummyBilingualEditor()
+        host.frame_trans_bar = _FakeWidget()
+        host.frame_header = _FakeWidget()
+        host.btn_translate = _FakeWidget()
+        host.btn_translate_menu = _FakeWidget()
+        host.lbl_reocr_status = _FakeWidget()
+
+        # 1. 'none': hides trans bar & translate buttons, forces single-column JP, Ctrl+T no-op
+        host.translation_mode = TRANSLATION_MODE_NONE
+        host.translation_view_mode = TRANSLATION_VIEW_SPLIT3
+        host.show_vi_in_toggle = True
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertFalse(host.frame_trans_bar.winfo_ismapped())
+        self.assertFalse(host.btn_translate.winfo_ismapped())
+        self.assertFalse(host.btn_translate_menu.winfo_ismapped())
+        self.assertEqual(host._effective_translation_view_mode(), TRANSLATION_VIEW_TOGGLE)
+        self.assertEqual(host._on_shortcut_toggle_lang(), "break")
+        self.assertTrue(host.show_vi_in_toggle)  # unchanged because toggle is disabled
+
+        # 2. 'after' before translating: shows trans bar + prominent 'Dịch toàn bộ' button
+        host.translation_mode = TRANSLATION_MODE_AFTER
+        host.ocr_results = {0: [{"id": 1, "text": "漢字"}]}
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertTrue(host.frame_trans_bar.winfo_ismapped())
+        self.assertTrue(host.btn_translate.winfo_ismapped())
+        self.assertTrue(host.btn_translate_menu.winfo_ismapped())
+        self.assertEqual(host.btn_translate._cfg.get("text"), "Dịch toàn bộ")
+        self.assertEqual(host.btn_translate._cfg.get("fg_color"), BTN_PRIMARY)
+
+        # 3. 'after' after translating: switches back to normal 'Dịch' button
+        host.ocr_results = {0: [{"id": 1, "text": "漢字", "vi_text": "Chữ Hán"}]}
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertEqual(host.btn_translate._cfg.get("text"), "Dịch")
+        self.assertEqual(host.btn_translate._cfg.get("fg_color"), BTN_IDLE)
 
 
 if __name__ == "__main__":

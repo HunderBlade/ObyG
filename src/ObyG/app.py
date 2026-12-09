@@ -8,7 +8,7 @@ import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import DEFAULT_THEME, DEFAULT_TRANSLATION_VIEW_MODE
+from ObyG.core.config import DEFAULT_THEME, DEFAULT_TRANSLATION_MODE, DEFAULT_TRANSLATION_VIEW_MODE
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
 from ObyG.core.updater import cleanup_stale_installers, is_frozen_executable
 from ObyG.ui.editor_panel import EditorPanelMixin
@@ -72,6 +72,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.reocr_thinking_override: str | None = None
         self.is_reocr_running: bool = False
         self.translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
+        self.translation_mode: str = DEFAULT_TRANSLATION_MODE
         self.show_vi_in_toggle: bool = False
         self.selected_field: str = "text"
         self.is_translating: bool = False

@@ -9,13 +9,19 @@ import customtkinter as ctk
 
 from ObyG.core.config import (
     DEFAULT_TRANSLATION_VIEW_MODE,
+    PROMPT_MODE_MANGA_VI,
+    TRANSLATION_MODE_AFTER,
+    TRANSLATION_MODE_NONE,
     TRANSLATION_VIEW_INTERLEAVED,
     TRANSLATION_VIEW_LABELS,
     TRANSLATION_VIEW_MODES,
     TRANSLATION_VIEW_SPLIT3,
     TRANSLATION_VIEW_TOGGLE,
+    normalize_prompt_mode,
+    normalize_translation_mode,
     normalize_translation_view_mode,
 )
+from ObyG.core.export import has_any_translation
 from ObyG.core.editor_state import (
     DRAG_THRESHOLD_PX,
     EDIT_TYPING_DEBOUNCE_MS,
@@ -345,15 +351,103 @@ class EditorPanelMixin:
     def _on_shortcut_toggle_lang(self):
         if not getattr(self, "is_edit_mode", False):
             return None
+        if not self._is_translation_ui_enabled():
+            return "break"
         if getattr(self, "is_reocr_running", False) or getattr(self, "is_translating", False):
             return "break"
         self.toggle_translation_language()
         return "break"
 
+    def _is_translation_ui_enabled(self) -> bool:
+        if hasattr(self, "_get_effective_translation_mode"):
+            return self._get_effective_translation_mode() != TRANSLATION_MODE_NONE
+        prompt_combo = self.__dict__.get("combo_prompt_mode")
+        if prompt_combo is not None and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI:
+            return False
+        trans_combo = self.__dict__.get("combo_translation_mode")
+        if trans_combo is not None:
+            return normalize_translation_mode(trans_combo.get()) != TRANSLATION_MODE_NONE
+        if "translation_mode" in self.__dict__:
+            return normalize_translation_mode(self.__dict__["translation_mode"]) != TRANSLATION_MODE_NONE
+        return True
+
+    def _effective_translation_view_mode(self) -> str:
+        if not self._is_translation_ui_enabled():
+            return TRANSLATION_VIEW_TOGGLE
+        return normalize_translation_view_mode(_safe_attr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
+
+    def _sync_translate_button_and_bar(self) -> None:
+        enabled = self._is_translation_ui_enabled()
+        bar = self.__dict__.get("frame_trans_bar")
+        if bar is not None:
+            try:
+                if enabled:
+                    if not bar.winfo_ismapped():
+                        hdr = self.__dict__.get("frame_header")
+                        if hdr is not None:
+                            bar.pack(fill="x", padx=12, pady=(0, 6), before=hdr)
+                        else:
+                            bar.pack(fill="x", padx=12, pady=(0, 6))
+                else:
+                    bar.pack_forget()
+            except (tk.TclError, AttributeError):
+                pass
+
+        btn_trans = self.__dict__.get("btn_translate")
+        btn_menu = self.__dict__.get("btn_translate_menu")
+        if not enabled:
+            for w in (btn_trans, btn_menu):
+                if w is not None:
+                    try:
+                        w.pack_forget()
+                    except (tk.TclError, AttributeError):
+                        pass
+            return
+
+        anchor = self.__dict__.get("btn_ruby")
+        if anchor is None or not anchor.winfo_ismapped():
+            anchor = self.__dict__.get("lbl_reocr_status")
+        for w, pad in ((btn_trans, (0, 2)), (btn_menu, (0, 8))):
+            if w is not None:
+                try:
+                    if not w.winfo_ismapped():
+                        if anchor is not None:
+                            w.pack(side="left", padx=pad, before=anchor)
+                        else:
+                            w.pack(side="left", padx=pad)
+                except (tk.TclError, AttributeError):
+                    pass
+
+        if btn_trans is not None:
+            has_trans = has_any_translation(self.__dict__.get("ocr_results", {}))
+            try:
+                if has_trans:
+                    btn_trans.configure(
+                        text="Dịch",
+                        width=52,
+                        fg_color=BTN_IDLE,
+                        hover_color=BTN_HOVER,
+                        text_color=TEXT_MAIN,
+                        command=lambda: self.trigger_translate_in_edit_mode("untranslated"),
+                    )
+                else:
+                    btn_trans.configure(
+                        text="Dịch toàn bộ",
+                        width=102,
+                        fg_color=BTN_PRIMARY,
+                        hover_color=BTN_PR_HOVER,
+                        text_color=TEXT_ON_ACCENT,
+                        command=lambda: self.trigger_translate_in_edit_mode("all"),
+                    )
+            except (tk.TclError, AttributeError):
+                pass
+
     def _sync_translation_view_controls(self) -> None:
-        mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-        self.translation_view_mode = mode
-        show_vi = bool(getattr(self, "show_vi_in_toggle", False))
+        self._sync_translate_button_and_bar()
+        raw_mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
+        self.translation_view_mode = raw_mode
+        mode = self._effective_translation_view_mode()
+        show_vi = bool(getattr(self, "show_vi_in_toggle", False)) and self._is_translation_ui_enabled()
         seg = getattr(self, "seg_trans_view", None)
         if seg is not None:
             try:
@@ -399,8 +493,9 @@ class EditorPanelMixin:
                 pass
 
     def _apply_translation_view_layout(self, repopulate: bool = True) -> None:
-        mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-        self.translation_view_mode = mode
+        raw_mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
+        self.translation_view_mode = raw_mode
+        mode = self._effective_translation_view_mode()
         if hasattr(self, "grid_columnconfigure"):
             try:
                 if mode == TRANSLATION_VIEW_SPLIT3:
@@ -472,7 +567,7 @@ class EditorPanelMixin:
         vi_entry = row.get("vi_entry")
         if jp_entry is not None and vi_entry is not None:
             return jp_entry.get(), vi_entry.get()
-        if _safe_attr(self, "show_vi_in_toggle", False) and _safe_attr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE) == TRANSLATION_VIEW_TOGGLE:
+        if _safe_attr(self, "show_vi_in_toggle", False) and self._effective_translation_view_mode() == TRANSLATION_VIEW_TOGGLE and self._is_translation_ui_enabled():
             return str(row.get("jp_text", "")), row["entry"].get()
         return row["entry"].get(), str(row.get("vi_text", ""))
 
@@ -490,8 +585,9 @@ class EditorPanelMixin:
                 vi_entry.insert(0, vi_text)
             return
         target_val = vi_text if (
-            _safe_attr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE) == TRANSLATION_VIEW_TOGGLE
+            self._effective_translation_view_mode() == TRANSLATION_VIEW_TOGGLE
             and _safe_attr(self, "show_vi_in_toggle", False)
+            and self._is_translation_ui_enabled()
         ) else jp_text
         entry = row["entry"]
         if entry.get() != target_val:
@@ -760,8 +856,8 @@ class EditorPanelMixin:
         else:
             row_frame.pack(fill="x", pady=1, after=self.edit_rows[insert_at - 1]["frame"])
 
-        mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
-        show_vi = bool(getattr(self, "show_vi_in_toggle", False))
+        mode = self._effective_translation_view_mode()
+        show_vi = bool(getattr(self, "show_vi_in_toggle", False)) and self._is_translation_ui_enabled()
         jp_text = str(item.get("text", ""))
         vi_text = str(item.get("vi_text", ""))
 
