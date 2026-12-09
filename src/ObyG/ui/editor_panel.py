@@ -219,11 +219,24 @@ class EditorPanelMixin:
         self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
         self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
 
+    def _trigger_entry_clipboard_action(self, entry, virtual_event: str) -> None:
+        inner = getattr(entry, "_entry", None)
+        if inner is None:
+            return
+        try:
+            inner.focus_set()
+        except tk.TclError:
+            pass
+        try:
+            inner.event_generate(virtual_event)
+        except tk.TclError:
+            pass
+
     def show_context_menu(self, event, entry):
         entries = [
-            MenuAction("Copy", shortcut="Ctrl+C", command=lambda: entry._entry.event_generate("<<Copy>>")),
-            MenuAction("Cut", shortcut="Ctrl+X", command=lambda: entry._entry.event_generate("<<Cut>>")),
-            MenuAction("Paste", shortcut="Ctrl+V", command=lambda: entry._entry.event_generate("<<Paste>>")),
+            MenuAction("Copy", shortcut="Ctrl+C", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Copy>>")),
+            MenuAction("Cut", shortcut="Ctrl+X", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Cut>>")),
+            MenuAction("Paste", shortcut="Ctrl+V", command=lambda: self._trigger_entry_clipboard_action(entry, "<<Paste>>")),
         ]
         ModernPopupMenu(self, entries, min_width=170).show_at(event.x_root, event.y_root)
 

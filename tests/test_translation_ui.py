@@ -24,7 +24,7 @@ from ObyG.core.config import (
 )
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ruby_view import RubyViewMixin, _clip_text_to_width
-from ObyG.ui.theme import BTN_IDLE, BTN_PRIMARY
+from ObyG.ui.theme import BTN_IDLE, BTN_PRIMARY, TEXT_MUTED
 from ObyG.ui.translation_workflow import TranslationWorkflowMixin
 
 
@@ -415,6 +415,26 @@ class TestTranslationUiModes(unittest.TestCase):
             contents, _schema, _parse = host._prepare_page_request(Path("p1.png"), cfg)
 
         self.assertIn(REGION_RUBY_PROMPT, contents[1])
+
+    def test_toggle_ruby_without_furigana_stays_hoverable_and_shows_status(self) -> None:
+        host = _DummyBilingualEditor()
+        host.translation_mode = TRANSLATION_MODE_NONE
+        host.ocr_results[0][0]["text"] = "かな"
+        host.__dict__.pop("page_ruby", None)
+        host._sync_ruby_view()
+
+        # Hoverable/clickable even when page has no furigana
+        self.assertEqual(host.btn_ruby._cfg.get("state"), "normal")
+        self.assertEqual(host.btn_ruby._cfg.get("text_color"), TEXT_MUTED)
+
+        host.toggle_ruby_view()
+        self.assertFalse(host.ruby_view_visible)
+        self.assertEqual(host.lbl_reocr_status._cfg.get("text"), "Trang này không có furigana")
+
+        # Only disabled when busy (e.g. translating)
+        host.is_translating = True
+        host._sync_ruby_view()
+        self.assertEqual(host.btn_ruby._cfg.get("state"), "disabled")
 
 
 if __name__ == "__main__":

@@ -107,8 +107,23 @@ class RubyViewMixin:
             or getattr(self, "is_reocr_running", False)
             or getattr(self, "is_translating", False)
             or self._is_pure_vi_view()
-            or not self._page_has_ruby()
         ):
+            return
+        if not self._page_has_ruby():
+            status = self.__dict__.get("lbl_reocr_status")
+            if status is not None:
+                msg = "Trang này không có furigana"
+                try:
+                    status.configure(text=msg)
+                    if hasattr(self, "after"):
+                        self.after(
+                            3000,
+                            lambda s=status, m=msg: s.configure(text="")
+                            if s.cget("text") == m
+                            else None,
+                        )
+                except (tk.TclError, AttributeError):
+                    pass
             return
         self._flush_typing_snapshot()
         self.save_current_edit_text()
@@ -146,13 +161,9 @@ class RubyViewMixin:
 
         is_translating = bool(getattr(self, "is_translating", False))
         is_reocr = bool(getattr(self, "is_reocr_running", False))
+        busy = not bool(self.__dict__.get("is_edit_mode")) or is_translating or is_reocr
         has_ruby = self._page_has_ruby()
-        usable = (
-            bool(self.__dict__.get("is_edit_mode"))
-            and not is_translating
-            and not is_reocr
-            and has_ruby
-        )
+        usable = (not busy) and has_ruby
         tip = self.__dict__.get("_tip_ruby")
         if tip is not None:
             if usable:
@@ -172,8 +183,10 @@ class RubyViewMixin:
             self.refresh_ruby_view()
         else:
             self._show_ruby_view()
-        if not usable:
+        if busy:
             button.configure(state="disabled", fg_color=BG_PANEL, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
+        elif not has_ruby:
+            button.configure(state="normal", fg_color=BG_PANEL, hover_color=BTN_HOVER, text_color=TEXT_MUTED)
         elif wanted:
             button.configure(state="normal", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
         else:
