@@ -21,6 +21,7 @@ from ObyG.core.config import (
 from ObyG.core.gemini_client import create_genai_client
 from ObyG.core.image_utils import build_page_checkpoint_keys
 from ObyG.core.translator import TranslationResult, translate_chapter
+from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
     BTN_HOVER,
     BTN_IDLE,
@@ -29,7 +30,6 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
-    menu_style,
 )
 
 
@@ -233,57 +233,65 @@ class TranslationWorkflowMixin:
     def show_translate_options_menu(self, event=None) -> None:
         if not getattr(self, "is_edit_mode", False) or getattr(self, "is_reocr_running", False) or getattr(self, "is_translating", False):
             return
-        style = menu_style(self)
-        menu = tk.Menu(self, **style)
-        menu.add_command(
-            label="Dịch cả chương",
-            command=lambda: self.trigger_translate_in_edit_mode(scope="all"),
-        )
-        menu.add_command(
-            label="Dịch các trang chưa dịch",
-            command=lambda: self.trigger_translate_in_edit_mode(scope="untranslated"),
-        )
-        menu.add_command(
-            label="Dịch lại trang này",
-            command=lambda: self.trigger_translate_in_edit_mode(scope="current_page"),
-        )
-        menu.add_separator()
-
         main_model = self.combo_model.get()
-        menu.add_command(
-            label=f"Model mặc định ({main_model})",
-            command=lambda: self._set_translate_overrides(None, None),
-        )
-        model_menu = tk.Menu(menu, **style)
-        for m_name in self.model_options:
-            prefix = "✓ " if getattr(self, "translate_model_override", None) == m_name else "   "
-            model_menu.add_command(
-                label=f"{prefix}{m_name}",
+        override_model = getattr(self, "translate_model_override", None)
+        override_think = getattr(self, "translate_thinking_override", None)
+        active_model = override_model or main_model
+        active_think = override_think or self.combo_thinking.get()
+        is_default = override_model is None and override_think is None
+
+        model_items = [
+            MenuAction(
+                label=m_name,
+                checked=(override_model == m_name),
                 command=lambda n=m_name: self._set_translate_overrides(n, getattr(self, "translate_thinking_override", None)),
             )
-        menu.add_cascade(label="Chọn Model dịch", menu=model_menu)
+            for m_name in self.model_options
+        ]
+        entries: list = [
+            MenuSection("PHẠM VI DỊCH"),
+            MenuAction("Dịch cả chương", command=lambda: self.trigger_translate_in_edit_mode(scope="all")),
+            MenuAction("Dịch các trang chưa dịch", command=lambda: self.trigger_translate_in_edit_mode(scope="untranslated")),
+            MenuAction("Dịch lại trang này", command=lambda: self.trigger_translate_in_edit_mode(scope="current_page")),
+            MenuSeparator(),
+            MenuSection("CẤU HÌNH DỊCH"),
+            MenuAction(
+                label=f"Mặc định ({main_model})",
+                checked=is_default,
+                command=lambda: self._set_translate_overrides(None, None),
+            ),
+            MenuDrilldown(
+                label="Model dịch",
+                value_hint=active_model,
+                title="Chọn Model dịch",
+                items=model_items,
+            ),
+        ]
 
-        active_model = getattr(self, "translate_model_override", None) or main_model
         opt = self.model_options.get(active_model)
         if opt is None or opt.supports_thinking:
-            think_menu = tk.Menu(menu, **style)
-            for lvl in THINKING_OPTIONS:
-                prefix = "✓ " if getattr(self, "translate_thinking_override", None) == lvl else "   "
-                think_menu.add_command(
-                    label=f"{prefix}{lvl}",
+            think_items = [
+                MenuAction(
+                    label=lvl,
+                    checked=(override_think == lvl),
                     command=lambda lv=lvl: self._set_translate_overrides(getattr(self, "translate_model_override", None), lv),
                 )
-            menu.add_cascade(label="Chọn Thinking Level", menu=think_menu)
+                for lvl in THINKING_OPTIONS
+            ]
+            entries.append(
+                MenuDrilldown(
+                    label="Thinking Level",
+                    value_hint=active_think,
+                    title="Chọn Thinking Level",
+                    items=think_items,
+                )
+            )
 
-        try:
-            if event is not None:
-                menu.tk_popup(event.x_root, event.y_root)
-            elif hasattr(self, "btn_translate_menu"):
-                bx = self.btn_translate_menu.winfo_rootx()
-                by = self.btn_translate_menu.winfo_rooty() + self.btn_translate_menu.winfo_height()
-                menu.tk_popup(bx, by)
-        finally:
-            menu.grab_release()
+        menu = ModernPopupMenu(self, entries, min_width=250, trigger_widget=getattr(self, "btn_translate_menu", None))
+        if event is not None:
+            menu.show_at(event.x_root, event.y_root)
+        elif hasattr(self, "btn_translate_menu"):
+            menu.show_below(self.btn_translate_menu)
 
     def _set_translate_busy(self, busy: bool) -> None:
         self.is_translating = busy

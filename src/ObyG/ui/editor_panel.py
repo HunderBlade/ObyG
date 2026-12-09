@@ -43,6 +43,7 @@ from ObyG.core.editor_state import (
     split_edit_item_at_cursor,
 )
 from ObyG.ui.dialogs import HoverTip
+from ObyG.ui.dropdown import MenuAction, ModernPopupMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -66,7 +67,6 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
-    menu_style,
     resolve_color,
 )
 
@@ -220,13 +220,12 @@ class EditorPanelMixin:
         self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
 
     def show_context_menu(self, event, entry):
-        menu = tk.Menu(self, **menu_style(self))
-        menu.add_command(label="Copy", command=lambda: entry._entry.event_generate("<<Copy>>"))
-        menu.add_command(label="Cut", command=lambda: entry._entry.event_generate("<<Cut>>"))
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+        entries = [
+            MenuAction("Copy", shortcut="Ctrl+C", command=lambda: entry._entry.event_generate("<<Copy>>")),
+            MenuAction("Cut", shortcut="Ctrl+X", command=lambda: entry._entry.event_generate("<<Cut>>")),
+            MenuAction("Paste", shortcut="Ctrl+V", command=lambda: entry._entry.event_generate("<<Paste>>")),
+        ]
+        ModernPopupMenu(self, entries, min_width=170).show_at(event.x_root, event.y_root)
 
     # ================================
     # LOGIC LỊCH SỬ UNDO / REDO & PHÍM TẮT EDIT MODE

@@ -51,6 +51,7 @@ from ObyG.core.gemini_client import (
 )
 from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
 from ObyG.ui.dialogs import HoverTip
+from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -150,21 +151,12 @@ class SettingsPanelMixin:
         self.frame_api_header.pack(fill="x", padx=16, pady=(12, 6))
         self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_api.pack(side="left")
-        self.combo_api_mode = ctk.CTkOptionMenu(
+        self.combo_api_mode = ModernOptionMenu(
             self.frame_api_header,
             values=list(API_MODE_OPTIONS),
-            width=160,
+            width=164,
             height=28,
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
             font=FONT_CAPTION,
-            dropdown_font=FONT_CAPTION,
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
@@ -196,19 +188,11 @@ class SettingsPanelMixin:
 
         self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_model.grid(row=0, column=0, padx=(16, 6), pady=(12, 4), sticky="w")
-        self.combo_model = ctk.CTkOptionMenu(
+        self.combo_model = ModernOptionMenu(
             self.frame_options,
             values=[m.name for m in DEFAULT_FALLBACK_MODELS],
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
+            height=32,
             font=FONT_BODY,
-            dropdown_font=FONT_BODY,
             command=self.on_model_selected,
         )
         self.combo_model.grid(row=1, column=0, padx=(16, 6), pady=(0, 8), sticky="ew")
@@ -216,37 +200,33 @@ class SettingsPanelMixin:
 
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=6, pady=(12, 4), sticky="w")
-        self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
-                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
-                                                text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
-                                                corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_thinking = ModernOptionMenu(
+            self.frame_options,
+            values=list(THINKING_OPTIONS),
+            height=32,
+            font=FONT_BODY,
+        )
         self.combo_thinking.grid(row=1, column=1, padx=6, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(6, 16), pady=(12, 4), sticky="w")
-        self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
-                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
-                                               text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
-                                               corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_threads = ModernOptionMenu(
+            self.frame_options,
+            values=list(THREAD_OPTIONS),
+            height=32,
+            font=FONT_BODY,
+        )
         self.combo_threads.grid(row=1, column=2, padx=(6, 16), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
         self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
-        self.combo_prompt_mode = ctk.CTkOptionMenu(
+        self.combo_prompt_mode = ModernOptionMenu(
             self.frame_options,
             values=list(PROMPT_MODE_LABELS.values()),
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
+            height=32,
             font=FONT_BODY,
-            dropdown_font=FONT_BODY,
             command=self.on_prompt_mode_selected,
         )
         self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 8), sticky="ew")
@@ -254,19 +234,11 @@ class SettingsPanelMixin:
 
         self.lbl_translation_mode = ctk.CTkLabel(self.frame_options, text="Chế độ dịch:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_translation_mode.grid(row=4, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
-        self.combo_translation_mode = ctk.CTkOptionMenu(
+        self.combo_translation_mode = ModernOptionMenu(
             self.frame_options,
             values=[TRANSLATION_MODE_LABELS[m] for m in TRANSLATION_MODES],
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
+            height=32,
             font=FONT_BODY,
-            dropdown_font=FONT_BODY,
             command=self.on_translation_mode_selected,
         )
         self.combo_translation_mode.grid(row=5, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")

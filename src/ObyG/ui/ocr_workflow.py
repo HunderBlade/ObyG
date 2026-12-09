@@ -71,7 +71,8 @@ from ObyG.core.prompts import (
     parse_ocr_response_texts,
 )
 from ObyG.ui.dialogs import ask_choice
-from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT, menu_style
+from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
+from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT
 
 REOCR_MAX_RETRY_DELAY = 10.0
 
@@ -401,44 +402,59 @@ class OcrWorkflowMixin:
     def show_reocr_options_menu(self, event=None) -> None:
         if not self.is_edit_mode or self.is_reocr_running:
             return
-        style = menu_style(self)
-        menu = tk.Menu(self, **style)
         main_model = self.combo_model.get()
-        menu.add_command(
-            label=f"Mặc định (theo cấu hình chính: {main_model})",
-            command=lambda: self._set_reocr_overrides(None, None),
-        )
-        menu.add_separator()
-        model_menu = tk.Menu(menu, **style)
-        for m_name in self.model_options:
-            prefix = "✓ " if self.reocr_model_override == m_name else "   "
-            model_menu.add_command(
-                label=f"{prefix}{m_name}",
+        active_model = self.reocr_model_override or main_model
+        active_think = self.reocr_thinking_override or self.combo_thinking.get()
+        is_default = self.reocr_model_override is None and self.reocr_thinking_override is None
+
+        model_items = [
+            MenuAction(
+                label=m_name,
+                checked=(self.reocr_model_override == m_name),
                 command=lambda n=m_name: self._set_reocr_overrides(n, self.reocr_thinking_override),
             )
-        menu.add_cascade(label="Chọn Model tạm thời", menu=model_menu)
+            for m_name in self.model_options
+        ]
+        entries: list = [
+            MenuSection("CẤU HÌNH RE-OCR"),
+            MenuAction(
+                label=f"Mặc định ({main_model})",
+                checked=is_default,
+                command=lambda: self._set_reocr_overrides(None, None),
+            ),
+            MenuSeparator(),
+            MenuDrilldown(
+                label="Model tạm thời",
+                value_hint=active_model,
+                title="Chọn Model tạm thời",
+                items=model_items,
+            ),
+        ]
 
-        active_model = self.reocr_model_override or main_model
         opt = self.model_options.get(active_model)
         if opt is None or opt.supports_thinking:
-            think_menu = tk.Menu(menu, **style)
-            for lvl in THINKING_OPTIONS:
-                prefix = "✓ " if self.reocr_thinking_override == lvl else "   "
-                think_menu.add_command(
-                    label=f"{prefix}{lvl}",
+            think_items = [
+                MenuAction(
+                    label=lvl,
+                    checked=(self.reocr_thinking_override == lvl),
                     command=lambda lv=lvl: self._set_reocr_overrides(self.reocr_model_override, lv),
                 )
-            menu.add_cascade(label="Chọn Thinking Level", menu=think_menu)
+                for lvl in THINKING_OPTIONS
+            ]
+            entries.append(
+                MenuDrilldown(
+                    label="Thinking Level",
+                    value_hint=active_think,
+                    title="Chọn Thinking Level",
+                    items=think_items,
+                )
+            )
 
-        try:
-            if event is not None:
-                menu.tk_popup(event.x_root, event.y_root)
-            else:
-                bx = self.btn_reocr_menu.winfo_rootx()
-                by = self.btn_reocr_menu.winfo_rooty() + self.btn_reocr_menu.winfo_height()
-                menu.tk_popup(bx, by)
-        finally:
-            menu.grab_release()
+        menu = ModernPopupMenu(self, entries, min_width=240, trigger_widget=getattr(self, "btn_reocr_menu", None))
+        if event is not None:
+            menu.show_at(event.x_root, event.y_root)
+        else:
+            menu.show_below(self.btn_reocr_menu)
 
     def _set_reocr_overrides(self, model_name: str | None, thinking_level: str | None) -> None:
         self.reocr_model_override = model_name

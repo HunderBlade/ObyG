@@ -8,6 +8,7 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 
 from ObyG.core.furigana import PageRuby, join_segments, parse_segments, strip_ruby
+from ObyG.ui.dropdown import MenuAction, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -20,7 +21,6 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
-    menu_style,
     resolve_color,
 )
 
@@ -462,15 +462,13 @@ class RubyViewMixin:
         return "break"
 
     def _on_ruby_menu(self, event) -> None:
-        menu = tk.Menu(self, **menu_style(self))
-        menu.add_command(label="Copy kèm furigana  (Ctrl+C)", command=self.copy_ruby_selection)
-        menu.add_command(label="Copy chữ thuần", command=lambda: self.copy_ruby_selection(furigana=False))
-        menu.add_separator()
-        menu.add_command(label="Chọn tất cả  (Ctrl+A)", command=self.select_all_ruby)
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+        entries = [
+            MenuAction("Copy kèm furigana", shortcut="Ctrl+C", command=self.copy_ruby_selection),
+            MenuAction("Copy chữ thuần", command=lambda: self.copy_ruby_selection(furigana=False)),
+            MenuSeparator(),
+            MenuAction("Chọn tất cả", shortcut="Ctrl+A", command=self.select_all_ruby),
+        ]
+        ModernPopupMenu(self, entries, min_width=220).show_at(event.x_root, event.y_root)
 
     def _on_ruby_double_click(self, event) -> None:
         index = self._ruby_row_at(event)
