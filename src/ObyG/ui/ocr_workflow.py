@@ -61,6 +61,7 @@ from ObyG.core.image_utils import (
 )
 from ObyG.ui.notify import notify_if_away
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.furigana import parse_segments
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
     OcrBoxItem,
@@ -75,6 +76,13 @@ from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparat
 from ObyG.ui.theme import BORDER, BTN_IDLE, BTN_HOVER, BTN_PRIMARY, TEXT_MAIN, TEXT_MUTED, TEXT_ON_ACCENT
 
 REOCR_MAX_RETRY_DELAY = 10.0
+
+
+def _count_ruby_items(items: list[dict]) -> int:
+    return sum(
+        1 for it in items
+        if any(reading is not None for _, reading in parse_segments(str(it.get("text", ""))))
+    )
 
 
 def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
@@ -271,6 +279,9 @@ class OcrWorkflowMixin:
                 return
             self.ocr_results[result.page_index] = result.items
             self.original_ocr_results[result.page_index] = copy.deepcopy(result.items)
+            if not result.failed and result.items and hasattr(self, "log"):
+                ruby_cnt = _count_ruby_items(result.items)
+                self.log(f"📖 {result.filename}: {len(result.items)} dòng ({ruby_cnt} dòng có furigana)")
 
         self.after(0, _store)
 
@@ -470,8 +481,9 @@ class OcrWorkflowMixin:
             self.lbl_reocr_status.configure(text="Đang OCR..." if busy else "")
         for attr in (
             "btn_move_up", "btn_move_down", "btn_add_box", "btn_del_box", "btn_reset",
-            "btn_reocr", "btn_reocr_menu", "btn_save_draft", "btn_cancel_edit", "btn_done", "seg_export",
-            "btn_crop_ocr", "btn_prev", "btn_next",
+            "btn_reocr", "btn_reocr_menu", "btn_translate", "btn_translate_menu",
+            "btn_save_draft", "btn_cancel_edit", "btn_done", "seg_export",
+            "seg_trans_view", "btn_toggle_lang", "btn_crop_ocr", "btn_prev", "btn_next",
         ):
             widget = getattr(self, attr, None)
             if widget is not None:
@@ -480,12 +492,14 @@ class OcrWorkflowMixin:
                 except (tk.TclError, AttributeError):
                     pass
         if busy:
-            for attr in ("btn_undo", "btn_redo"):
+            for attr in ("btn_undo", "btn_redo", "btn_ruby"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state="disabled")
         else:
             self._update_undo_redo_buttons()
+            if hasattr(self, "_sync_ruby_view"):
+                self._sync_ruby_view()
             idx = self.current_img_index
             if hasattr(self, "btn_prev"):
                 self.btn_prev.configure(state="normal" if idx > 0 else "disabled")
@@ -494,10 +508,13 @@ class OcrWorkflowMixin:
         if hasattr(self, "_sync_overlay_toggle_button"):
             self._sync_overlay_toggle_button()
         for row in self.edit_rows:
-            try:
-                row["entry"].configure(state=state)
-            except (tk.TclError, AttributeError):
-                pass
+            for key in ("entry", "jp_entry", "vi_entry"):
+                w = row.get(key)
+                if w is not None:
+                    try:
+                        w.configure(state=state)
+                    except (tk.TclError, AttributeError):
+                        pass
 
     def trigger_reocr_current_page(self) -> None:
         if not self.is_edit_mode or self.is_reocr_running or not self.image_files:
@@ -595,6 +612,9 @@ class OcrWorkflowMixin:
                         return
                     if not self.is_edit_mode or self.current_img_index != page_idx:
                         return
+                    if hasattr(self, "log"):
+                        ruby_cnt = _count_ruby_items(result_items)
+                        self.log(f"📖 Re-OCR {img_path.name}: {len(result_items)} dòng ({ruby_cnt} dòng có furigana)")
                     if hasattr(self, "_take_furigana"):
                         fresh = self._take_furigana(page_idx, result_items, replace=crop_box is None)
                     else:

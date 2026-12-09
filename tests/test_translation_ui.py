@@ -436,6 +436,22 @@ class TestTranslationUiModes(unittest.TestCase):
         host._sync_ruby_view()
         self.assertEqual(host.btn_ruby._cfg.get("state"), "disabled")
 
+    def test_reocr_busy_false_resyncs_ruby_button(self) -> None:
+        from ObyG.ui.ocr_workflow import OcrWorkflowMixin
+
+        host = _DummyBilingualEditor()
+        host.translation_mode = TRANSLATION_MODE_NONE
+        host.image_files = [Path("p1.png")]
+        host._update_undo_redo_buttons = lambda: None
+        host.btn_undo = _FakeWidget()
+        host.btn_redo = _FakeWidget()
+
+        OcrWorkflowMixin._set_reocr_busy(host, True)
+        self.assertEqual(host.btn_ruby._cfg.get("state"), "disabled")
+
+        OcrWorkflowMixin._set_reocr_busy(host, False)
+        self.assertEqual(host.btn_ruby._cfg.get("state"), "normal")
+
 
 if __name__ == "__main__":
     unittest.main()
