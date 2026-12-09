@@ -12,6 +12,7 @@ from ObyG.ui.dropdown import (
     MenuDrilldown,
     MenuSection,
     MenuSeparator,
+    ModernOptionMenu,
     compute_popup_geometry,
 )
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
@@ -196,6 +197,30 @@ class TestDrilldownMenus(unittest.TestCase):
         actions = [e.label for e in captured["entries"] if isinstance(e, MenuAction)]
         self.assertEqual(actions, ["Copy kèm furigana", "Copy chữ thuần", "Chọn tất cả"])
         self.assertEqual(captured["at"], (55, 77))
+
+    def test_modern_option_menu_single_click_opens_and_second_click_closes(self) -> None:
+        import customtkinter as ctk
+
+        root = ctk.CTk()
+        try:
+            root.geometry("400x300+100+100")
+            menu = ModernOptionMenu(root, values=["Không dịch", "Dịch sau", "Dịch trước"])
+            menu.pack(padx=20, pady=20)
+            root.update()
+
+            click_bindings = menu._lbl_value._label.bind("<Button-1>") or ""
+            self.assertEqual(click_bindings.count("_on_click"), 1)
+
+            menu._lbl_value._label.event_generate("<Button-1>", x=10, y=10)
+            root.update()
+            self.assertIsNotNone(menu._popup)
+            self.assertTrue(menu._popup._win.winfo_ismapped())
+
+            menu._lbl_value._label.event_generate("<Button-1>", x=10, y=10)
+            root.update()
+            self.assertIsNone(menu._popup)
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

@@ -177,6 +177,12 @@ class ModernPopupMenu:
         win.withdraw()
         win.overrideredirect(True)
         try:
+            top = self.master.winfo_toplevel()
+            self._toplevel = top
+            win.transient(top)
+        except (tk.TclError, AttributeError):
+            self._toplevel = None
+        try:
             win.configure(bg=resolve_color(BORDER))
         except tk.TclError:
             pass
@@ -212,13 +218,18 @@ class ModernPopupMenu:
         except tk.TclError:
             pass
 
+        win.after_idle(self._install_outside_click_bindings)
+
+    def _install_outside_click_bindings(self) -> None:
+        if self._closed or self._win is None or not self._win.winfo_exists():
+            return
+        if self._toplevel is None:
+            return
         try:
-            top = self.master.winfo_toplevel()
-            self._toplevel = top
-            self._bind_b1 = top.bind("<ButtonPress-1>", self._on_outside_click, add="+")
-            self._bind_b3 = top.bind("<ButtonPress-3>", self._on_outside_click, add="+")
-        except (tk.TclError, AttributeError):
-            self._toplevel = None
+            self._bind_b1 = self._toplevel.bind("<ButtonPress-1>", self._on_outside_click, add="+")
+            self._bind_b3 = self._toplevel.bind("<ButtonPress-3>", self._on_outside_click, add="+")
+        except tk.TclError:
+            pass
 
     def _render_current_level(self) -> None:
         if self._body_container is None:
@@ -253,12 +264,17 @@ class ModernPopupMenu:
         use_scroll = row_count > self.max_visible
         if use_scroll:
             list_height = self.max_visible * ITEM_HEIGHT + 6
+            try:
+                scaling = max(0.5, float(ctk.ScalingTracker.get_widget_scaling(self.master)))
+            except Exception:
+                scaling = 1.0
+            scroll_width = max(int(round(self.min_width / scaling)) - 12, 148)
             container = ctk.CTkScrollableFrame(
                 self._body_container,
                 fg_color="transparent",
                 corner_radius=0,
                 height=list_height,
-                width=max(self.min_width - 12, 148),
+                width=scroll_width,
                 scrollbar_button_color=BORDER,
                 scrollbar_button_hover_color=BTN_HOVER,
             )
@@ -539,10 +555,9 @@ class ModernOptionMenu(ctk.CTkFrame):
         )
         self._lbl_arrow.pack(side="right", padx=(0, 6))
 
-        for w in (self, self._lbl_value, self._lbl_arrow):
-            w.bind("<Enter>", self._on_enter, add="+")
-            w.bind("<Leave>", self._on_leave, add="+")
-            w.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<Button-1>", self._on_click, add="+")
 
         self._sync_visual_state()
 
@@ -628,12 +643,12 @@ class ModernOptionMenu(ctk.CTkFrame):
         except tk.TclError:
             pass
 
-    def _on_click(self, _event=None) -> None:
+    def _on_click(self, _event=None) -> str:
         if self._state == "disabled" or not self._values:
-            return
+            return "break"
         if self._popup is not None:
             self._popup.close()
-            return
+            return "break"
         entries = [
             MenuAction(
                 label=val,
@@ -652,6 +667,7 @@ class ModernOptionMenu(ctk.CTkFrame):
         self._popup = popup
         self._sync_visual_state()
         popup.show_below(self)
+        return "break"
 
     def _on_popup_closed(self) -> None:
         self._popup = None
