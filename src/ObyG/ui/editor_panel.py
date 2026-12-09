@@ -92,33 +92,33 @@ class EditorPanelMixin:
         self.frame_actions = ctk.CTkFrame(self.frame_edit, fg_color="transparent")
         self.frame_actions.pack(fill="x", padx=12, pady=(0, 8))
 
-        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_up)
-        self.btn_move_up.pack(side="left", padx=(0, 5))
+        self.btn_move_up = ctk.CTkButton(self.frame_toolbar, text=MOVE_UP_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_up)
+        self.btn_move_up.pack(side="left", padx=(0, 4))
 
-        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_down)
-        self.btn_move_down.pack(side="left", padx=(0, 8))
+        self.btn_move_down = ctk.CTkButton(self.frame_toolbar, text=MOVE_DOWN_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.move_box_down)
+        self.btn_move_down.pack(side="left", padx=(0, 6))
 
-        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.undo_edit, state="disabled")
-        self.btn_undo.pack(side="left", padx=(0, 5))
+        self.btn_undo = ctk.CTkButton(self.frame_toolbar, text=UNDO_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.undo_edit, state="disabled")
+        self.btn_undo.pack(side="left", padx=(0, 4))
 
-        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.redo_edit, state="disabled")
-        self.btn_redo.pack(side="left", padx=(0, 8))
+        self.btn_redo = ctk.CTkButton(self.frame_toolbar, text=REDO_ICON, width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14, "bold"), command=self.redo_edit, state="disabled")
+        self.btn_redo.pack(side="left", padx=(0, 6))
 
-        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.add_box)
-        self.btn_add_box.pack(side="left", padx=(0, 5))
+        self.btn_add_box = ctk.CTkButton(self.frame_toolbar, text="+", width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.add_box)
+        self.btn_add_box.pack(side="left", padx=(0, 4))
 
-        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=35, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.delete_box)
-        self.btn_del_box.pack(side="left", padx=(0, 8))
+        self.btn_del_box = ctk.CTkButton(self.frame_toolbar, text="🗑", width=30, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=(FONT_FAMILY_UI, 14), command=self.delete_box)
+        self.btn_del_box.pack(side="left", padx=(0, 6))
 
-        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Đặt lại", width=80, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.reset_page_text)
-        self.btn_reset.pack(side="left", padx=(0, 8))
+        self.btn_reset = ctk.CTkButton(self.frame_toolbar, text="↺ Đặt lại", width=74, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.reset_page_text)
+        self.btn_reset.pack(side="left", padx=(0, 6))
 
-        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=70, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.trigger_reocr_current_page)
+        self.btn_reocr = ctk.CTkButton(self.frame_toolbar, text="Re-OCR", width=64, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=self.trigger_reocr_current_page)
         self.btn_reocr.pack(side="left", padx=(0, 2))
         self.btn_reocr.bind("<Button-3>", self.show_reocr_options_menu)
 
         self.btn_reocr_menu = ctk.CTkButton(self.frame_toolbar, text="▾", width=24, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_CAPTION, command=self.show_reocr_options_menu)
-        self.btn_reocr_menu.pack(side="left", padx=(0, 8))
+        self.btn_reocr_menu.pack(side="left", padx=(0, 6))
 
         self.btn_translate = ctk.CTkButton(self.frame_toolbar, text="Dịch", width=52, height=30, corner_radius=CORNER, fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN, font=FONT_BUTTON, command=lambda: self.trigger_translate_in_edit_mode("untranslated"))
         self.btn_translate.pack(side="left", padx=(0, 2))
@@ -203,6 +203,21 @@ class EditorPanelMixin:
         )
         self.btn_toggle_lang.pack(side="left", padx=(8, 0))
         HoverTip(self.btn_toggle_lang, "Bật/tắt nhanh giữa bản Nhật và bản Việt (Ctrl+T)")
+
+        self.btn_ruby_trans = ctk.CTkButton(
+            self.frame_trans_bar,
+            text="ふりがな",
+            width=70,
+            height=28,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=("Yu Gothic UI", 12),
+            command=self.toggle_ruby_view,
+        )
+        self.btn_ruby_trans.pack(side="right")
+        HoverTip(self.btn_ruby_trans, "Bật/tắt hiển thị furigana")
 
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")
@@ -432,7 +447,7 @@ class EditorPanelMixin:
                 else:
                     btn_trans.configure(
                         text="Dịch toàn bộ",
-                        width=102,
+                        width=94,
                         fg_color=BTN_PRIMARY,
                         hover_color=BTN_PR_HOVER,
                         text_color=TEXT_ON_ACCENT,

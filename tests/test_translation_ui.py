@@ -359,6 +359,35 @@ class TestTranslationUiModes(unittest.TestCase):
         self.assertEqual(host.btn_translate._cfg.get("text"), "Dịch")
         self.assertEqual(host.btn_translate._cfg.get("fg_color"), BTN_IDLE)
 
+    def test_ruby_button_moves_to_trans_bar_when_translation_enabled(self) -> None:
+        host = _DummyBilingualEditor()
+        host.btn_ruby_trans = _FakeWidget()
+        host.frame_trans_bar = _FakeWidget()
+        host.frame_header = _FakeWidget()
+        host.btn_translate = _FakeWidget()
+        host.btn_translate_menu = _FakeWidget()
+
+        # 'none': btn_ruby on toolbar, btn_ruby_trans hidden
+        host.translation_mode = TRANSLATION_MODE_NONE
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertTrue(host.btn_ruby.winfo_ismapped())
+        self.assertFalse(host.btn_ruby_trans.winfo_ismapped())
+
+        # 'after' in split3: btn_ruby hidden, btn_ruby_trans visible and enabled
+        host.translation_mode = TRANSLATION_MODE_AFTER
+        host.translation_view_mode = TRANSLATION_VIEW_SPLIT3
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertFalse(host.btn_ruby.winfo_ismapped())
+        self.assertTrue(host.btn_ruby_trans.winfo_ismapped())
+        self.assertEqual(host.btn_ruby_trans._cfg.get("state"), "normal")
+
+        # 'after' in toggle pure VI: both ruby buttons hidden
+        host.translation_view_mode = TRANSLATION_VIEW_TOGGLE
+        host.show_vi_in_toggle = True
+        host._apply_translation_view_layout(repopulate=False)
+        self.assertFalse(host.btn_ruby.winfo_ismapped())
+        self.assertFalse(host.btn_ruby_trans.winfo_ismapped())
+
 
 if __name__ == "__main__":
     unittest.main()

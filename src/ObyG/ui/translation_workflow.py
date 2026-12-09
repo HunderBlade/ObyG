@@ -311,7 +311,7 @@ class TranslationWorkflowMixin:
                 except (tk.TclError, AttributeError):
                     pass
         if busy:
-            for attr in ("btn_undo", "btn_redo", "btn_ruby"):
+            for attr in ("btn_undo", "btn_redo", "btn_ruby", "btn_ruby_trans"):
                 widget = getattr(self, attr, None)
                 if widget is not None:
                     widget.configure(state="disabled")
