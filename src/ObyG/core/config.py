@@ -73,6 +73,11 @@ SLEEP_SLICE_SEC = 0.25
 MAX_RECOMMENDED_BATCH_SIZE = 200
 MAX_LOG_LINES = 500
 CHECKPOINT_VERSION = 1
+MAX_503_RETRIES = 5
+DEFAULT_RATE_PAUSE_SEC = 60.0
+RATE_WINDOW_SEC = 60.0
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUP_COUNT = 3
 
 def resolve_data_dir(
     is_frozen: bool | None = None,
@@ -89,6 +94,7 @@ def resolve_data_dir(
 BASE_DIR = resolve_data_dir()
 CONFIG_FILE = BASE_DIR / "config.json"
 CHECKPOINTS_DIR = BASE_DIR / "checkpoints"
+LOGS_DIR = BASE_DIR / "logs"
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,7 @@ class AppConfig:
     theme: str = DEFAULT_THEME
     translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
     translation_mode: str = DEFAULT_TRANSLATION_MODE
+    rpm_overrides: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -233,6 +240,17 @@ def _emit_error(on_error: Callable[[str], None] | None, message: str) -> None:
         on_error(message)
 
 
+def clean_rpm_overrides(raw: Any) -> dict[str, int]:
+    """Keep only model -> positive int RPM entries (invalid values are dropped)."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k.strip(): v
+        for k, v in raw.items()
+        if isinstance(k, str) and k.strip() and isinstance(v, int) and not isinstance(v, bool) and v > 0
+    }
+
+
 def load_config(
     config_file: Path,
     on_error: Callable[[str], None] | None = None,
@@ -271,6 +289,7 @@ def load_config(
         theme=normalize_theme(data.get("theme")),
         translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
         translation_mode=normalize_translation_mode(data.get("translation_mode")),
+        rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
     )
 
 
@@ -308,6 +327,7 @@ def save_config(
         "theme": normalize_theme(config.theme),
         "translation_view_mode": normalize_translation_view_mode(config.translation_view_mode),
         "translation_mode": normalize_translation_mode(config.translation_mode),
+        "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

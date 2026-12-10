@@ -42,6 +42,7 @@ from ObyG.core.export import (
     format_chapter_export_text,
     has_any_translation,
 )
+from ObyG.core.rate_limiter import RateLimiter
 from ObyG.core.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -181,6 +182,8 @@ class OcrWorkflowMixin:
         )
 
         try:
+            limiter = self.__dict__.setdefault("_rate_limiter", RateLimiter())
+            limiter.set_overrides(getattr(self, "rpm_overrides", {}))
             self.batch_runner = OcrBatchRunner(
                 image_files=self.image_files,
                 initial_config=runtime_cfg,
@@ -197,6 +200,7 @@ class OcrWorkflowMixin:
                 max_retry_delay=DEFAULT_MAX_RETRY_DELAY_SEC,
                 clear_on_complete=False,
                 page_keys=page_keys,
+                rate_limiter=limiter,
             )
             self.batch_runner.start()
             if hasattr(self, "_sync_page_nav"):

@@ -182,5 +182,82 @@ class TestCheckpointMonotonicOrdering(unittest.TestCase):
             self.assertEqual(set(load_checkpoint(cp_file).pages.keys()), {"p01.png", "p02.png"})
 
 
+class TestApiErrorHandling(unittest.TestCase):
+    def _run(self, fn, rate_limiter=None, pages: int = 1, **kwargs):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        images = [root / f"p{i:02d}.png" for i in range(1, pages + 1)]
+        for p in images:
+            p.write_bytes(b"img")
+        logs: list[str] = []
+        fatals: list[Exception] = []
+        completed: dict = {}
+        cp_file = root / "cp.json"
+        runner = OcrBatchRunner(
+            images,
+            _cfg(num_threads=kwargs.pop("threads", 1)),
+            ocr_page_fn=fn,
+            on_log=logs.append,
+            on_complete=completed.update,
+            on_fatal_error=fatals.append,
+            checkpoint_file=cp_file,
+            request_delay=0.0,
+            sleep_slice=0.005,
+            max_retry_delay=0.01,
+            rate_limiter=rate_limiter,
+            **kwargs,
+        )
+        runner.start()
+        self.assertTrue(runner.wait(timeout=10.0))
+        return logs, fatals, completed, cp_file
+
+    def test_503_retries_at_most_five_times_then_skips_page(self) -> None:
+        calls: list[int] = []
+
+        def fn(path: Path, _c: RuntimeBatchConfig) -> list[dict]:
+            calls.append(1)
+            raise RuntimeError("503 UNAVAILABLE overloaded")
+
+        logs, _fatals, completed, _cp = self._run(fn, max_page_retries=10)
+        self.assertEqual(len(calls), 6)
+        self.assertTrue(completed[0].failed)
+        self.assertTrue(any("503" in line for line in logs))
+
+    def test_429_pauses_then_succeeds_with_single_ui_line(self) -> None:
+        from ObyG.core.rate_limiter import RateLimiter
+
+        state = {"n": 0}
+
+        def fn(path: Path, _c: RuntimeBatchConfig) -> list[dict]:
+            state["n"] += 1
+            if state["n"] <= 2:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED overloaded retryDelay: 5s")
+            return [{"id": 1, "text": "ok"}]
+
+        limiter = RateLimiter({"gemini-3.5-flash-lite": 1000})
+        limiter.pause_all = lambda sec=None: True  # type: ignore[method-assign]  # skip real 5s wait
+        logs, fatals, completed, _cp = self._run(fn, rate_limiter=limiter)
+        self.assertEqual(fatals, [])
+        self.assertFalse(completed[0].failed)
+        self.assertTrue(any("tạm dừng" in line for line in logs))
+        self.assertFalse(any("503" in line for line in logs))
+
+    def test_daily_quota_stops_batch_and_keeps_checkpoint(self) -> None:
+        calls: list[str] = []
+
+        def fn(path: Path, _c: RuntimeBatchConfig) -> list[dict]:
+            calls.append(path.name)
+            if len(calls) > 1:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED GenerateRequestsPerDayPerProjectPerModel")
+            return [{"id": 1, "text": "done"}]
+
+        _logs, fatals, completed, cp_file = self._run(fn, pages=4, clear_on_complete=False)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(fatals), 1)
+        self.assertEqual(completed, {})
+        self.assertEqual(set(load_checkpoint(cp_file).pages), {"p01.png"})
+
+
 if __name__ == "__main__":
     unittest.main()

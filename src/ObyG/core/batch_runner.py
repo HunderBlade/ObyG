@@ -9,10 +9,13 @@ import threading
 import time
 from typing import Any, Callable
 
+from ObyG.core.api_errors import ApiErrorKind, classify_api_error
 from ObyG.core.config import (
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
+    DEFAULT_RATE_PAUSE_SEC,
     DEFAULT_REQUEST_DELAY_SEC,
+    MAX_503_RETRIES,
     MAX_CONSECUTIVE_SKIPS,
     MAX_PAGE_RETRIES,
     RuntimeBatchConfig,
@@ -25,7 +28,9 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_checkpoint,
 )
+from ObyG.core.error_log import log_api_error, log_event
 from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error, is_fatal_api_error
+from ObyG.core.rate_limiter import RateLimiter
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,8 @@ class OcrBatchRunner:
         clear_on_complete: bool = True,
         max_page_retries: int = MAX_PAGE_RETRIES,
         page_keys: list[str] | None = None,
+        rate_limiter: RateLimiter | None = None,
+        max_overload_retries: int = MAX_503_RETRIES,
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -148,6 +155,8 @@ class OcrBatchRunner:
         self._sleep_slice = max(0.005, float(sleep_slice))
         self._clear_on_complete = bool(clear_on_complete)
         self._max_page_retries = max(0, int(max_page_retries))
+        self._rate_limiter = rate_limiter
+        self._max_overload_retries = max(0, int(max_overload_retries))
 
         self._lock = threading.Lock()
         self._checkpoint_lock = threading.Lock()
@@ -351,6 +360,27 @@ class OcrBatchRunner:
             time.sleep(step)
             slept += step
 
+    def _limiter_wait(self, seconds: float) -> bool:
+        """Sleep for the rate limiter; return False when the batch was stopped or aborted."""
+        self._interruptible_sleep(min(seconds, 1.0))
+        with self._lock:
+            return self._fatal_error is None and not self._stopped
+
+    def _log_api_failure(
+        self, exc: Exception, task: PageTask, cfg: RuntimeBatchConfig, attempt: int, wait_sec: float
+    ) -> ApiErrorKind:
+        classified = classify_api_error(exc, cfg.api_key)
+        log_api_error(
+            classified,
+            model=cfg.model,
+            api_mode=cfg.api_mode,
+            page=task.filename,
+            attempt=attempt,
+            wait_sec=wait_sec,
+            api_key=cfg.api_key,
+        )
+        return classified.kind
+
     def _abort_fatal(self, exc: Exception) -> None:
         notify_cb = None
         with self._lock:
@@ -400,6 +430,7 @@ class OcrBatchRunner:
                 )
 
                 attempt = 0
+                overload_attempts = 0
                 page_failed = False
                 items: list[dict[str, Any]] = []
                 while True:
@@ -409,30 +440,64 @@ class OcrBatchRunner:
                             return
                         cfg_snapshot = self._config
 
+                    if self._rate_limiter is not None and not self._rate_limiter.acquire(
+                        cfg_snapshot.model, self._limiter_wait
+                    ):
+                        return
+
                     try:
                         items = self._ocr_page_fn(task.image_path, cfg_snapshot)
                         break
                     except Exception as exc:
                         if is_non_retryable(exc):
+                            kind = self._log_api_failure(exc, task, cfg_snapshot, attempt, 0.0)
+                            if kind == ApiErrorKind.QUOTA_DAILY:
+                                log_event("batch_stopped_daily_quota", model=cfg_snapshot.model, page=task.filename)
                             raise
                         if self._stopped:
                             return
-                        if attempt >= self._max_page_retries:
+                        classified = classify_api_error(exc, cfg_snapshot.api_key)
+                        is_overload = classified.kind == ApiErrorKind.SERVER_OVERLOAD
+                        if is_overload:
+                            overload_attempts += 1
+                        exhausted = attempt >= self._max_page_retries or (
+                            is_overload and overload_attempts > self._max_overload_retries
+                        )
+                        if exhausted:
                             page_failed = True
+                            self._log_api_failure(exc, task, cfg_snapshot, attempt, 0.0)
                             current_elapsed = self._elapsed_sec()
                             self._log(
                                 f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
                                 f"❌ Bỏ qua ảnh {task.filename} sau {attempt} lần retry "
-                                f"({format_friendly_api_error(exc, cfg_snapshot.api_key)})"
+                                f"({classified.message_vi})"
                             )
                             break
                         attempt += 1
-                        wait_time = retry_delay_sec(attempt, self._max_retry_delay)
                         current_elapsed = self._elapsed_sec()
-                        err_msg = format_friendly_api_error(exc, cfg_snapshot.api_key)
+                        prefix = f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                        if classified.is_rate_limit:
+                            if self._rate_limiter is not None:
+                                wait_time = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
+                            else:
+                                wait_time = classified.retry_after_sec or retry_delay_sec(attempt, self._max_retry_delay)
+                            first_in_episode = True
+                            if self._rate_limiter is not None:
+                                first_in_episode = self._rate_limiter.pause_all(wait_time)
+                            self._log_api_failure(exc, task, cfg_snapshot, attempt, wait_time)
+                            if first_in_episode:
+                                self._log(
+                                    f"{prefix}⏸️ {classified.message_vi} — tạm dừng mọi luồng {wait_time:.0f}s "
+                                    f"rồi tiếp tục (ảnh {task.filename})"
+                                )
+                            if self._rate_limiter is None:
+                                self._interruptible_sleep(wait_time)
+                            continue
+                        wait_time = retry_delay_sec(overload_attempts if is_overload else attempt, self._max_retry_delay)
+                        self._log_api_failure(exc, task, cfg_snapshot, attempt, wait_time)
                         self._log(
-                            f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
-                            f"⚠️ Lỗi OCR ảnh {task.filename} — retry lần {attempt} sau {wait_time}s ({err_msg})"
+                            f"{prefix}⚠️ Lỗi OCR ảnh {task.filename} — retry lần {attempt} sau {wait_time}s "
+                            f"({classified.message_vi})"
                         )
                         self._interruptible_sleep(wait_time)
 

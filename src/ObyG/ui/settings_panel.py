@@ -499,6 +499,7 @@ class SettingsPanelMixin:
         self.combo_thinking.set(cfg.thinking_level)
         self.sync_thinking_menu_for_model(saved_model)
         self.combo_threads.set(str(cfg.num_threads))
+        self.rpm_overrides = dict(cfg.rpm_overrides)
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[normalize_prompt_mode(cfg.prompt_mode)])
         self.translation_mode = normalize_translation_mode(cfg.translation_mode)
         combo_trans = self.__dict__.get("combo_translation_mode")
@@ -530,6 +531,7 @@ class SettingsPanelMixin:
                 getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
             ),
             translation_mode=self._get_selected_translation_mode(),
+            rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 

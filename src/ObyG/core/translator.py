@@ -11,6 +11,8 @@ from typing import Any, Callable, Sequence
 from google.genai import types
 from pydantic import BaseModel
 
+from ObyG.core.api_errors import classify_api_error
+from ObyG.core.error_log import log_api_error
 from ObyG.core.gemini_client import (
     _sanitize_error_message,
     build_thinking_config_kwargs,
@@ -223,6 +225,8 @@ def translate_chapter(
             raw_text = getattr(response, "text", None) or ""
             parsed_pages = parse_translation_response(raw_text)
         except Exception as exc:
+            classified = classify_api_error(exc, api_key)
+            log_api_error(classified, model=model, page=f"translate-chunk-{chunk_idx + 1}", api_key=api_key)
             for remaining in chunks[chunk_idx:]:
                 failed_pages.update(remaining)
             if is_fatal_api_error(exc):
