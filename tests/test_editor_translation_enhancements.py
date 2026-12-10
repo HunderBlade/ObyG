@@ -34,6 +34,7 @@ from ObyG.ui.editor_panel import EditorPanelMixin  # noqa: E402
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin  # noqa: E402
 from ObyG.ui.preview_crop import PreviewCropMixin  # noqa: E402
 from ObyG.ui.ruby_view import wrap_ruby_units  # noqa: E402
+from ObyG.ui.theme import BG_INPUT, ROW_SELECTED, resolve_color  # noqa: E402
 from ObyG.ui.translation_workflow import TranslationWorkflowMixin  # noqa: E402
 from ObyG.ui.wrap_text import AutoWrapTextEntry  # noqa: E402
 
@@ -450,6 +451,10 @@ class TestAutoWrapAndRubyWrap(unittest.TestCase):
             self.assertEqual(cell.index(tk.INSERT), 4)
             cell.delete(0, 4)
             self.assertEqual(cell.get(), " một Dòng hai")
+            cell.set_row_bg(ROW_SELECTED)
+            self.assertEqual(cell._text.cget("bg"), resolve_color(ROW_SELECTED))
+            cell.set_row_bg("transparent")
+            self.assertEqual(cell._text.cget("bg"), resolve_color(BG_INPUT))
         finally:
             root.destroy()
 

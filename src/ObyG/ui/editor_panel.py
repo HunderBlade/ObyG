@@ -739,7 +739,7 @@ class EditorPanelMixin:
                 row["id"] = new_id
                 row["lbl"].configure(text=str(new_id))
             row["box_2d"] = list(item["box_2d"]) if item.get("box_2d") is not None else None
-            row["frame"].configure(fg_color="transparent")
+            self._set_row_bg(row, "transparent")
             self._write_row_texts(row, str(item.get("text", "")), str(item.get("vi_text", "")))
 
         while len(self.edit_rows) > len(items):
@@ -1364,6 +1364,19 @@ class EditorPanelMixin:
         except (tk.TclError, AttributeError):
             pass
 
+    @staticmethod
+    def _set_row_bg(row: dict, bg_color) -> None:
+        frame = row.get("frame")
+        if frame is not None:
+            frame.configure(fg_color=bg_color)
+        seen: set[int] = set()
+        for key in ("entry", "jp_entry", "vi_entry"):
+            widget = row.get(key)
+            if widget is not None and id(widget) not in seen:
+                seen.add(id(widget))
+                if hasattr(widget, "set_row_bg"):
+                    widget.set_row_bg(bg_color)
+
     def select_row(self, index: int, cursor_to_start: bool = False, cursor_pos: int | None = None):
         self._picked_row = None
         if not (0 <= index < len(self.edit_rows)):
@@ -1373,13 +1386,13 @@ class EditorPanelMixin:
         prev_idx = getattr(self, "selected_row_index", -1)
         self.selected_row_index = index
         if 0 <= prev_idx < len(self.edit_rows) and prev_idx != index:
-            self.edit_rows[prev_idx]["frame"].configure(fg_color="transparent")
+            EditorPanelMixin._set_row_bg(self.edit_rows[prev_idx], "transparent")
         elif prev_idx < 0:
             for i, row in enumerate(self.edit_rows):
                 if i != index:
-                    row["frame"].configure(fg_color="transparent")
+                    EditorPanelMixin._set_row_bg(row, "transparent")
 
-        self.edit_rows[index]["frame"].configure(fg_color=ROW_SELECTED)
+        EditorPanelMixin._set_row_bg(self.edit_rows[index], ROW_SELECTED)
         target_entry = EditorPanelMixin._get_active_entry_for_row(self, self.edit_rows[index])
 
         if target_entry is not None:

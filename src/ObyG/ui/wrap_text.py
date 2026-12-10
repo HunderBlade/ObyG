@@ -7,7 +7,7 @@ from typing import Any
 
 import customtkinter as ctk
 
-from ObyG.ui.theme import TEXT_MAIN, TEXT_MUTED, resolve_color
+from ObyG.ui.theme import BG_INPUT, TEXT_MAIN, TEXT_MUTED, resolve_color
 
 
 class _TextEntryAdapter:
@@ -139,6 +139,7 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         self._min_height = max(24, int(height))
         self._showing_placeholder = False
         self._state = "normal"
+        self._bg_token: Any = BG_INPUT
 
         resolved_fg = resolve_color(text_color)
         self._text = tk.Text(
@@ -176,28 +177,39 @@ class AutoWrapTextEntry(ctk.CTkFrame):
 
     def _sync_bg_from_parent(self) -> None:
         bg = None
-        try:
-            bg = self.master.cget("fg_color")
-        except (tk.TclError, AttributeError):
-            pass
-        if not bg or bg == "transparent":
+        parent = getattr(self, "master", None)
+        while parent is not None:
             try:
-                bg = self.master.winfo_toplevel().cget("fg_color")
+                candidate = parent.cget("fg_color")
+                if candidate and candidate != "transparent":
+                    bg = candidate
+                    break
             except (tk.TclError, AttributeError):
-                bg = None
-        resolved_bg = resolve_color(bg) if bg and bg != "transparent" else None
-        if resolved_bg:
-            try:
-                self._text.configure(bg=resolved_bg)
-            except tk.TclError:
                 pass
+            parent = getattr(parent, "master", None)
+        self._bg_token = bg if (bg and bg != "transparent") else BG_INPUT
+        try:
+            self._text.configure(bg=resolve_color(self._bg_token))
+        except tk.TclError:
+            pass
+
+    def set_row_bg(self, bg_color: Any) -> None:
+        """Match textbox background with the enclosing edit row (BG_INPUT or ROW_SELECTED)."""
+        self._bg_token = BG_INPUT if (not bg_color or bg_color == "transparent") else bg_color
+        try:
+            self._text.configure(bg=resolve_color(self._bg_token))
+        except tk.TclError:
+            pass
 
     def _set_appearance_mode(self, mode_string: str) -> None:
         super()._set_appearance_mode(mode_string)
-        self._sync_bg_from_parent()
         color = resolve_color(self._placeholder_text_color if self._showing_placeholder else self._text_color)
         try:
-            self._text.configure(fg=color, insertbackground=resolve_color(self._text_color))
+            self._text.configure(
+                bg=resolve_color(self._bg_token),
+                fg=color,
+                insertbackground=resolve_color(self._text_color),
+            )
         except tk.TclError:
             pass
 
