@@ -536,9 +536,6 @@ class OcrBatchRunner:
                         if not batch_failed and slot_entry is not None and not slot_entry[1]:
                             completed_entries.append((task, list(slot_entry[0]), batch_attempts, False))
                             continue
-                        if batch_failed:
-                            completed_entries.append((task, [], batch_attempts, True))
-                            continue
                         self._log(
                             f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(self._elapsed_sec())}] "
                             f"↻ Tách lẻ OCR lại ảnh {task.filename}..."

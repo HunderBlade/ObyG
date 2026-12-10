@@ -153,6 +153,41 @@ class TestBatchRunnerMultiImage(unittest.TestCase):
         self.assertEqual(batch_calls, [])
         self.assertEqual(len(single_calls), 4)
 
+    def test_exhausted_503_batch_falls_back_to_single_page_per_item(self) -> None:
+        pages = [Path(f"p{i}.png") for i in range(3)]
+        single_calls: list[str] = []
+        fatal_errors: list[Exception] = []
+
+        def failing_batch(_paths: list[Path], _cfg: RuntimeBatchConfig):
+            raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+
+        def single_ok(path: Path, _cfg: RuntimeBatchConfig):
+            single_calls.append(path.name)
+            return [{"id": 1, "text": f"ok-{path.name}"}]
+
+        runner = OcrBatchRunner(
+            image_files=pages,
+            initial_config=RuntimeBatchConfig(
+                api_key="AIzaDummyKey",
+                model="gemini-3.5-flash-lite",
+                thinking_level="high",
+                num_threads=1,
+                pages_per_request=3,
+            ),
+            ocr_page_fn=single_ok,
+            ocr_batch_fn=failing_batch,
+            on_fatal_error=fatal_errors.append,
+            request_delay=0.0,
+            max_retry_delay=0.1,
+            sleep_slice=0.005,
+            max_overload_retries=1,
+        )
+        runner.start()
+        self.assertTrue(runner.wait(timeout=10.0))
+        self.assertEqual(fatal_errors, [])
+        self.assertEqual(single_calls, ["p0.png", "p1.png", "p2.png"])
+        self.assertEqual(len(runner._results), 3)
+
 
 @unittest.skipUnless(text_boxes.ink_refine_available(), "OpenCV not installed")
 class TestSomMultiPageBuilder(unittest.TestCase):
