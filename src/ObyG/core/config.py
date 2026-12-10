@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -182,6 +183,24 @@ class BatchCheckpoint:
 
     version: int = CHECKPOINT_VERSION
     pages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    source_dir: str = ""
+    chapter_name: str = ""
+    exported_paths: tuple[str, ...] = ()
+    updated_at: str = field(default="", compare=False)
+    has_translation: bool = False
+
+
+@dataclass(frozen=True)
+class CheckpointSummary:
+    """Lightweight metadata entry for listing locally saved chapter checkpoints."""
+
+    checkpoint_file: Path
+    chapter_name: str
+    source_dir: str
+    page_count: int
+    updated_at: str
+    has_translation: bool
+    exported_paths: tuple[str, ...] = ()
 
 
 def normalize_thinking_level(value: Any) -> str:
@@ -546,18 +565,108 @@ def load_checkpoint(
                 clean_item["box_2d"] = norm_box
             clean_items.append(clean_item)
         clean_pages[filename] = clean_items
-    return BatchCheckpoint(version=CHECKPOINT_VERSION, pages=clean_pages)
+
+    raw_meta = data.get("meta")
+    meta = raw_meta if isinstance(raw_meta, dict) else {}
+    source_dir = meta.get("source_dir", "")
+    source_dir = source_dir.strip() if isinstance(source_dir, str) else ""
+    chapter_name = meta.get("chapter_name", "")
+    chapter_name = chapter_name.strip() if isinstance(chapter_name, str) else ""
+    if not chapter_name and source_dir:
+        chapter_name = Path(source_dir).name
+    raw_exported = meta.get("exported_paths", ())
+    exported_paths = (
+        tuple(p.strip() for p in raw_exported if isinstance(p, str) and p.strip())
+        if isinstance(raw_exported, (list, tuple))
+        else ()
+    )
+    updated_at = meta.get("updated_at", "")
+    updated_at = updated_at.strip() if isinstance(updated_at, str) else ""
+    has_translation = meta.get("has_translation") is True or any(
+        bool(item.get("vi_text"))
+        for items in clean_pages.values()
+        for item in items
+    )
+    return BatchCheckpoint(
+        version=CHECKPOINT_VERSION,
+        pages=clean_pages,
+        source_dir=source_dir,
+        chapter_name=chapter_name,
+        exported_paths=exported_paths,
+        updated_at=updated_at,
+        has_translation=has_translation,
+    )
+
+
+def _normalize_match_path(path_value: str | Path) -> str:
+    try:
+        resolved = str(Path(path_value).resolve())
+    except OSError:
+        resolved = os.path.abspath(str(path_value))
+    return os.path.normcase(os.path.normpath(resolved))
 
 
 def save_checkpoint(
     checkpoint_file: Path,
     pages: dict[str, list[dict[str, Any]]],
     on_error: Callable[[str], None] | None = None,
+    *,
+    source_dir: str | Path | None = None,
+    chapter_name: str | None = None,
+    exported_paths: Iterable[str | Path] | None = None,
+    updated_at: str | None = None,
 ) -> bool:
-    """Atomically write checkpoint pages via temp file + os.replace."""
+    """Atomically write checkpoint pages + metadata via temp file + os.replace."""
+    existing_meta: dict[str, Any] = {}
+    if checkpoint_file.exists():
+        try:
+            prev_data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+            if isinstance(prev_data, dict) and isinstance(prev_data.get("meta"), dict):
+                existing_meta = prev_data["meta"]
+        except (OSError, json.JSONDecodeError):
+            existing_meta = {}
+
+    eff_source_dir = (
+        str(source_dir).strip()
+        if source_dir is not None and str(source_dir).strip()
+        else str(existing_meta.get("source_dir", "") or "").strip()
+    )
+    eff_chapter = (
+        chapter_name.strip()
+        if isinstance(chapter_name, str) and chapter_name.strip()
+        else str(existing_meta.get("chapter_name", "") or "").strip()
+    )
+    if not eff_chapter and eff_source_dir:
+        eff_chapter = Path(eff_source_dir).name
+
+    if exported_paths is not None:
+        eff_exported = [str(p).strip() for p in exported_paths if str(p).strip()]
+    else:
+        raw_prev_exp = existing_meta.get("exported_paths", [])
+        eff_exported = [p.strip() for p in raw_prev_exp if isinstance(p, str) and p.strip()] if isinstance(raw_prev_exp, list) else []
+
+    eff_updated_at = (
+        updated_at.strip()
+        if isinstance(updated_at, str) and updated_at.strip()
+        else datetime.now().isoformat(timespec="seconds")
+    )
+    has_trans = any(
+        isinstance(item, dict) and isinstance(item.get("vi_text"), str) and item.get("vi_text", "").strip() != ""
+        for items in pages.values()
+        if isinstance(items, list)
+        for item in items
+    )
+
     payload = {
         "version": CHECKPOINT_VERSION,
         "pages": pages,
+        "meta": {
+            "source_dir": eff_source_dir,
+            "chapter_name": eff_chapter,
+            "exported_paths": eff_exported,
+            "updated_at": eff_updated_at,
+            "has_translation": has_trans,
+        },
     }
     try:
         write_text_atomic(checkpoint_file, json.dumps(payload, ensure_ascii=False))
@@ -565,6 +674,66 @@ def save_checkpoint(
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể lưu checkpoint {checkpoint_file.name}: {exc}")
         return False
+
+
+def list_saved_checkpoints(checkpoints_dir: Path) -> list[CheckpointSummary]:
+    """List locally saved checkpoints sorted newest-first."""
+    root = Path(checkpoints_dir)
+    if not root.exists():
+        return []
+    entries: list[tuple[float, str, CheckpointSummary]] = []
+    for cp_file in root.glob("*.json"):
+        cp = load_checkpoint(cp_file)
+        if not cp.pages:
+            continue
+        try:
+            mtime = cp_file.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        updated = cp.updated_at or (
+            datetime.fromtimestamp(mtime).isoformat(timespec="seconds") if mtime > 0 else ""
+        )
+        name = cp.chapter_name or (Path(cp.source_dir).name if cp.source_dir else cp_file.stem)
+        summary = CheckpointSummary(
+            checkpoint_file=cp_file,
+            chapter_name=name,
+            source_dir=cp.source_dir,
+            page_count=len(cp.pages),
+            updated_at=updated,
+            has_translation=cp.has_translation,
+            exported_paths=cp.exported_paths,
+        )
+        entries.append((mtime, updated, summary))
+    entries.sort(key=lambda row: (row[1], row[0]), reverse=True)
+    return [row[2] for row in entries]
+
+
+def find_checkpoint_by_exported_path(
+    checkpoints_dir: Path,
+    exported_txt_path: str | Path,
+) -> Path | None:
+    """Find the local checkpoint whose exported_paths matches exported_txt_path."""
+    target_norm = _normalize_match_path(exported_txt_path)
+    for summary in list_saved_checkpoints(checkpoints_dir):
+        for exp in summary.exported_paths:
+            if _normalize_match_path(exp) == target_norm:
+                return summary.checkpoint_file
+    return None
+
+
+def clear_all_checkpoints(
+    checkpoints_dir: Path,
+    on_error: Callable[[str], None] | None = None,
+) -> int:
+    """Delete all *.json checkpoint files in checkpoints_dir and return count removed."""
+    root = Path(checkpoints_dir)
+    if not root.exists():
+        return 0
+    removed = 0
+    for cp_file in list(root.glob("*.json")):
+        if clear_checkpoint(cp_file, on_error=on_error):
+            removed += 1
+    return removed
 
 
 def clear_checkpoint(

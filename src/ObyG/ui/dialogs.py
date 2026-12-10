@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import tkinter as tk
-from typing import Any, Sequence
+from tkinter import messagebox
+from typing import Any, Callable, Sequence
 
 import customtkinter as ctk
 
-from ObyG.core.config import mask_api_key, normalize_ocr_api_keys
+from ObyG.core.config import CheckpointSummary, mask_api_key, normalize_ocr_api_keys
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -23,6 +24,7 @@ from ObyG.ui.theme import (
     FONT_BUTTON_BOLD,
     FONT_CAPTION,
     FONT_MONO,
+    FONT_SECTION,
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
@@ -241,5 +243,185 @@ def edit_ocr_api_keys_dialog(
     y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 3
     window.geometry(f"+{max(0, x)}+{max(0, y)}")
     window.after(100, lambda: window.winfo_exists() and (window.grab_set(), textbox.focus_set()))
+    parent.wait_window(window)
+    return result[0]
+
+
+def choose_saved_chapter_dialog(
+    parent,
+    load_summaries_fn: Callable[[], list[CheckpointSummary]],
+    delete_one_fn: Callable[[CheckpointSummary], bool],
+    delete_all_fn: Callable[[], int],
+) -> tuple[str, Any] | None:
+    """Modal dialog listing saved local chapter checkpoints with Open, Delete, Clear All, and .txt lookup.
+
+    Returns ("open_cp", Path), ("open_txt", None), or None on close.
+    """
+    window = ctk.CTkToplevel(parent)
+    window.title("Mở chương đã lưu (Checkpoint Local)")
+    window.configure(fg_color=BG_PANEL)
+    window.resizable(True, True)
+    window.minsize(600, 400)
+    window.transient(parent)
+    result: list[tuple[str, Any] | None] = [None]
+
+    header = ctk.CTkFrame(window, fg_color="transparent")
+    header.pack(fill="x", padx=18, pady=(16, 8))
+    ctk.CTkLabel(
+        header,
+        text="Các chương đã lưu trên máy (mới nhất ở trên):",
+        text_color=TEXT_MAIN,
+        font=FONT_SECTION,
+    ).pack(side="left")
+
+    scroll = ctk.CTkScrollableFrame(
+        window,
+        fg_color=BG_INPUT,
+        corner_radius=CORNER,
+        border_width=1,
+        border_color=BORDER,
+        height=260,
+    )
+    scroll.pack(expand=True, fill="both", padx=18, pady=(0, 12))
+
+    def _pick_open(cp_file) -> None:
+        result[0] = ("open_cp", cp_file)
+        window.destroy()
+
+    def _pick_txt() -> None:
+        result[0] = ("open_txt", None)
+        window.destroy()
+
+    def _render_rows() -> None:
+        for child in scroll.winfo_children():
+            child.destroy()
+        items = load_summaries_fn()
+        if not items:
+            ctk.CTkLabel(
+                scroll,
+                text="Chưa có chương nào được lưu checkpoint local.",
+                text_color=TEXT_MUTED,
+                font=FONT_BODY,
+            ).pack(pady=40)
+            return
+        for summary in items:
+            row = ctk.CTkFrame(scroll, fg_color=BG_PANEL, corner_radius=CORNER_SM)
+            row.pack(fill="x", padx=6, pady=4)
+
+            info = ctk.CTkFrame(row, fg_color="transparent")
+            info.pack(side="left", expand=True, fill="x", padx=10, pady=6)
+            ctk.CTkLabel(
+                info,
+                text=summary.chapter_name,
+                text_color=TEXT_MAIN,
+                font=FONT_BUTTON_BOLD,
+                anchor="w",
+            ).pack(fill="x")
+
+            tags = [f"{summary.page_count} trang"]
+            if summary.has_translation:
+                tags.append("Đã dịch")
+            if summary.exported_paths:
+                tags.append("Đã xuất .txt")
+            if summary.updated_at:
+                tags.append(summary.updated_at.replace("T", " "))
+            ctk.CTkLabel(
+                info,
+                text=" • ".join(tags),
+                text_color=TEXT_MUTED,
+                font=FONT_CAPTION,
+                anchor="w",
+            ).pack(fill="x")
+
+            def _do_delete(s=summary) -> None:
+                if delete_one_fn(s):
+                    _render_rows()
+
+            ctk.CTkButton(
+                row,
+                text="Xóa",
+                width=54,
+                height=28,
+                corner_radius=CORNER_SM,
+                fg_color=BTN_IDLE,
+                hover_color=BTN_HOVER,
+                text_color=TEXT_MAIN,
+                font=FONT_CAPTION,
+                command=_do_delete,
+            ).pack(side="right", padx=(4, 10), pady=8)
+
+            ctk.CTkButton(
+                row,
+                text="Mở",
+                width=62,
+                height=28,
+                corner_radius=CORNER_SM,
+                fg_color=BTN_PRIMARY,
+                hover_color=BTN_PR_HOVER,
+                text_color=TEXT_ON_ACCENT,
+                font=FONT_BUTTON_BOLD,
+                command=lambda p=summary.checkpoint_file: _pick_open(p),
+            ).pack(side="right", padx=(8, 0), pady=8)
+
+    def _clear_all() -> None:
+        if not load_summaries_fn():
+            return
+        if not messagebox.askyesno(
+            "Xóa tất cả checkpoint",
+            "Bạn có chắc muốn xóa toàn bộ checkpoint local đã lưu?",
+            parent=window,
+        ):
+            return
+        delete_all_fn()
+        _render_rows()
+
+    _render_rows()
+
+    footer = ctk.CTkFrame(window, fg_color="transparent")
+    footer.pack(fill="x", padx=18, pady=(0, 16))
+    ctk.CTkButton(
+        footer,
+        text="Chọn file .txt đã xuất...",
+        height=32,
+        corner_radius=CORNER,
+        fg_color=BTN_IDLE,
+        hover_color=BTN_HOVER,
+        text_color=TEXT_MAIN,
+        font=FONT_BUTTON,
+        command=_pick_txt,
+    ).pack(side="left")
+
+    ctk.CTkButton(
+        footer,
+        text="Xóa tất cả",
+        width=92,
+        height=32,
+        corner_radius=CORNER,
+        fg_color=BTN_IDLE,
+        hover_color=BTN_HOVER,
+        text_color=TEXT_MAIN,
+        font=FONT_BUTTON,
+        command=_clear_all,
+    ).pack(side="left", padx=(8, 0))
+
+    ctk.CTkButton(
+        footer,
+        text="Đóng",
+        width=76,
+        height=32,
+        corner_radius=CORNER,
+        fg_color=BTN_IDLE,
+        hover_color=BTN_HOVER,
+        text_color=TEXT_MAIN,
+        font=FONT_BUTTON,
+        command=window.destroy,
+    ).pack(side="right")
+
+    window.bind("<Escape>", lambda _e: window.destroy())
+    window.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 3
+    window.geometry(f"+{max(0, x)}+{max(0, y)}")
+    window.after(100, lambda: window.winfo_exists() and (window.grab_set(), window.focus_force()))
     parent.wait_window(window)
     return result[0]

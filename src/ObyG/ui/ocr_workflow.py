@@ -23,6 +23,7 @@ from ObyG.core.batch_runner import (
     retry_delay_sec,
 )
 from ObyG.core.config import (
+    BatchCheckpoint,
     CHECKPOINTS_DIR,
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_REQUEST_DELAY_SEC,
@@ -34,13 +35,16 @@ from ObyG.core.config import (
     THINKING_UNSUPPORTED_LABEL,
     build_checkpoint_path,
     clear_checkpoint,
+    find_checkpoint_by_exported_path,
     load_checkpoint,
+    save_checkpoint,
     write_text_atomic,
 )
 from ObyG.core.editor_state import append_edit_items, renumber_edit_items
 from ObyG.core.export import (
     build_default_export_path,
     derive_bilingual_export_paths,
+    folder_export_path,
     format_chapter_export_text,
     has_any_translation,
 )
@@ -57,6 +61,7 @@ from ObyG.core.gemini_client import (
 from ObyG.core.image_utils import (
     OCR_TARGET_SIZE,
     build_page_checkpoint_keys,
+    collect_image_files,
     common_image_root,
     enlarge_small_crop,
     normalize_crop_box_to_box_2d,
@@ -331,6 +336,7 @@ class OcrWorkflowMixin:
             for idx, res in results.items():
                 self.ocr_results[idx] = res.items
                 self.original_ocr_results[idx] = copy.deepcopy(res.items)
+            self._persist_current_checkpoint()
             failed = [res.filename for _, res in sorted(results.items()) if res.failed]
             if hasattr(self, "_maybe_prompt_and_translate") and self.__dict__.get("combo_prompt_mode") is not None:
                 self._maybe_prompt_and_translate()
@@ -812,6 +818,7 @@ class OcrWorkflowMixin:
             else:
                 self.log(f"💾 Đã lưu: {chosen}")
         self.saved_output_path = chosen
+        self._persist_current_checkpoint(exported_paths=self.__dict__.get("last_exported_paths"))
         if hasattr(self, "btn_save_draft"):
             self.btn_save_draft.configure(text="Đã lưu ✓")
             self.after(1500, lambda: self.btn_save_draft.configure(text="Lưu") if hasattr(self, "btn_save_draft") else None)
@@ -871,9 +878,7 @@ class OcrWorkflowMixin:
         elif not self._write_export_file(self.saved_output_path):
             return
 
-        if getattr(self, "active_checkpoint_file", None) is not None:
-            clear_checkpoint(self.active_checkpoint_file, on_error=self.log)
-            self.active_checkpoint_file = None
+        self._persist_current_checkpoint(exported_paths=self.__dict__.get("last_exported_paths"))
 
         exported = self.__dict__.get("last_exported_paths")
         if exported and len(exported) == 2:
@@ -929,3 +934,132 @@ class OcrWorkflowMixin:
         self.btn_pause.configure(state="disabled", text="Tạm dừng", fg_color=BTN_IDLE, text_color=TEXT_MAIN)
         self._set_stop_button("disabled")
         self.load_preview_image(self.current_img_index)
+        if hasattr(self, "_sync_reopen_button"):
+            self._sync_reopen_button()
+
+    def _persist_current_checkpoint(self, exported_paths=None) -> None:
+        image_files = getattr(self, "image_files", [])
+        if not image_files:
+            return
+        cp_file = getattr(self, "active_checkpoint_file", None)
+        root_dir = common_image_root(image_files)
+        if cp_file is None:
+            cp_file = build_checkpoint_path(CHECKPOINTS_DIR, root_dir)
+            self.active_checkpoint_file = cp_file
+        keys = build_page_checkpoint_keys(image_files)
+        pages_payload: dict[str, list[dict]] = {}
+        ocr_results = getattr(self, "ocr_results", {})
+        for idx, label in enumerate(keys):
+            if idx in ocr_results:
+                items = ocr_results[idx]
+                pages_payload[label] = self._with_furigana(idx, items) if hasattr(self, "_with_furigana") else items
+        if not pages_payload:
+            return
+        on_err = self.log if hasattr(self, "log") else None
+        save_checkpoint(
+            cp_file,
+            pages_payload,
+            on_error=on_err,
+            source_dir=root_dir,
+            chapter_name=root_dir.name or None,
+            exported_paths=exported_paths,
+        )
+
+    def _load_images_from_checkpoint(self, cp_file: Path, images: list[Path], cp: BatchCheckpoint) -> bool:
+        if not images or not cp.pages:
+            return False
+        keys = build_page_checkpoint_keys(images)
+        self.image_files = list(images)
+        self.current_img_index = 0
+        self.ocr_results = {}
+        self.original_ocr_results = {}
+        self.__dict__.pop("page_ruby", None)
+        for idx, (img_path, key) in enumerate(zip(self.image_files, keys)):
+            raw_items = cp.pages.get(key)
+            if raw_items is None:
+                raw_items = cp.pages.get(img_path.name)
+            if raw_items is not None:
+                items_copy = copy.deepcopy(raw_items)
+                self.ocr_results[idx] = items_copy
+                self.original_ocr_results[idx] = copy.deepcopy(items_copy)
+        root_dir = common_image_root(self.image_files)
+        self.output_file = build_default_export_path(self.image_files)
+        self.folder_output_path = folder_export_path([str(root_dir)], self.image_files)
+        self.active_checkpoint_file = cp_file
+        self.manual_zoom = False
+        if hasattr(self, "lbl_file_count"):
+            try:
+                self.lbl_file_count.configure(text=f"Số ảnh: {len(self.image_files)}", text_color=TEXT_MAIN)
+            except (tk.TclError, AttributeError):
+                pass
+        self.enter_edit_mode()
+        restored_target = next((Path(p) for p in cp.exported_paths if Path(p).exists()), None)
+        if restored_target is not None:
+            self.saved_output_path = restored_target
+        if hasattr(self, "log"):
+            self.log(f"📂 Đã mở lại {len(self.ocr_results)}/{len(self.image_files)} trang từ checkpoint local.")
+        return True
+
+    def reopen_from_current_folder(self) -> bool:
+        if getattr(self, "is_running", False) or getattr(self, "is_edit_mode", False):
+            return False
+        image_files = getattr(self, "image_files", [])
+        if not image_files:
+            return False
+        cp_file = build_checkpoint_path(CHECKPOINTS_DIR, common_image_root(image_files))
+        if not cp_file.exists():
+            return False
+        on_err = self.log if hasattr(self, "log") else None
+        cp = load_checkpoint(cp_file, on_error=on_err)
+        if not cp.pages:
+            return False
+        return self._load_images_from_checkpoint(cp_file, image_files, cp)
+
+    def reopen_from_checkpoint_file(self, cp_file: Path) -> bool:
+        if getattr(self, "is_running", False) or getattr(self, "is_edit_mode", False):
+            return False
+        on_err = self.log if hasattr(self, "log") else None
+        cp = load_checkpoint(cp_file, on_error=on_err)
+        if not cp.pages:
+            messagebox.showerror("Lỗi checkpoint", "Không thể đọc dữ liệu trang từ checkpoint này.")
+            return False
+        images: list[Path] = []
+        if cp.source_dir and Path(cp.source_dir).is_dir():
+            images = collect_image_files([cp.source_dir])
+        if not images:
+            if not messagebox.askyesno(
+                "Không tìm thấy thư mục ảnh",
+                f"Thư mục ảnh cũ không còn ở vị trí:\n{cp.source_dir or '(không rõ)'}\n\n"
+                "Bạn có muốn chọn thư mục ảnh mới để ghép dữ liệu theo tên file không?",
+            ):
+                return False
+            chosen_dir = filedialog.askdirectory(title="Chọn thư mục ảnh của chương này")
+            if not chosen_dir:
+                return False
+            images = collect_image_files([chosen_dir])
+            if not images:
+                messagebox.showerror("Không có ảnh", "Thư mục vừa chọn không chứa file ảnh hợp lệ nào.")
+                return False
+        return self._load_images_from_checkpoint(cp_file, images, cp)
+
+    def reopen_from_exported_txt(self, txt_path: str | Path | None = None) -> bool:
+        if getattr(self, "is_running", False) or getattr(self, "is_edit_mode", False):
+            return False
+        target = txt_path
+        if target is None:
+            selected = filedialog.askopenfilename(
+                title="Chọn file .txt đã xuất",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+            )
+            if not selected:
+                return False
+            target = Path(selected)
+        cp_file = find_checkpoint_by_exported_path(CHECKPOINTS_DIR, target)
+        if cp_file is None or not cp_file.exists():
+            messagebox.showinfo(
+                "Không tìm thấy checkpoint",
+                "Không tìm thấy checkpoint local tương ứng với file .txt này.\n"
+                "Hãy chọn lại thư mục ảnh gốc hoặc mở từ danh sách chương đã lưu.",
+            )
+            return False
+        return self.reopen_from_checkpoint_file(cp_file)

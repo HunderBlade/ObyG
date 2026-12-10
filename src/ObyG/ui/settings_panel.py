@@ -12,6 +12,7 @@ from ObyG.core.config import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
     AppConfig,
+    CHECKPOINTS_DIR,
     CONFIG_FILE,
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
@@ -38,7 +39,12 @@ from ObyG.core.config import (
     TRANSLATION_MODES,
     TRANSLATION_MODE_LABELS,
     TRANSLATION_VIEW_LABELS,
+    build_checkpoint_path,
     build_ocr_key_pool,
+    clear_all_checkpoints,
+    clear_checkpoint,
+    list_saved_checkpoints,
+    load_checkpoint,
     load_config,
     normalize_api_mode,
     normalize_editor_text_size,
@@ -58,8 +64,8 @@ from ObyG.core.gemini_client import (
     _sanitize_error_message,
     fetch_available_models,
 )
-from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
-from ObyG.ui.dialogs import HoverTip, edit_ocr_api_keys_dialog
+from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files, common_image_root
+from ObyG.ui.dialogs import HoverTip, choose_saved_chapter_dialog, edit_ocr_api_keys_dialog
 from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
     BG_INPUT,
@@ -338,6 +344,42 @@ class SettingsPanelMixin:
         self.lbl_file_count = ctk.CTkLabel(self.frame_action, text="Số ảnh: 0", text_color=TEXT_MUTED, font=FONT_BODY)
         self.lbl_file_count.pack(side="right")
 
+        self.frame_reopen = ctk.CTkFrame(self.frame_control, fg_color="transparent")
+        self.frame_reopen.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.btn_reopen_edit = ctk.CTkButton(
+            self.frame_reopen,
+            text="✎ Mở lại Edit Mode",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.reopen_from_current_folder,
+            state="disabled",
+        )
+        self.btn_reopen_edit.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        HoverTip(self.btn_reopen_edit, "Mở thẳng vào màn hình Chỉnh sửa từ checkpoint local của thư mục ảnh đang chọn")
+
+        self.btn_saved_chapters = ctk.CTkButton(
+            self.frame_reopen,
+            text="📂 Mở chương đã lưu",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.open_saved_chapters_dialog,
+        )
+        self.btn_saved_chapters.pack(side="right", expand=True, fill="x", padx=(6, 0))
+        HoverTip(self.btn_saved_chapters, "Xem lịch sử các chương đã lưu checkpoint local hoặc chọn file .txt đã xuất")
+
         self.frame_progress = ctk.CTkFrame(self.frame_control, fg_color="transparent")
         self.frame_progress.pack(fill="x", padx=16, pady=(0, 16))
 
@@ -401,6 +443,45 @@ class SettingsPanelMixin:
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
         self._sync_translation_mode_control_state(state)
+        self._sync_reopen_button(state)
+
+    def _sync_reopen_button(self, base_state: str = "normal") -> None:
+        btn_reopen = self.__dict__.get("btn_reopen_edit")
+        if btn_reopen is not None:
+            has_cp = False
+            if base_state != "disabled" and getattr(self, "image_files", None):
+                cp_file = build_checkpoint_path(CHECKPOINTS_DIR, common_image_root(self.image_files))
+                if cp_file.exists():
+                    has_cp = bool(load_checkpoint(cp_file).pages)
+            try:
+                btn_reopen.configure(state="normal" if has_cp else "disabled")
+            except (tk.TclError, AttributeError):
+                pass
+        btn_saved = self.__dict__.get("btn_saved_chapters")
+        if btn_saved is not None:
+            try:
+                btn_saved.configure(state=base_state)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def open_saved_chapters_dialog(self) -> None:
+        if getattr(self, "is_running", False) or getattr(self, "is_edit_mode", False):
+            return
+        on_err = self.log if hasattr(self, "log") else None
+        choice = choose_saved_chapter_dialog(
+            self,
+            load_summaries_fn=lambda: list_saved_checkpoints(CHECKPOINTS_DIR),
+            delete_one_fn=lambda s: clear_checkpoint(s.checkpoint_file, on_error=on_err),
+            delete_all_fn=lambda: clear_all_checkpoints(CHECKPOINTS_DIR, on_error=on_err),
+        )
+        self._sync_reopen_button()
+        if choice is None:
+            return
+        action, payload = choice
+        if action == "open_cp":
+            self.reopen_from_checkpoint_file(payload)
+        elif action == "open_txt":
+            self.reopen_from_exported_txt()
 
     def _get_selected_translation_mode(self) -> str:
         combo = self.__dict__.get("combo_translation_mode")
@@ -810,3 +891,4 @@ class SettingsPanelMixin:
 
         self.log(f"📁 Loaded {len(self.image_files)} files.", clear=True)
         self.load_preview_image(0)
+        self._sync_reopen_button()
