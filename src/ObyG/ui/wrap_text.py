@@ -136,7 +136,7 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         self._text_color = text_color
         self._placeholder_text = placeholder_text or ""
         self._placeholder_text_color = placeholder_text_color
-        self._min_height = max(24, int(height))
+        self._min_height = max(20, int(height))
         self._showing_placeholder = False
         self._state = "normal"
         self._bg_token: Any = BG_INPUT

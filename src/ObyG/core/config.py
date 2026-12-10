@@ -37,6 +37,21 @@ PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 DEFAULT_THEME = THEME_DARK
+EDITOR_TEXT_SIZE_SMALL = "small"
+EDITOR_TEXT_SIZE_MEDIUM = "medium"
+EDITOR_TEXT_SIZE_LARGE = "large"
+EDITOR_TEXT_SIZES = (
+    EDITOR_TEXT_SIZE_SMALL,
+    EDITOR_TEXT_SIZE_MEDIUM,
+    EDITOR_TEXT_SIZE_LARGE,
+)
+DEFAULT_EDITOR_TEXT_SIZE = EDITOR_TEXT_SIZE_MEDIUM
+EDITOR_TEXT_SIZE_LABELS = {
+    EDITOR_TEXT_SIZE_SMALL: "Nhỏ",
+    EDITOR_TEXT_SIZE_MEDIUM: "Vừa",
+    EDITOR_TEXT_SIZE_LARGE: "Lớn",
+}
+EDITOR_TEXT_SIZE_BY_LABEL = {label: key for key, label in EDITOR_TEXT_SIZE_LABELS.items()}
 TRANSLATION_VIEW_TOGGLE = "toggle"
 TRANSLATION_VIEW_SPLIT3 = "split3"
 TRANSLATION_VIEW_INTERLEAVED = "interleaved"
@@ -139,6 +154,7 @@ class AppConfig:
     rpm_overrides: dict[str, int] = field(default_factory=dict)
     edit_split_ratio: float = DEFAULT_EDIT_SPLIT_RATIO
     ocr_api_keys: tuple[str, ...] = ()
+    editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
 
 
 @dataclass(frozen=True)
@@ -224,6 +240,19 @@ def normalize_theme(value: Any) -> str:
     if isinstance(value, str) and value.strip().lower() == THEME_LIGHT:
         return THEME_LIGHT
     return DEFAULT_THEME
+
+
+def normalize_editor_text_size(value: Any) -> str:
+    """Return a valid editor text size key ('small', 'medium', 'large'), defaulting to 'medium'."""
+    if isinstance(value, str):
+        raw = value.strip()
+        lowered = raw.lower()
+        if lowered in EDITOR_TEXT_SIZES:
+            return lowered
+        for label, key in EDITOR_TEXT_SIZE_BY_LABEL.items():
+            if lowered == label.lower():
+                return key
+    return DEFAULT_EDITOR_TEXT_SIZE
 
 
 def normalize_translation_view_mode(value: Any) -> str:
@@ -416,6 +445,7 @@ def load_config(
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
         ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
+        editor_text_size=normalize_editor_text_size(data.get("editor_text_size")),
     )
 
 
@@ -459,6 +489,7 @@ def save_config(
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
         "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
+        "editor_text_size": normalize_editor_text_size(config.editor_text_size),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

@@ -861,8 +861,12 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         self.assertEqual(theme.FONT_VI[0], "Segoe UI")
         self.assertEqual(theme.FONT_EDITOR[0], "Segoe UI")
         self.assertEqual(theme.FONT_JP, theme.FONT_EDITOR)
+        for preset_metrics in theme.EDITOR_SIZE_METRICS.values():
+            self.assertEqual(preset_metrics["main_font"][0], "Segoe UI")
+            self.assertEqual(preset_metrics["vi_font"][0], "Segoe UI")
+            self.assertEqual(preset_metrics["num_font"][0], "Segoe UI")
         add_row_src = inspect.getsource(editor_panel.EditorPanelMixin.add_row_ui)
-        self.assertIn("font=FONT_EDITOR", add_row_src)
+        self.assertIn("get_editor_size_metrics", add_row_src)
 
     def test_ctrl_row_shortcuts_bound_and_guarded(self) -> None:
         import inspect

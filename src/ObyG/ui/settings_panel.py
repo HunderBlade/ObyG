@@ -15,6 +15,8 @@ from ObyG.core.config import (
     CONFIG_FILE,
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
+    DEFAULT_EDIT_SPLIT_RATIO,
+    DEFAULT_EDITOR_TEXT_SIZE,
     DEFAULT_HONORIFICS_MODE,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THEME,
@@ -22,6 +24,7 @@ from ObyG.core.config import (
     DEFAULT_THREADS,
     DEFAULT_TRANSLATION_MODE,
     DEFAULT_TRANSLATION_VIEW_MODE,
+    EDITOR_TEXT_SIZE_LABELS,
     HONORIFICS_LABELS,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
@@ -38,6 +41,7 @@ from ObyG.core.config import (
     build_ocr_key_pool,
     load_config,
     normalize_api_mode,
+    normalize_editor_text_size,
     normalize_honorifics_mode,
     normalize_num_threads,
     normalize_ocr_api_keys,
@@ -615,6 +619,10 @@ class SettingsPanelMixin:
         self.ocr_api_keys = list(normalize_ocr_api_keys(cfg.ocr_api_keys, primary_key=cfg.api_key))
         self._refresh_api_key_badge()
         self.edit_split_ratio = cfg.edit_split_ratio
+        self.editor_text_size = normalize_editor_text_size(cfg.editor_text_size)
+        seg_size = self.__dict__.get("seg_text_size")
+        if seg_size is not None:
+            seg_size.set(EDITOR_TEXT_SIZE_LABELS[self.editor_text_size])
         if hasattr(self, "_apply_panel_split_layout"):
             self._apply_panel_split_layout()
         if hasattr(self, "_refresh_translation_context_button"):
@@ -655,6 +663,9 @@ class SettingsPanelMixin:
             ocr_api_keys=normalize_ocr_api_keys(
                 getattr(self, "ocr_api_keys", ()),
                 primary_key=self.entry_api.get().strip(),
+            ),
+            editor_text_size=normalize_editor_text_size(
+                getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE)
             ),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)

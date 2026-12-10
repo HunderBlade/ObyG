@@ -10,6 +10,7 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 from ObyG.core.batch_runner import OcrBatchRunner
 from ObyG.core.config import (
     DEFAULT_EDIT_SPLIT_RATIO,
+    DEFAULT_EDITOR_TEXT_SIZE,
     DEFAULT_THEME,
     DEFAULT_TRANSLATION_MODE,
     DEFAULT_TRANSLATION_VIEW_MODE,
@@ -100,6 +101,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.theme_mode = DEFAULT_THEME
         self.edit_split_ratio = DEFAULT_EDIT_SPLIT_RATIO
         self.ocr_api_keys: list[str] = []
+        self.editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
 
         self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
         self.grid_columnconfigure(1, weight=0, minsize=16)

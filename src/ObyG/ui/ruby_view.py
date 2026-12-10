@@ -7,6 +7,7 @@ from tkinter import font as tkfont
 
 import customtkinter as ctk
 
+from ObyG.core.config import DEFAULT_EDITOR_TEXT_SIZE
 from ObyG.core.furigana import PageRuby, join_segments, parse_segments, strip_ruby
 from ObyG.ui.dropdown import MenuAction, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
@@ -21,6 +22,7 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    get_editor_size_metrics,
     resolve_color,
 )
 
@@ -281,9 +283,11 @@ class RubyViewMixin:
     def _draw_ruby_rows(self) -> None:
         canvas = self.ruby_canvas
         scale = float(ctk.ScalingTracker.get_widget_scaling(self))
-        if self.__dict__.get("_ruby_font_scale") != scale or self.__dict__.get("_ruby_reading_font") is None:
-            self._ruby_reading_font = tkfont.Font(family=RUBY_FAMILY, size=-int(round(READING_SIZE * scale)))
-            self._ruby_font_scale = scale
+        reading_size = get_editor_size_metrics(getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE))["reading_size"]
+        font_key = (scale, reading_size)
+        if self.__dict__.get("_ruby_font_key") != font_key or self.__dict__.get("_ruby_reading_font") is None:
+            self._ruby_reading_font = tkfont.Font(family=RUBY_FAMILY, size=-int(round(reading_size * scale)))
+            self._ruby_font_key = font_key
         reading_font = self._ruby_reading_font
         canvas.delete("all")
         if self.__dict__.get("_ruby_page") != self.current_img_index:

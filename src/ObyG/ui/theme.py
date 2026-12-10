@@ -37,6 +37,48 @@ FONT_EDITOR = (FONT_FAMILY_UI, 17)   # same size as the lines in the furigana vi
 FONT_JP = FONT_EDITOR
 EXPORT_CHOICES = ("Xuất chữ thuần", "Xuất kèm furigana")   # what the saved .txt holds; chosen beside the save buttons
 RUBY_STRIP = 11   # room every edit row keeps above its text, so showing furigana moves nothing
+
+EDITOR_SIZE_METRICS = {
+    "small": {
+        "main_font": (FONT_FAMILY_UI, 12),
+        "vi_font": (FONT_FAMILY_UI, 10),
+        "num_font": (FONT_FAMILY_UI, 10, "bold"),
+        "ruby_strip": 7,
+        "reading_size": 7,
+        "row_height": 26,
+        "vi_height": 22,
+        "row_pady": 1,
+        "num_width": 34,
+    },
+    "medium": {
+        "main_font": (FONT_FAMILY_UI, 14),
+        "vi_font": (FONT_FAMILY_UI, 11),
+        "num_font": (FONT_FAMILY_UI, 11, "bold"),
+        "ruby_strip": 9,
+        "reading_size": 8,
+        "row_height": 30,
+        "vi_height": 26,
+        "row_pady": 1,
+        "num_width": 38,
+    },
+    "large": {
+        "main_font": (FONT_FAMILY_UI, 17),
+        "vi_font": (FONT_FAMILY_UI, 12),
+        "num_font": (FONT_FAMILY_UI, 12, "bold"),
+        "ruby_strip": 11,
+        "reading_size": 10,
+        "row_height": 34,
+        "vi_height": 30,
+        "row_pady": 1,
+        "num_width": 40,
+    },
+}
+
+
+def get_editor_size_metrics(size: str | None) -> dict:
+    """Return synchronized font/padding metrics for 'small', 'medium', or 'large'."""
+    key = str(size or "medium").strip().lower()
+    return dict(EDITOR_SIZE_METRICS.get(key, EDITOR_SIZE_METRICS["medium"]))
 # tk.Menu is not scaled by CustomTkinter, so popup menus get an explicit font scaled like the rest of the UI.
 FONT_MENU_SIZE = 13
 

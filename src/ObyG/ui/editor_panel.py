@@ -8,7 +8,10 @@ import tkinter as tk
 import customtkinter as ctk
 
 from ObyG.core.config import (
+    DEFAULT_EDITOR_TEXT_SIZE,
     DEFAULT_TRANSLATION_VIEW_MODE,
+    EDITOR_TEXT_SIZE_LABELS,
+    EDITOR_TEXT_SIZES,
     PROMPT_MODE_MANGA_VI,
     TRANSLATION_MODE_AFTER,
     TRANSLATION_MODE_NONE,
@@ -17,6 +20,7 @@ from ObyG.core.config import (
     TRANSLATION_VIEW_MODES,
     TRANSLATION_VIEW_SPLIT3,
     TRANSLATION_VIEW_TOGGLE,
+    normalize_editor_text_size,
     normalize_prompt_mode,
     normalize_translation_mode,
     normalize_translation_view_mode,
@@ -68,6 +72,7 @@ from ObyG.ui.theme import (
     TEXT_MAIN,
     TEXT_MUTED,
     TEXT_ON_ACCENT,
+    get_editor_size_metrics,
     resolve_color,
 )
 
@@ -208,6 +213,7 @@ class EditorPanelMixin:
         self.frame_header = ctk.CTkFrame(self.frame_edit, fg_color=BTN_IDLE, corner_radius=0, height=30)
         self.frame_header.pack(fill="x")
         self.frame_header.grid_columnconfigure(1, weight=1)
+        self.frame_header.grid_columnconfigure(3, weight=0)
 
         self.lbl_col_box = ctk.CTkLabel(self.frame_header, text="No.", font=FONT_SECTION, text_color=TEXT_MAIN, width=50)
         self.lbl_col_box.grid(row=0, column=0, padx=5, pady=3, sticky="w")
@@ -216,6 +222,24 @@ class EditorPanelMixin:
         self.lbl_col_text.grid(row=0, column=1, padx=5, pady=3, sticky="w")
 
         self.lbl_col_vi = ctk.CTkLabel(self.frame_header, text="Tiếng Việt", font=FONT_SECTION, text_color=TEXT_MAIN)
+
+        self.seg_text_size = ctk.CTkSegmentedButton(
+            self.frame_header,
+            values=[EDITOR_TEXT_SIZE_LABELS[s] for s in EDITOR_TEXT_SIZES],
+            height=22,
+            corner_radius=CORNER,
+            fg_color=BG_INPUT,
+            selected_color=ROW_SELECTED,
+            selected_hover_color=BTN_HOVER,
+            unselected_color=BG_INPUT,
+            unselected_hover_color=BTN_IDLE,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.on_editor_text_size_selected,
+        )
+        self.seg_text_size.set(EDITOR_TEXT_SIZE_LABELS[DEFAULT_EDITOR_TEXT_SIZE])
+        self.seg_text_size.grid(row=0, column=3, padx=(6, 8), pady=3, sticky="e")
+        HoverTip(self.seg_text_size, "Chỉnh kích thước chữ & dòng vùng danh sách (Nhỏ / Vừa / Lớn)")
 
         self.scroll_list = ctk.CTkScrollableFrame(self.frame_edit, fg_color=BG_INPUT, corner_radius=0, scrollbar_button_color=BORDER, scrollbar_button_hover_color=BTN_HOVER)
         self.scroll_list.pack(expand=True, fill="both", pady=(0, 0))
@@ -531,6 +555,31 @@ class EditorPanelMixin:
         else:
             self.selected_field = "vi_text" if getattr(self, "show_vi_in_toggle", False) else "text"
         self._apply_translation_view_layout(repopulate=True)
+        if hasattr(self, "save_settings"):
+            self.save_settings()
+
+    def on_editor_text_size_selected(self, label: str) -> None:
+        new_size = normalize_editor_text_size(label)
+        current_size = normalize_editor_text_size(getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE))
+        if new_size == current_size:
+            return
+        if getattr(self, "is_edit_mode", False):
+            self._flush_typing_snapshot()
+            self.save_current_edit_text()
+        self.editor_text_size = new_size
+        seg_size = self.__dict__.get("seg_text_size")
+        if seg_size is not None:
+            try:
+                seg_size.set(EDITOR_TEXT_SIZE_LABELS[new_size])
+            except (tk.TclError, AttributeError):
+                pass
+        if getattr(self, "is_edit_mode", False):
+            prev_row = getattr(self, "selected_row_index", -1)
+            self.populate_edit_table(self.current_img_index, select_default=False)
+            if 0 <= prev_row < len(getattr(self, "edit_rows", [])):
+                self.select_row(prev_row, cursor_to_start=False)
+            if self.__dict__.get("ruby_view_visible") and hasattr(self, "refresh_ruby_view"):
+                self.refresh_ruby_view()
         if hasattr(self, "save_settings"):
             self.save_settings()
 
@@ -874,40 +923,49 @@ class EditorPanelMixin:
         if mode == TRANSLATION_VIEW_SPLIT3:
             row_frame.grid_columnconfigure(2, weight=1)
 
-        lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=FONT_SECTION, text_color=TEXT_MAIN, width=40, anchor="center")
+        metrics = get_editor_size_metrics(getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE))
+        main_font = metrics["main_font"]
+        vi_font = metrics["vi_font"]
+        num_font = metrics["num_font"]
+        ruby_strip = metrics["ruby_strip"]
+        row_height = metrics["row_height"]
+        vi_height = metrics["vi_height"]
+        num_width = metrics["num_width"]
+
+        lbl_num = ctk.CTkLabel(row_frame, text=str(item["id"]), font=num_font, text_color=TEXT_MAIN, width=num_width, anchor="center")
         lbl_num.grid(
             row=0,
             column=0,
             rowspan=2 if mode == TRANSLATION_VIEW_INTERLEAVED else 1,
             padx=(5, 5),
-            pady=(RUBY_STRIP, 1),
+            pady=(ruby_strip, 1),
             sticky="ns",
         )
 
         jp_entry = None
         vi_entry = None
         if mode == TRANSLATION_VIEW_SPLIT3:
-            jp_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            jp_entry.grid(row=0, column=1, padx=(5, 4), pady=(RUBY_STRIP, 1), sticky="ew")
+            jp_entry = AutoWrapTextEntry(row_frame, font=main_font, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=row_height)
+            jp_entry.grid(row=0, column=1, padx=(5, 4), pady=(ruby_strip, 1), sticky="ew")
             jp_entry.insert(0, jp_text)
 
-            vi_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            vi_entry.grid(row=0, column=2, padx=(4, 5), pady=(RUBY_STRIP, 1), sticky="ew")
+            vi_entry = AutoWrapTextEntry(row_frame, font=main_font, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=row_height)
+            vi_entry.grid(row=0, column=2, padx=(4, 5), pady=(ruby_strip, 1), sticky="ew")
             vi_entry.insert(0, vi_text)
             primary_entry = jp_entry
         elif mode == TRANSLATION_VIEW_INTERLEAVED:
-            jp_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=32)
-            jp_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 0), sticky="ew")
+            jp_entry = AutoWrapTextEntry(row_frame, font=main_font, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=max(24, row_height - 2))
+            jp_entry.grid(row=0, column=1, padx=5, pady=(ruby_strip, 0), sticky="ew")
             jp_entry.insert(0, jp_text)
 
-            vi_entry = AutoWrapTextEntry(row_frame, font=FONT_BODY, fg_color="transparent", border_width=0, text_color=TEXT_MUTED, height=30, placeholder_text="Bản dịch tiếng Việt...")
+            vi_entry = AutoWrapTextEntry(row_frame, font=vi_font, fg_color="transparent", border_width=0, text_color=TEXT_MUTED, height=vi_height, placeholder_text="Bản dịch tiếng Việt...")
             vi_entry.grid(row=1, column=1, padx=5, pady=(0, 2), sticky="ew")
             if vi_text:
                 vi_entry.insert(0, vi_text)
             primary_entry = jp_entry
         else:
-            primary_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
-            primary_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 1), sticky="ew")
+            primary_entry = AutoWrapTextEntry(row_frame, font=main_font, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=row_height)
+            primary_entry.grid(row=0, column=1, padx=5, pady=(ruby_strip, 1), sticky="ew")
             primary_entry.insert(0, vi_text if show_vi else jp_text)
             if show_vi:
                 vi_entry = primary_entry
