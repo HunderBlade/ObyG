@@ -9,14 +9,21 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from ObyG.core import text_boxes as tb
-from ObyG.core.config import PROMPT_MODE_MANGA_JP_EN, normalize_prompt_mode
+from ObyG.core.config import (
+    PROMPT_MODE_MANGA_JP_EN,
+    PROMPT_MODE_MANGA_JP_SFX,
+    normalize_prompt_mode,
+)
 from ObyG.core.image_utils import _load_overlay_font
 from ObyG.core.som_types import MARKED_IMAGE_SIDE, _Page, _area, _union_all
 
 
 def marks_supported(prompt_mode: str) -> bool:
     """Marks are built for Japanese vertical lettering; other prompt modes keep the plain request."""
-    return tb.ink_refine_available() and normalize_prompt_mode(prompt_mode) == PROMPT_MODE_MANGA_JP_EN
+    return tb.ink_refine_available() and normalize_prompt_mode(prompt_mode) in (
+        PROMPT_MODE_MANGA_JP_EN,
+        PROMPT_MODE_MANGA_JP_SFX,
+    )
 
 
 def find_dot_chains(gray: Any, ch: float) -> list[tuple[float, float, float, float, int]]:

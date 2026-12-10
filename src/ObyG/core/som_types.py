@@ -55,6 +55,7 @@ class _Block:
     box_2d: list[int] | None = None          # set when the box is already final
     keep_guess: bool = False                 # the guess covers text the marks cannot
     ruby: list[tuple[str, str]] = field(default_factory=list)
+    is_sfx: bool = False
 
 
 def strip_leaked_mark_number(text: str) -> str:

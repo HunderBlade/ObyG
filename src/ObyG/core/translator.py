@@ -19,7 +19,7 @@ from ObyG.core.gemini_client import (
     format_friendly_api_error,
     is_fatal_api_error,
 )
-from ObyG.core.prompts import SAFETY_SETTINGS
+from ObyG.core.prompts import SAFETY_SETTINGS, dedupe_sfx_prefix, format_sfx_text
 
 TRANSLATION_CHUNK_MAX_PAGES = 40
 TRANSLATION_CONTEXT_TAIL_LINES = 15
@@ -34,7 +34,8 @@ QUY TẮC BẮT BUỘC:
    - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.
 3. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).
 4. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại manga.
-5. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
+5. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng (ví dụ: `[SFX] ドゴォォン` -> `[SFX] RẦM`). Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.
+6. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
 """
 
 
@@ -124,6 +125,25 @@ def parse_translation_response(raw_text: str) -> dict[int, list[str]]:
     return parsed
 
 
+_SFX_LEADING_RE = re.compile(r"^\s*\[\s*sfx\s*\]", re.IGNORECASE)
+
+
+def _preserve_sfx_prefixes(
+    jp_items: list[dict[str, Any]],
+    vi_lines: list[str],
+) -> list[str]:
+    """Ensure translated lines mirror '[SFX] ' prefix presence on non-empty lines."""
+    result: list[str] = []
+    for item, line in zip(jp_items, vi_lines):
+        src_text = str(item.get("text", ""))
+        cleaned = dedupe_sfx_prefix(line)
+        if cleaned and _SFX_LEADING_RE.match(src_text):
+            result.append(format_sfx_text(cleaned))
+        else:
+            result.append(cleaned)
+    return result
+
+
 def reconcile_page_translations(
     jp_items: list[dict[str, Any]],
     vi_lines: list[str],
@@ -134,11 +154,11 @@ def reconcile_page_translations(
     if expected == 0:
         return [], actual == 0
     if actual == expected:
-        return list(vi_lines), True
+        return _preserve_sfx_prefixes(jp_items, list(vi_lines)), True
     if actual < expected:
         padded = list(vi_lines) + [""] * (expected - actual)
-        return padded, False
-    return list(vi_lines[:expected]), False
+        return _preserve_sfx_prefixes(jp_items, padded), False
+    return _preserve_sfx_prefixes(jp_items, list(vi_lines[:expected])), False
 
 
 def _build_chunk_prompt_payload(

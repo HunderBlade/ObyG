@@ -29,6 +29,7 @@ from ObyG.core.config import (
     MAX_RECOMMENDED_BATCH_SIZE,
     RuntimeBatchConfig,
     THINKING_OPTIONS,
+    is_sfx_prompt_mode,
     THINKING_UNSUPPORTED_LABEL,
     build_checkpoint_path,
     clear_checkpoint,
@@ -227,7 +228,12 @@ class OcrWorkflowMixin:
         """Return (contents, response_schema, parse) for a full-page call; parse(text) -> (items, has_invalid_box)."""
         if marks_supported(cfg.prompt_mode):
             try:
-                request = build_request(image_path, OCR_TARGET_SIZE, furigana=True)
+                request = build_request(
+                    image_path,
+                    OCR_TARGET_SIZE,
+                    furigana=True,
+                    include_sfx=is_sfx_prompt_mode(cfg.prompt_mode),
+                )
             except Exception as exc:
                 request = None
                 if hasattr(self, "log"):

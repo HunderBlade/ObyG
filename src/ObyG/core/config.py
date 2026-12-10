@@ -24,10 +24,12 @@ API_PROVIDER_VERTEX_EXPRESS = "Vertex AI Express"
 API_MODE_OPTIONS = (API_PROVIDER_AI_STUDIO, API_PROVIDER_VERTEX_EXPRESS)
 DEFAULT_API_MODE = API_PROVIDER_AI_STUDIO
 PROMPT_MODE_MANGA_JP_EN = "manga_jp_en"
+PROMPT_MODE_MANGA_JP_SFX = "manga_jp_sfx"
 PROMPT_MODE_MANGA_VI = "manga_vi"
 DEFAULT_PROMPT_MODE = PROMPT_MODE_MANGA_JP_EN
 PROMPT_MODE_LABELS = {
     PROMPT_MODE_MANGA_JP_EN: "Manga (JP / EN)",
+    PROMPT_MODE_MANGA_JP_SFX: "Manga (JP + SFX)",
     PROMPT_MODE_MANGA_VI: "Manga Tiếng Việt (VI)",
 }
 PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
@@ -161,7 +163,16 @@ def normalize_prompt_mode(value: Any) -> str:
         candidate = value.strip()
         if candidate in PROMPT_MODE_BY_LABEL:
             return PROMPT_MODE_BY_LABEL[candidate]
-        if candidate.lower() in (
+        lowered = candidate.lower()
+        if lowered in (
+            PROMPT_MODE_MANGA_JP_SFX,
+            "jp_sfx",
+            "jp+sfx",
+            "manga (jp + sfx)",
+            "manga jp + sfx",
+        ):
+            return PROMPT_MODE_MANGA_JP_SFX
+        if lowered in (
             PROMPT_MODE_MANGA_VI,
             "vi",
             "vietnamese",
@@ -170,6 +181,11 @@ def normalize_prompt_mode(value: Any) -> str:
         ):
             return PROMPT_MODE_MANGA_VI
     return DEFAULT_PROMPT_MODE
+
+
+def is_sfx_prompt_mode(value: Any) -> bool:
+    """Return True when value resolves to the Manga (JP + SFX) prompt mode."""
+    return normalize_prompt_mode(value) == PROMPT_MODE_MANGA_JP_SFX
 
 
 def normalize_theme(value: Any) -> str:
