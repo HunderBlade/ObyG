@@ -44,6 +44,7 @@ from ObyG.core.editor_state import (
 )
 from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.dropdown import MenuAction, ModernPopupMenu
+from ObyG.ui.wrap_text import AutoWrapTextEntry
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -833,6 +834,12 @@ class EditorPanelMixin:
             self.refresh_preview_overlay(scroll_to_selected=False)
         self._update_undo_redo_buttons()
 
+    def _handle_vertical_arrow(self, entry, delta: int):
+        if hasattr(entry, "move_vertical") and entry.move_vertical(delta):
+            return "break"
+        self.navigate_edit_row(delta)
+        return "break"
+
     def _bind_row_entry_events(self, entry, row_data: dict, field: str) -> None:
         def on_focus(e, r=row_data, f=field):
             try:
@@ -850,8 +857,8 @@ class EditorPanelMixin:
         entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
         entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
         entry.bind("<Button-1>", lambda e: setattr(self, "_picked_row", None), add="+")
-        entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))
-        entry.bind("<Down>", lambda e: self.navigate_edit_row(1))
+        entry.bind("<Up>", lambda e, ent=entry: self._handle_vertical_arrow(ent, -1))
+        entry.bind("<Down>", lambda e, ent=entry: self._handle_vertical_arrow(ent, 1))
         entry.bind("<Return>", lambda e, r=row_data, f=field: self.split_box_at_cursor(r, field=f))
         entry.bind("<KP_Enter>", lambda e, r=row_data, f=field: self.split_box_at_cursor(r, field=f))
         entry.bind("<<Paste>>", lambda e, r=row_data, f=field: self.handle_paste_single_line(r, field=f))
@@ -890,26 +897,26 @@ class EditorPanelMixin:
         jp_entry = None
         vi_entry = None
         if mode == TRANSLATION_VIEW_SPLIT3:
-            jp_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
+            jp_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
             jp_entry.grid(row=0, column=1, padx=(5, 4), pady=(RUBY_STRIP, 1), sticky="ew")
             jp_entry.insert(0, jp_text)
 
-            vi_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
+            vi_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
             vi_entry.grid(row=0, column=2, padx=(4, 5), pady=(RUBY_STRIP, 1), sticky="ew")
             vi_entry.insert(0, vi_text)
             primary_entry = jp_entry
         elif mode == TRANSLATION_VIEW_INTERLEAVED:
-            jp_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=32)
+            jp_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=32)
             jp_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 0), sticky="ew")
             jp_entry.insert(0, jp_text)
 
-            vi_entry = ctk.CTkEntry(row_frame, font=FONT_BODY, fg_color="transparent", border_width=0, text_color=TEXT_MUTED, height=30, placeholder_text="Bản dịch tiếng Việt...")
+            vi_entry = AutoWrapTextEntry(row_frame, font=FONT_BODY, fg_color="transparent", border_width=0, text_color=TEXT_MUTED, height=30, placeholder_text="Bản dịch tiếng Việt...")
             vi_entry.grid(row=1, column=1, padx=5, pady=(0, 2), sticky="ew")
             if vi_text:
                 vi_entry.insert(0, vi_text)
             primary_entry = jp_entry
         else:
-            primary_entry = ctk.CTkEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
+            primary_entry = AutoWrapTextEntry(row_frame, font=FONT_EDITOR, fg_color="transparent", border_width=0, text_color=TEXT_MAIN, height=34)
             primary_entry.grid(row=0, column=1, padx=5, pady=(RUBY_STRIP, 1), sticky="ew")
             primary_entry.insert(0, vi_text if show_vi else jp_text)
             if show_vi:

@@ -169,7 +169,7 @@ class TestDrilldownMenus(unittest.TestCase):
         self.assertIn("Dịch lại trang này", actions)
         # gemini-2.5-pro has supports_thinking=False so Thinking Level drilldown is omitted
         drilldowns = [e for e in entries if isinstance(e, MenuDrilldown)]
-        self.assertEqual([d.label for d in drilldowns], ["Model dịch"])
+        self.assertEqual([d.label for d in drilldowns], ["Model dịch", "Hậu tố tiếng Nhật"])
         self.assertEqual(drilldowns[0].value_hint, "gemini-2.5-pro")
         self.assertEqual(captured["below"], host.btn_translate_menu)
 

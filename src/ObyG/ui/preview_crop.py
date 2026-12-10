@@ -135,6 +135,7 @@ class PreviewCropMixin:
         self.img_canvas.bind("<Shift-ButtonPress-1>", self._on_canvas_shift_press)
         self.img_canvas.bind("<B1-Motion>", self._on_canvas_primary_motion)
         self.img_canvas.bind("<ButtonRelease-1>", self._on_canvas_primary_release)
+        self.img_canvas.bind("<ButtonPress-3>", self._on_canvas_right_press)
         # Wheel zooms at the cursor, touchpad pinch (Ctrl+wheel) zooms, two-finger scroll and middle-drag pan.
         self.img_canvas.bind("<MouseWheel>", self._on_canvas_wheel)
         self.img_canvas.bind("<ButtonPress-2>", self._on_canvas_pan_start)
@@ -688,6 +689,16 @@ class PreviewCropMixin:
                 self.img_canvas.delete(self.crop_rect_id)
             except (tk.TclError, AttributeError):
                 pass
+        for item in self.__dict__.get("pending_crop_items", []) or []:
+            if hasattr(self, "img_canvas"):
+                for key in ("rect_id", "badge_bg_id", "badge_text_id"):
+                    cid = item.get(key)
+                    if cid is not None:
+                        try:
+                            self.img_canvas.delete(cid)
+                        except (tk.TclError, AttributeError):
+                            pass
+        self.pending_crop_items = []
         self.crop_rect_id = None
         self.crop_start_xy = None
         self.pending_crop_canvas_rect = None
@@ -702,6 +713,7 @@ class PreviewCropMixin:
         try:
             self.bind("<Return>", self._on_crop_confirm_return)
             self.bind("<Escape>", self._on_crop_cancel_escape)
+            self.bind("<BackSpace>", self._on_crop_remove_last)
         except (tk.TclError, AttributeError):
             pass
 
@@ -709,20 +721,120 @@ class PreviewCropMixin:
         try:
             self.unbind("<Return>")
             self.unbind("<Escape>")
+            self.unbind("<BackSpace>")
         except (tk.TclError, AttributeError):
             pass
 
     def _on_crop_confirm_return(self, event=None):
-        if getattr(self, "pending_crop_canvas_rect", None) is not None and self.is_edit_mode:
+        items = self.__dict__.get("pending_crop_items") or []
+        if (items or getattr(self, "pending_crop_canvas_rect", None) is not None) and self.is_edit_mode:
             self.confirm_crop_ocr()
             return "break"
         return None
 
     def _on_crop_cancel_escape(self, event=None):
-        if getattr(self, "pending_crop_canvas_rect", None) is not None or getattr(self, "is_crop_mode", False):
+        items = self.__dict__.get("pending_crop_items") or []
+        if items or getattr(self, "pending_crop_canvas_rect", None) is not None or getattr(self, "is_crop_mode", False):
             self.cancel_crop_selection()
             return "break"
         return None
+
+    def _on_crop_remove_last(self, event=None):
+        items = self.__dict__.get("pending_crop_items") or []
+        if not items or not getattr(self, "is_crop_mode", False):
+            return None
+        self.remove_pending_crop_at(len(items) - 1)
+        return "break"
+
+    def _on_canvas_right_press(self, event) -> None:
+        if not getattr(self, "is_edit_mode", False) or not getattr(self, "is_crop_mode", False):
+            return
+        items = self.__dict__.get("pending_crop_items") or []
+        if not items or not hasattr(self, "img_canvas"):
+            return
+        cx = self.img_canvas.canvasx(event.x)
+        cy = self.img_canvas.canvasy(event.y)
+        for idx in range(len(items) - 1, -1, -1):
+            x0, y0, x1, y1 = items[idx]["canvas_rect"]
+            left, right = min(x0, x1), max(x0, x1)
+            top, bottom = min(y0, y1), max(y0, y1)
+            if left <= cx <= right and top <= cy <= bottom:
+                self.remove_pending_crop_at(idx)
+                return
+
+    def remove_pending_crop_at(self, index: int) -> None:
+        items = self.__dict__.get("pending_crop_items")
+        if not items or not (0 <= index < len(items)):
+            return
+        removed = items.pop(index)
+        if hasattr(self, "img_canvas"):
+            for key in ("rect_id", "badge_bg_id", "badge_text_id"):
+                cid = removed.get(key)
+                if cid is not None:
+                    try:
+                        self.img_canvas.delete(cid)
+                    except (tk.TclError, AttributeError):
+                        pass
+        self._renumber_pending_crops()
+        self._sync_crop_confirm_bar()
+
+    def _draw_crop_badge(self, rect: tuple[float, float, float, float], number: int) -> tuple[int, int]:
+        x0, y0, x1, y1 = rect
+        left = min(x0, x1)
+        top = min(y0, y1)
+        bg = self.img_canvas.create_rectangle(
+            left,
+            max(0.0, top - 20),
+            left + 22,
+            top,
+            fill=resolve_color(BTN_PRIMARY),
+            outline="",
+        )
+        txt = self.img_canvas.create_text(
+            left + 11,
+            max(10.0, top - 10),
+            text=str(number),
+            fill=resolve_color(TEXT_ON_ACCENT),
+            font=(FONT_FAMILY_UI, 10, "bold"),
+        )
+        return bg, txt
+
+    def _renumber_pending_crops(self) -> None:
+        items = self.__dict__.get("pending_crop_items") or []
+        for idx, item in enumerate(items, start=1):
+            txt_id = item.get("badge_text_id")
+            if txt_id is not None and hasattr(self, "img_canvas"):
+                try:
+                    self.img_canvas.itemconfigure(txt_id, text=str(idx))
+                except (tk.TclError, AttributeError):
+                    pass
+
+    def _sync_crop_confirm_bar(self) -> None:
+        items = self.__dict__.get("pending_crop_items") or []
+        self.pending_crop_canvas_rect = items[-1]["canvas_rect"] if items else None
+        count = len(items)
+        if count <= 0:
+            if hasattr(self, "frame_crop_confirm"):
+                try:
+                    self.frame_crop_confirm.pack_forget()
+                except (tk.TclError, AttributeError):
+                    pass
+            self._unbind_crop_confirm_keys()
+            return
+        if hasattr(self, "lbl_crop_confirm"):
+            self.lbl_crop_confirm.configure(
+                text=f"Đã chọn {count} vùng" if count > 1 else "Vùng đã chọn"
+            )
+        if hasattr(self, "btn_confirm_crop"):
+            self.btn_confirm_crop.configure(
+                text=f"OCR {count} vùng" if count > 1 else "OCR vùng này"
+            )
+        if hasattr(self, "frame_crop_confirm") and hasattr(self, "canvas_frame"):
+            try:
+                self.frame_crop_confirm.pack(fill="x", padx=15, pady=(0, 12), after=self.canvas_frame)
+            except (tk.TclError, AttributeError):
+                pass
+        self._bind_crop_confirm_keys()
 
     def toggle_crop_mode(self) -> None:
         if not self.is_edit_mode or self.is_reocr_running or not self.image_files:
@@ -761,7 +873,12 @@ class PreviewCropMixin:
     def _on_canvas_crop_press(self, event) -> None:
         if not self.is_edit_mode or not self.is_crop_mode or self.is_reocr_running or not self.image_files:
             return
-        self._clear_pending_crop_ui()
+        if getattr(self, "crop_rect_id", None) is not None and hasattr(self, "img_canvas"):
+            try:
+                self.img_canvas.delete(self.crop_rect_id)
+            except (tk.TclError, AttributeError):
+                pass
+        self.crop_rect_id = None
         cx = self.img_canvas.canvasx(event.x)
         cy = self.img_canvas.canvasy(event.y)
         self.crop_start_xy = (cx, cy)
@@ -783,7 +900,9 @@ class PreviewCropMixin:
         x0, y0 = self.crop_start_xy
         cx = self.img_canvas.canvasx(event.x)
         cy = self.img_canvas.canvasy(event.y)
+        rect_id = self.crop_rect_id
         self.crop_start_xy = None
+        self.crop_rect_id = None
         rect = (x0, y0, cx, cy)
         meta = getattr(self, "preview_meta", {}) or {}
         crop_box = map_canvas_rect_to_image_box(
@@ -793,26 +912,49 @@ class PreviewCropMixin:
             meta.get("orig_size", (0, 0)),
         )
         if crop_box is None:
-            self._clear_pending_crop_ui()
+            try:
+                self.img_canvas.delete(rect_id)
+            except (tk.TclError, AttributeError):
+                pass
             return
-        self.pending_crop_canvas_rect = rect
-        self.frame_crop_confirm.pack(fill="x", padx=15, pady=(0, 12), after=self.canvas_frame)
-        self._bind_crop_confirm_keys()
+        if "pending_crop_items" not in self.__dict__ or self.pending_crop_items is None:
+            self.pending_crop_items = []
+        number = len(self.pending_crop_items) + 1
+        badge_bg_id, badge_text_id = self._draw_crop_badge(rect, number)
+        self.pending_crop_items.append(
+            {
+                "canvas_rect": rect,
+                "rect_id": rect_id,
+                "badge_bg_id": badge_bg_id,
+                "badge_text_id": badge_text_id,
+            }
+        )
+        self._sync_crop_confirm_bar()
 
     def cancel_crop_selection(self) -> None:
         self._exit_crop_mode()
 
     def confirm_crop_ocr(self) -> None:
-        if not self.is_edit_mode or self.is_reocr_running or self.pending_crop_canvas_rect is None:
+        if not self.is_edit_mode or self.is_reocr_running:
+            return
+        items = self.__dict__.get("pending_crop_items") or []
+        rects = [it["canvas_rect"] for it in items] if items else (
+            [self.pending_crop_canvas_rect] if getattr(self, "pending_crop_canvas_rect", None) is not None else []
+        )
+        if not rects:
             return
         meta = getattr(self, "preview_meta", {}) or {}
-        crop_box = map_canvas_rect_to_image_box(
-            self.pending_crop_canvas_rect,
-            meta.get("offset", (0, 0)),
-            meta.get("displayed_size", (0, 0)),
-            meta.get("orig_size", (0, 0)),
-        )
-        if crop_box is None:
+        crop_boxes: list[tuple[int, int, int, int]] = []
+        for rect in rects:
+            crop_box = map_canvas_rect_to_image_box(
+                rect,
+                meta.get("offset", (0, 0)),
+                meta.get("displayed_size", (0, 0)),
+                meta.get("orig_size", (0, 0)),
+            )
+            if crop_box is not None:
+                crop_boxes.append(crop_box)
+        if not crop_boxes:
             self._exit_crop_mode()
             return
-        self._run_single_page_ocr_worker(self.current_img_index, crop_box=crop_box)
+        self._run_single_page_ocr_worker(self.current_img_index, crop_box=crop_boxes[0], crop_boxes=crop_boxes)

@@ -29,6 +29,25 @@ READING_SIZE = 10
 SELECTION_FILL = RUBY_SELECTION_FILL
 
 
+def wrap_ruby_units(
+    units: list[tuple[float, float, str, str]],
+    max_width: float,
+) -> list[tuple[int, float, float, str, str]]:
+    """Wrap placed ruby units (x, width, chunk, ruby) across visual lines within max_width."""
+    if max_width <= 0:
+        return [(0, x, w, chunk, ruby) for x, w, chunk, ruby in units]
+    wrapped: list[tuple[int, float, float, str, str]] = []
+    line_idx = 0
+    cur_x = 0.0
+    for _x, w, chunk, ruby in units:
+        if cur_x > 0.0 and cur_x + w > max_width:
+            line_idx += 1
+            cur_x = 0.0
+        wrapped.append((line_idx, cur_x, w, chunk, ruby))
+        cur_x += w
+    return wrapped
+
+
 def selected_text(units: list, first: int, last: int, furigana: bool = True) -> str:
     """Text of units first..last (either order); each unit is (row, box, base, reading), one line per row."""
     rows: dict[int, list] = {}
@@ -298,19 +317,25 @@ class RubyViewMixin:
             jp_clip_left = frame.winfo_x() + jp_entry.winfo_x() + inner.winfo_x()
             jp_clip_right = jp_clip_left + inner.winfo_width()
             self._ruby_jp_clips[index] = (jp_clip_left, jp_clip_right)
-            left = jp_clip_left + 1 - measure(plain[:inner.index("@0")])
-            middle = top + jp_entry.winfo_y() + inner.winfo_y() + inner.winfo_height() / 2
-            half = int(canvas.tk.call("font", "metrics", base, "-linespace")) / 2
-            for x, unit_width, chunk, ruby in place_units(text, measure):
-                u_left = left + x
+            avail_jp_w = max(0.0, jp_clip_right - jp_clip_left - 2)
+            base_line_h = int(canvas.tk.call("font", "metrics", base, "-linespace"))
+            ruby_line_h = int(canvas.tk.call("font", "metrics", reading_font, "-linespace"))
+            line_step = max(base_line_h + ruby_line_h, int(round(base_line_h * 1.4)))
+            half = base_line_h / 2
+            first_middle = top + jp_entry.winfo_y() + inner.winfo_y() + half + ruby_line_h * 0.65
+            placed = place_units(text, measure)
+            for line_idx, local_x, unit_width, chunk, ruby in wrap_ruby_units(placed, avail_jp_w):
+                u_left = jp_clip_left + 1 + local_x
                 u_right = u_left + unit_width
-                if u_right > jp_clip_left and u_left < jp_clip_right:
-                    canvas.create_text(u_left, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
-                    if ruby:
-                        canvas.create_text(
-                            u_left + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
-                            fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
-                self._ruby_units.append((index, (u_left, top, u_right, bottom), chunk, ruby))
+                middle = first_middle + line_idx * line_step
+                u_top = middle - half - ruby_line_h
+                u_bottom = middle + half
+                canvas.create_text(u_left, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
+                if ruby:
+                    canvas.create_text(
+                        u_left + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
+                        fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
+                self._ruby_units.append((index, (u_left, u_top, u_right, u_bottom), chunk, ruby))
 
             if vi_entry is not None and vi_entry is not jp_entry:
                 vi_inner = vi_entry._entry
@@ -321,29 +346,23 @@ class RubyViewMixin:
                 self._ruby_vi_boxes.append((index, (vi_clip_left, vi_top, vi_clip_right, vi_bottom)))
                 vi_text = str(item.get("vi_text", ""))
                 vi_font = vi_inner.cget("font")
-                vi_measure = lambda s, font=vi_font: int(canvas.tk.call("font", "measure", font, s))
-                avail_w = max(0.0, vi_clip_right - vi_clip_left - 1)
+                avail_w = max(40.0, vi_clip_right - vi_clip_left - 2)
                 if vi_text:
-                    try:
-                        vi_start = vi_inner.index("@0")
-                    except (tk.TclError, AttributeError):
-                        vi_start = 0
-                    vi_display = _clip_text_to_width(vi_text[vi_start:], avail_w, vi_measure)
+                    vi_display = vi_text
                     try:
                         vi_fill = vi_inner.cget("fg") or resolve_color(TEXT_MAIN)
                     except (tk.TclError, AttributeError):
                         vi_fill = resolve_color(TEXT_MAIN)
                 elif self.__dict__.get("translation_view_mode") == "interleaved":
-                    vi_display = _clip_text_to_width("Bản dịch tiếng Việt...", avail_w, vi_measure)
+                    vi_display = "Bản dịch tiếng Việt..."
                     vi_fill = resolve_color(TEXT_MUTED)
                 else:
                     vi_display = ""
                     vi_fill = resolve_color(TEXT_MAIN)
                 if vi_display:
-                    vi_middle = vi_top + vi_inner.winfo_y() + vi_inner.winfo_height() / 2
                     canvas.create_text(
-                        vi_clip_left + 1, vi_middle, text=vi_display, anchor="w",
-                        fill=vi_fill, font=vi_font, tags="rubyvi",
+                        vi_clip_left + 1, vi_top + vi_inner.winfo_y() + 4, text=vi_display, anchor="nw",
+                        width=avail_w, fill=vi_fill, font=vi_font, tags="rubyvi",
                     )
 
             self._ruby_rows.append((top, bottom))

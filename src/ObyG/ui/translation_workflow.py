@@ -5,27 +5,43 @@ from __future__ import annotations
 import copy
 import threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Sequence
 
+import customtkinter as ctk
+
 from ObyG.core.config import (
+    DEFAULT_HONORIFICS_MODE,
+    HONORIFICS_LABELS,
+    HONORIFICS_MODES,
     PROMPT_MODE_MANGA_VI,
     THINKING_OPTIONS,
     TRANSLATION_MODE_AFTER,
     TRANSLATION_MODE_BEFORE,
     TRANSLATION_MODE_NONE,
+    normalize_honorifics_mode,
     normalize_prompt_mode,
     normalize_translation_mode,
     save_checkpoint,
 )
 from ObyG.core.gemini_client import create_genai_client
 from ObyG.core.image_utils import build_page_checkpoint_keys
-from ObyG.core.translator import TranslationResult, translate_chapter
+from ObyG.core.translator import TranslationResult, load_context_text_file, translate_chapter
 from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
+    BG_INPUT,
+    BG_PANEL,
+    BORDER,
     BTN_HOVER,
     BTN_IDLE,
     BTN_PRIMARY,
+    BTN_PR_HOVER,
+    CORNER,
+    CORNER_PANEL,
+    FONT_BODY,
+    FONT_BUTTON,
+    FONT_CAPTION,
+    FONT_TITLE,
     LOG_COLOR_ERROR,
     TEXT_MAIN,
     TEXT_MUTED,
@@ -132,6 +148,19 @@ class TranslationWorkflowMixin:
                 )
 
         def _worker() -> None:
+            honorifics_mode = self._get_honorifics_mode()
+            custom_context = self._get_active_translation_context()
+
+            def _on_status(msg: str) -> None:
+                self.after(
+                    0,
+                    lambda m=msg: (
+                        self.lbl_status_main.configure(text=m, text_color=TEXT_MAIN)
+                        if hasattr(self, "lbl_status_main")
+                        else None
+                    ),
+                )
+
             try:
                 client = create_genai_client(api_key, api_mode=api_mode)
                 result = translate_chapter(
@@ -144,6 +173,10 @@ class TranslationWorkflowMixin:
                     cancel_event=cancel_event,
                     on_chunk_progress=_on_chunk_progress,
                     api_key=api_key,
+                    honorifics_mode=honorifics_mode,
+                    custom_context=custom_context,
+                    enable_global_brief=True,
+                    on_status=_on_status,
                 )
             except Exception as exc:
                 result = TranslationResult(error_message=str(exc))
@@ -227,6 +260,170 @@ class TranslationWorkflowMixin:
     # ================================
     # EDIT MODE TRANSLATE CONTROLS
     # ================================
+    def _get_honorifics_mode(self) -> str:
+        combo = self.__dict__.get("combo_honorifics")
+        if combo is not None:
+            return normalize_honorifics_mode(combo.get())
+        return normalize_honorifics_mode(getattr(self, "translation_honorifics", DEFAULT_HONORIFICS_MODE))
+
+    def _set_honorifics_mode(self, mode: str) -> None:
+        normalized = normalize_honorifics_mode(mode)
+        self.translation_honorifics = normalized
+        combo = self.__dict__.get("combo_honorifics")
+        if combo is not None:
+            try:
+                combo.set(HONORIFICS_LABELS[normalized])
+            except (tk.TclError, AttributeError):
+                pass
+        if hasattr(self, "save_settings"):
+            self.save_settings()
+
+    def _get_active_translation_context(self) -> str:
+        if not bool(getattr(self, "translation_context_enabled", False)):
+            return ""
+        return str(getattr(self, "translation_context_text", "") or "").strip()
+
+    def _refresh_translation_context_button(self) -> None:
+        btn = self.__dict__.get("btn_translation_context")
+        if btn is None:
+            return
+        active = bool(getattr(self, "translation_context_enabled", False)) and bool(
+            str(getattr(self, "translation_context_text", "") or "").strip()
+        )
+        try:
+            btn.configure(text="Context dịch (Bật)" if active else "Context dịch...")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_translation_context_dialog(self) -> None:
+        """Open modal dialog for editing or loading (.txt/.md) custom translation context."""
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Context bổ sung khi dịch")
+        dialog.geometry("540x430")
+        dialog.minsize(420, 340)
+        try:
+            dialog.transient(self)
+            dialog.grab_set()
+        except tk.TclError:
+            pass
+
+        container = ctk.CTkFrame(dialog, fg_color=BG_PANEL, corner_radius=CORNER_PANEL)
+        container.pack(fill="both", expand=True, padx=12, pady=12)
+
+        enabled_var = tk.BooleanVar(value=bool(getattr(self, "translation_context_enabled", False)))
+        chk_enable = ctk.CTkCheckBox(
+            container,
+            text="Bật gửi Context bổ sung khi dịch",
+            variable=enabled_var,
+            font=FONT_TITLE,
+            text_color=TEXT_MAIN,
+        )
+        chk_enable.pack(anchor="w", padx=12, pady=(12, 6))
+
+        lbl_hint = ctk.CTkLabel(
+            container,
+            text="Nhập tên nhân vật, cách xưng hô, thuật ngữ, giọng văn hoặc nạp từ file .txt / .md:",
+            font=FONT_CAPTION,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        lbl_hint.pack(fill="x", padx=12, pady=(0, 6))
+
+        textbox = ctk.CTkTextbox(
+            container,
+            font=FONT_BODY,
+            fg_color=BG_INPUT,
+            text_color=TEXT_MAIN,
+            border_width=1,
+            border_color=BORDER,
+            wrap="word",
+        )
+        textbox.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        existing = str(getattr(self, "translation_context_text", "") or "")
+        if existing:
+            textbox.insert("1.0", existing)
+
+        btn_row = ctk.CTkFrame(container, fg_color="transparent")
+        btn_row.pack(fill="x", padx=12, pady=(0, 12))
+
+        def _on_load_file() -> None:
+            file_path = filedialog.askopenfilename(
+                parent=dialog,
+                title="Chọn file Context (.txt / .md)",
+                filetypes=[("Text / Markdown", "*.txt *.md"), ("All files", "*.*")],
+            )
+            if not file_path:
+                return
+            try:
+                content = load_context_text_file(file_path)
+            except ValueError as exc:
+                messagebox.showerror("Lỗi đọc file Context", str(exc), parent=dialog)
+                return
+            textbox.delete("1.0", "end")
+            textbox.insert("1.0", content)
+            enabled_var.set(True)
+
+        def _on_clear() -> None:
+            textbox.delete("1.0", "end")
+
+        def _on_save() -> None:
+            self.translation_context_enabled = bool(enabled_var.get())
+            self.translation_context_text = textbox.get("1.0", "end").strip()
+            self._refresh_translation_context_button()
+            if hasattr(self, "save_settings"):
+                self.save_settings()
+            dialog.destroy()
+
+        ctk.CTkButton(
+            btn_row,
+            text="Nạp từ file (.txt / .md)",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=_on_load_file,
+        ).pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Xóa nhanh",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=_on_clear,
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btn_row,
+            text="Lưu",
+            width=76,
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_PRIMARY,
+            hover_color=BTN_PR_HOVER,
+            text_color=TEXT_ON_ACCENT,
+            font=FONT_BUTTON,
+            command=_on_save,
+        ).pack(side="right", padx=(6, 0))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Hủy",
+            width=68,
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=dialog.destroy,
+        ).pack(side="right")
+
     def _set_translate_overrides(self, model_name: str | None, thinking_level: str | None) -> None:
         self.translate_model_override = model_name
         self.translate_thinking_override = thinking_level
@@ -287,6 +484,31 @@ class TranslationWorkflowMixin:
                     items=think_items,
                 )
             )
+
+        active_hon = self._get_honorifics_mode()
+        hon_items = [
+            MenuAction(
+                label=HONORIFICS_LABELS[m],
+                checked=(active_hon == m),
+                command=lambda mode=m: self._set_honorifics_mode(mode),
+            )
+            for m in HONORIFICS_MODES
+        ]
+        entries.extend(
+            [
+                MenuDrilldown(
+                    label="Hậu tố tiếng Nhật",
+                    value_hint=HONORIFICS_LABELS[active_hon],
+                    title="Chọn xử lý hậu tố tiếng Nhật",
+                    items=hon_items,
+                ),
+                MenuAction(
+                    label="Context bổ sung...",
+                    checked=bool(self._get_active_translation_context()),
+                    command=self.open_translation_context_dialog,
+                ),
+            ]
+        )
 
         menu = ModernPopupMenu(self, entries, min_width=250, trigger_widget=getattr(self, "btn_translate_menu", None))
         if event is not None:
@@ -372,6 +594,19 @@ class TranslationWorkflowMixin:
         snapshot_results = copy.deepcopy(self.ocr_results)
 
         def _worker() -> None:
+            honorifics_mode = self._get_honorifics_mode()
+            custom_context = self._get_active_translation_context()
+
+            def _on_status(msg: str) -> None:
+                self.after(
+                    0,
+                    lambda m=msg: (
+                        self.lbl_reocr_status.configure(text=m)
+                        if hasattr(self, "lbl_reocr_status")
+                        else None
+                    ),
+                )
+
             try:
                 client = create_genai_client(api_key, api_mode=api_mode)
                 result = translate_chapter(
@@ -383,6 +618,10 @@ class TranslationWorkflowMixin:
                     target_pages=target_pages,
                     cancel_event=cancel_event,
                     api_key=api_key,
+                    honorifics_mode=honorifics_mode,
+                    custom_context=custom_context,
+                    enable_global_brief=True,
+                    on_status=_on_status,
                 )
             except Exception as exc:
                 result = TranslationResult(error_message=str(exc))

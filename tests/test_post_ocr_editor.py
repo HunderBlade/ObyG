@@ -284,8 +284,9 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
     def test_obyg_wires_default_select_and_arrow_bindings(self) -> None:
         src = (ROOT / "src" / "ObyG" / "ui" / "editor_panel.py").read_text(encoding="utf-8")
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
-        self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
-        self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)
+        self.assertIn('entry.bind("<Up>", lambda e, ent=entry: self._handle_vertical_arrow(ent, -1))', src)
+        self.assertIn('entry.bind("<Down>", lambda e, ent=entry: self._handle_vertical_arrow(ent, 1))', src)
+        self.assertIn("self.navigate_edit_row(delta)", src)
         self.assertIn("self._pick_row(source_idx)", src)
         self.assertIn("self.select_row(idx, cursor_to_start=False)", src)
         self.assertIn("self._scroll_row_into_view(index)", src)

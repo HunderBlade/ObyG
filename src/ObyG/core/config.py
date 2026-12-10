@@ -66,6 +66,15 @@ TRANSLATION_MODE_LABELS = {
     TRANSLATION_MODE_BEFORE: "Dịch trước",
 }
 TRANSLATION_MODE_BY_LABEL = {label: key for key, label in TRANSLATION_MODE_LABELS.items()}
+HONORIFICS_DROP = "drop"
+HONORIFICS_KEEP = "keep"
+HONORIFICS_MODES = (HONORIFICS_DROP, HONORIFICS_KEEP)
+DEFAULT_HONORIFICS_MODE = HONORIFICS_DROP
+HONORIFICS_LABELS = {
+    HONORIFICS_DROP: "Bỏ hậu tố (Việt hóa)",
+    HONORIFICS_KEEP: "Giữ hậu tố (-san, -kun...)",
+}
+HONORIFICS_BY_LABEL = {label: key for key, label in HONORIFICS_LABELS.items()}
 THREAD_OPTIONS = tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1))
 DEFAULT_REQUEST_DELAY_SEC = 5.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
@@ -113,6 +122,9 @@ class AppConfig:
     theme: str = DEFAULT_THEME
     translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
     translation_mode: str = DEFAULT_TRANSLATION_MODE
+    translation_honorifics: str = DEFAULT_HONORIFICS_MODE
+    translation_context_enabled: bool = False
+    translation_context_text: str = ""
     rpm_overrides: dict[str, int] = field(default_factory=dict)
 
 
@@ -223,6 +235,24 @@ def normalize_translation_mode(value: Any) -> str:
     return DEFAULT_TRANSLATION_MODE
 
 
+def normalize_honorifics_mode(value: Any) -> str:
+    """Return a valid honorifics mode ('drop' or 'keep') from a key or display label."""
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in HONORIFICS_MODES:
+            return candidate
+        if candidate in HONORIFICS_BY_LABEL:
+            return HONORIFICS_BY_LABEL[candidate]
+        lowered = candidate.lower()
+        if lowered in HONORIFICS_MODES:
+            return lowered
+        if lowered in ("giữ hậu tố", "giữ hậu tố (-san, -kun...)"):
+            return HONORIFICS_KEEP
+        if lowered in ("bỏ hậu tố", "bỏ hậu tố (việt hóa)"):
+            return HONORIFICS_DROP
+    return DEFAULT_HONORIFICS_MODE
+
+
 def normalize_num_threads(value: Any) -> int:
     """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
     if isinstance(value, bool):
@@ -305,6 +335,9 @@ def load_config(
         theme=normalize_theme(data.get("theme")),
         translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
         translation_mode=normalize_translation_mode(data.get("translation_mode")),
+        translation_honorifics=normalize_honorifics_mode(data.get("translation_honorifics")),
+        translation_context_enabled=data.get("translation_context_enabled") is True,
+        translation_context_text=data.get("translation_context_text") if isinstance(data.get("translation_context_text"), str) else "",
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
     )
 
@@ -343,6 +376,9 @@ def save_config(
         "theme": normalize_theme(config.theme),
         "translation_view_mode": normalize_translation_view_mode(config.translation_view_mode),
         "translation_mode": normalize_translation_mode(config.translation_mode),
+        "translation_honorifics": normalize_honorifics_mode(config.translation_honorifics),
+        "translation_context_enabled": bool(config.translation_context_enabled),
+        "translation_context_text": config.translation_context_text if isinstance(config.translation_context_text, str) else "",
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
     }
     try:

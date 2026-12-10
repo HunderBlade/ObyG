@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
 import re
 import threading
 from typing import Any, Callable, Sequence
@@ -12,6 +13,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from ObyG.core.api_errors import classify_api_error
+from ObyG.core.config import DEFAULT_HONORIFICS_MODE, HONORIFICS_KEEP, normalize_honorifics_mode
 from ObyG.core.error_log import log_api_error
 from ObyG.core.gemini_client import (
     _sanitize_error_message,
@@ -27,16 +29,75 @@ TRANSLATION_CONTEXT_TAIL_LINES = 15
 MANGA_TRANSLATION_PROMPT = r"""Bạn là dịch giả manga chuyên nghiệp, dịch từ tiếng Nhật sang tiếng Việt tự nhiên, giàu cảm xúc và đúng ngữ cảnh truyện tranh.
 
 QUY TẮC BẮT BUỘC:
-1. Giữ nguyên mạch truyện, cách xưng hô (tôi/tao/cậu/anh/em/ngài/hắn...) và giọng điệu nhân vật xuyên suốt các trang.
-2. Ánh xạ CHÍNH XÁC 1-1 theo từng trang và từng dòng:
+1. ĐỌC HIỂU TOÀN BỘ TRƯỚC KHI DỊCH: Đọc lướt toàn bộ các trang/dòng được cung cấp (cùng tài liệu tham chiếu/ngữ cảnh nếu có) từ đầu đến cuối để nắm rõ cốt truyện, mối quan hệ nhân vật, cách xưng hô và giọng điệu trước khi bắt đầu dịch bất kỳ dòng nào.
+2. Giữ nguyên mạch truyện, cách xưng hô (tôi/tao/cậu/anh/em/ngài/hắn...) và giọng điệu nhân vật xuyên suốt các trang.
+3. Ánh xạ CHÍNH XÁC 1-1 theo từng trang và từng dòng:
    - Mỗi trang trong đầu vào có `page_index` và danh sách `lines` gồm N dòng.
    - Đầu ra PHẢI trả về đúng `page_index` đó và danh sách `lines` có ĐÚNG N chuỗi tiếng Việt tương ứng 1-1 theo đúng thứ tự.
    - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.
-3. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).
-4. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại manga.
-5. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng (ví dụ: `[SFX] ドゴォォン` -> `[SFX] RẦM`). Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.
-6. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
+4. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).
+5. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại manga.
+6. DẤU CUỐI CÂU: Mọi câu lời thoại hoặc tường thuật kết thúc câu bình thường PHẢI kết thúc bằng dấu chấm `.` nếu chưa có dấu kết câu. Giữ nguyên các câu đã kết thúc bằng `?`, `!`, `...`, `…` (hoặc `?!`, `!?`). KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...` hoặc tên riêng, biển hiệu, tiêu đề ngắn.
+7. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng (ví dụ: `[SFX] ドゴォォン` -> `[SFX] RẦM`). Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.
+8. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
 """
+
+GLOBAL_CONTEXT_SUMMARY_PROMPT = r"""Bạn là biên tập viên manga chuyên nghiệp. Hãy đọc toàn bộ nội dung tiếng Nhật của tập/chương dưới đây và tóm tắt ngắn gọn bằng tiếng Việt (tối đa ~400 từ) để làm kim chỉ nam cho người dịch:
+1. Bối cảnh & mạch truyện chính từ đầu đến cuối.
+2. Danh sách nhân vật xuất hiện, giới tính/vai trò và quy tắc xưng hô nhất quán giữa các nhân vật.
+3. Thuật ngữ riêng, tên địa danh/kỹ năng và giọng văn chủ đạo.
+Chỉ trả về văn bản tóm tắt thuần, không dùng JSON."""
+
+
+def build_translation_system_prompt(
+    honorifics_mode: str = DEFAULT_HONORIFICS_MODE,
+    custom_context: str = "",
+    global_brief: str = "",
+) -> str:
+    """Build the system instruction for manga translation with honorifics & context."""
+    parts = [MANGA_TRANSLATION_PROMPT.strip()]
+    mode = normalize_honorifics_mode(honorifics_mode)
+    if mode == HONORIFICS_KEEP:
+        parts.append(
+            "QUY TẮC HẬU TỐ TIẾNG NHẬT: GIỮ NGUYÊN hậu tố kính ngữ/xưng hô tiếng Nhật gắn sau tên nhân vật "
+            "(-san, -kun, -chan, -sama, -sensei, -senpai, -kouhai...) dưới dạng La-tinh (ví dụ: Tanaka-san, Sato-kun)."
+        )
+    else:
+        parts.append(
+            "QUY TẮC HẬU TỐ TIẾNG NHẬT: BỎ các hậu tố tiếng Nhật (-san, -kun, -chan, -sama, -sensei, -senpai...) "
+            "và Việt hóa tự nhiên theo ngữ cảnh/quan hệ nhân vật (anh, chị, cậu, bạn, thầy, cô, ngài...)."
+        )
+    cleaned_custom = (custom_context or "").strip()
+    if cleaned_custom:
+        parts.append(
+            "CONTEXT BỔ SUNG DO NGƯỜI DÙNG CUNG CẤP (ưu tiên tuân thủ tên nhân vật, xưng hô, thuật ngữ và giọng văn):\n"
+            + cleaned_custom
+        )
+    cleaned_brief = (global_brief or "").strip()
+    if cleaned_brief:
+        parts.append(
+            "TÓM TẮT NGỮ CẢNH TOÀN BỘ FILE (đã đọc hết từ đầu đến cuối để thống nhất mạch truyện & xưng hô):\n"
+            + cleaned_brief
+        )
+    return "\n\n".join(parts)
+
+
+def load_context_text_file(path: Path) -> str:
+    """Load custom translation context from a UTF-8 .txt or .md file."""
+    target = Path(path)
+    try:
+        raw = target.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            raw = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"Không thể đọc file context '{target.name}': {exc}") from exc
+    except OSError as exc:
+        raise ValueError(f"Không thể mở file context '{target.name}': {exc}") from exc
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"File '{target.name}' đang rỗng.")
+    return cleaned
 
 
 class TranslatedPagePayload(BaseModel):
@@ -188,6 +249,42 @@ def _build_chunk_prompt_payload(
     return "\n\n".join(parts)
 
 
+def _summarize_full_chapter_context(
+    client: Any,
+    model: str,
+    thinking_level: str,
+    supports_thinking: bool,
+    ocr_results: dict[int, list[dict[str, Any]]],
+    all_pages: list[int],
+    custom_context: str = "",
+) -> str:
+    """Read all pages in the file once and produce a concise global context brief."""
+    pages_dump = [
+        {
+            "page_index": p,
+            "lines": [str(item.get("text", "")) for item in ocr_results.get(p, [])],
+        }
+        for p in all_pages
+    ]
+    prompt_parts: list[str] = []
+    if custom_context.strip():
+        prompt_parts.append("CONTEXT DO NGƯỜI DÙNG CUNG CẤP:\n" + custom_context.strip())
+    prompt_parts.append("TOÀN BỘ NỘI DUNG FILE:\n" + json.dumps({"pages": pages_dump}, ensure_ascii=False))
+    config_kwargs: dict[str, Any] = {
+        "system_instruction": GLOBAL_CONTEXT_SUMMARY_PROMPT,
+        "safety_settings": SAFETY_SETTINGS,
+    }
+    thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
+    if thinking_kwargs:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+    response = client.models.generate_content(
+        model=model,
+        contents="\n\n".join(prompt_parts),
+        config=types.GenerateContentConfig(**config_kwargs),
+    )
+    return (getattr(response, "text", None) or "").strip()
+
+
 def translate_chapter(
     client: Any,
     model: str,
@@ -198,6 +295,10 @@ def translate_chapter(
     cancel_event: threading.Event | None = None,
     on_chunk_progress: Callable[[int, int], None] | None = None,
     api_key: str = "",
+    honorifics_mode: str = DEFAULT_HONORIFICS_MODE,
+    custom_context: str = "",
+    enable_global_brief: bool = False,
+    on_status: Callable[[str], None] | None = None,
 ) -> TranslationResult:
     """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
     chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
@@ -210,6 +311,53 @@ def translate_chapter(
     mismatched_pages: dict[int, tuple[int, int]] = {}
     context_tail: list[tuple[str, str]] = []
     total_chunks = len(chunks)
+    global_brief = ""
+
+    if enable_global_brief and total_chunks > 1:
+        if cancel_event is not None and cancel_event.is_set():
+            for remaining in chunks:
+                failed_pages.update(remaining)
+            return TranslationResult(
+                translations=translations,
+                completed_pages=completed_pages,
+                failed_pages=failed_pages,
+                mismatched_pages=mismatched_pages,
+                cancelled=True,
+            )
+        if on_status is not None:
+            on_status("Đang đọc toàn bộ file để tổng hợp ngữ cảnh...")
+        all_non_empty = [p for ch in chunks for p in ch]
+        try:
+            global_brief = _summarize_full_chapter_context(
+                client=client,
+                model=model,
+                thinking_level=thinking_level,
+                supports_thinking=supports_thinking,
+                ocr_results=ocr_results,
+                all_pages=all_non_empty,
+                custom_context=custom_context,
+            )
+        except Exception as exc:
+            classified = classify_api_error(exc, api_key)
+            log_api_error(classified, model=model, page="translate-global-brief", api_key=api_key)
+            if is_fatal_api_error(exc):
+                for remaining in chunks:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                    error_message=format_friendly_api_error(exc, api_key),
+                )
+            global_brief = ""
+
+    system_instruction = build_translation_system_prompt(
+        honorifics_mode=honorifics_mode,
+        custom_context=custom_context,
+        global_brief=global_brief,
+    )
 
     for chunk_idx, chunk_pages in enumerate(chunks):
         if cancel_event is not None and cancel_event.is_set():
@@ -229,7 +377,7 @@ def translate_chapter(
         payload_text = _build_chunk_prompt_payload(ocr_results, chunk_pages, context_tail)
         try:
             config_kwargs: dict[str, Any] = {
-                "system_instruction": MANGA_TRANSLATION_PROMPT,
+                "system_instruction": system_instruction,
                 "response_mime_type": "application/json",
                 "response_schema": TranslationBatchResponse,
                 "safety_settings": SAFETY_SETTINGS,

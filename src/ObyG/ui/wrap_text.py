@@ -1,0 +1,378 @@
+"""Auto-wrapping single-line-data editor cell built on tk.Text for CustomTkinter."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from typing import Any
+
+import customtkinter as ctk
+
+from ObyG.ui.theme import TEXT_MAIN, TEXT_MUTED, resolve_color
+
+
+class _TextEntryAdapter:
+    """Expose tk.Entry-like methods on top of a single-paragraph tk.Text widget."""
+
+    def __init__(self, owner: AutoWrapTextEntry) -> None:
+        self._owner = owner
+
+    @property
+    def _t(self) -> tk.Text:
+        return self._owner._text
+
+    def _to_text_index(self, idx: Any) -> str:
+        if idx in (tk.END, "end"):
+            return "end-1c"
+        if idx in (tk.INSERT, "insert"):
+            return "insert"
+        if idx == tk.SEL_FIRST:
+            return "sel.first"
+        if idx == tk.SEL_LAST:
+            return "sel.last"
+        if isinstance(idx, int):
+            return f"1.{max(0, idx)}"
+        if isinstance(idx, str) and idx.startswith("@"):
+            return "1.0"
+        return str(idx)
+
+    def get(self) -> str:
+        return self._owner.get()
+
+    def index(self, idx: Any) -> int:
+        if self._owner._showing_placeholder:
+            return 0
+        if idx in (tk.END, "end"):
+            return len(self._owner.get())
+        if isinstance(idx, str) and idx.startswith("@"):
+            return 0
+        t_idx = self._to_text_index(idx)
+        try:
+            pos = self._t.index(t_idx)
+            _, col = pos.split(".")
+            return int(col)
+        except (tk.TclError, ValueError):
+            return 0
+
+    def icursor(self, pos: int) -> None:
+        if self._owner._showing_placeholder:
+            return
+        clamped = max(0, min(int(pos), len(self._owner.get())))
+        try:
+            self._t.mark_set(tk.INSERT, f"1.{clamped}")
+            self._t.see(tk.INSERT)
+        except tk.TclError:
+            pass
+
+    def selection_present(self) -> bool:
+        if self._owner._showing_placeholder:
+            return False
+        try:
+            return bool(self._t.tag_ranges(tk.SEL))
+        except tk.TclError:
+            return False
+
+    def selection_clear(self) -> None:
+        try:
+            self._t.tag_remove(tk.SEL, "1.0", tk.END)
+        except tk.TclError:
+            pass
+
+    def select_range(self, start: Any, end: Any) -> None:
+        if self._owner._showing_placeholder:
+            return
+        self.selection_clear()
+        try:
+            self._t.tag_add(tk.SEL, self._to_text_index(start), self._to_text_index(end))
+        except tk.TclError:
+            pass
+
+    def xview_moveto(self, _fraction: float) -> None:
+        return None
+
+    def insert(self, idx: Any, text: str) -> None:
+        self._owner.insert(idx, text)
+
+    def delete(self, first: Any, last: Any = None) -> None:
+        self._owner.delete(first, last)
+
+    def cget(self, option: str) -> Any:
+        if option == "fg":
+            return resolve_color(self._owner._text_color)
+        return self._t.cget(option)
+
+    def configure(self, **kwargs) -> None:
+        self._owner.configure(**kwargs)
+
+    def winfo_x(self) -> int:
+        return self._t.winfo_x()
+
+    def winfo_y(self) -> int:
+        return self._t.winfo_y()
+
+    def winfo_width(self) -> int:
+        return self._t.winfo_width()
+
+    def winfo_height(self) -> int:
+        return self._t.winfo_height()
+
+
+class AutoWrapTextEntry(ctk.CTkFrame):
+    """Word-wrapping text cell whose stored value is always single-line (no embedded newlines)."""
+
+    def __init__(
+        self,
+        master: Any,
+        font: tuple | None = None,
+        fg_color: Any = "transparent",
+        border_width: int = 0,
+        text_color: Any = TEXT_MAIN,
+        height: int = 34,
+        placeholder_text: str = "",
+        placeholder_text_color: Any = TEXT_MUTED,
+        **kwargs,
+    ) -> None:
+        super().__init__(master, fg_color=fg_color, border_width=border_width, corner_radius=0, **kwargs)
+        self._font = font
+        self._text_color = text_color
+        self._placeholder_text = placeholder_text or ""
+        self._placeholder_text_color = placeholder_text_color
+        self._min_height = max(24, int(height))
+        self._showing_placeholder = False
+        self._state = "normal"
+
+        resolved_fg = resolve_color(text_color)
+        self._text = tk.Text(
+            self,
+            wrap="word",
+            undo=False,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            height=1,
+            width=10,
+            font=font,
+            fg=resolved_fg,
+            insertbackground=resolved_fg,
+            insertwidth=2,
+            exportselection=True,
+            padx=2,
+            pady=5,
+        )
+        self._sync_bg_from_parent()
+        self._text.pack(fill="both", expand=True)
+        self._entry = _TextEntryAdapter(self)
+
+        self._text.bind("<FocusIn>", self._on_focus_in, add="+")
+        self._text.bind("<FocusOut>", self._on_focus_out, add="+")
+        self._text.bind("<KeyRelease>", lambda _e: self._sync_height(), add="+")
+        self._text.bind("<Configure>", lambda _e: self._sync_height(), add="+")
+        # Prevent tk.Text from inserting literal newlines via Return/KP_Enter.
+        self._text.bind("<Return>", lambda _e: "break")
+        self._text.bind("<KP_Enter>", lambda _e: "break")
+
+        if self._placeholder_text:
+            self._show_placeholder()
+        self._sync_height()
+
+    def _sync_bg_from_parent(self) -> None:
+        bg = None
+        try:
+            bg = self.master.cget("fg_color")
+        except (tk.TclError, AttributeError):
+            pass
+        if not bg or bg == "transparent":
+            try:
+                bg = self.master.winfo_toplevel().cget("fg_color")
+            except (tk.TclError, AttributeError):
+                bg = None
+        resolved_bg = resolve_color(bg) if bg and bg != "transparent" else None
+        if resolved_bg:
+            try:
+                self._text.configure(bg=resolved_bg)
+            except tk.TclError:
+                pass
+
+    def _set_appearance_mode(self, mode_string: str) -> None:
+        super()._set_appearance_mode(mode_string)
+        self._sync_bg_from_parent()
+        color = resolve_color(self._placeholder_text_color if self._showing_placeholder else self._text_color)
+        try:
+            self._text.configure(fg=color, insertbackground=resolve_color(self._text_color))
+        except tk.TclError:
+            pass
+
+    def _show_placeholder(self) -> None:
+        if not self._placeholder_text:
+            return
+        self._showing_placeholder = True
+        prev_state = self._state
+        try:
+            if prev_state == "disabled":
+                self._text.configure(state="normal")
+            self._text.delete("1.0", tk.END)
+            self._text.insert("1.0", self._placeholder_text)
+            self._text.configure(fg=resolve_color(self._placeholder_text_color))
+            if prev_state == "disabled":
+                self._text.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    def _hide_placeholder(self) -> None:
+        if not self._showing_placeholder:
+            return
+        self._showing_placeholder = False
+        prev_state = self._state
+        try:
+            if prev_state == "disabled":
+                self._text.configure(state="normal")
+            self._text.delete("1.0", tk.END)
+            self._text.configure(fg=resolve_color(self._text_color))
+            if prev_state == "disabled":
+                self._text.configure(state="disabled")
+        except tk.TclError:
+            pass
+
+    def _on_focus_in(self, _event=None) -> None:
+        if self._showing_placeholder:
+            self._hide_placeholder()
+            self._sync_height()
+
+    def _on_focus_out(self, _event=None) -> None:
+        if self._placeholder_text and not self.get():
+            self._show_placeholder()
+            self._sync_height()
+
+    def _sync_height(self) -> None:
+        try:
+            lines_info = self._text.count("1.0", "end", "displaylines")
+            display_lines = max(1, int(lines_info[0])) if lines_info else 1
+        except (tk.TclError, TypeError, ValueError, IndexError):
+            display_lines = 1
+        try:
+            self._text.configure(height=display_lines)
+        except tk.TclError:
+            pass
+
+    def get(self) -> str:
+        if self._showing_placeholder:
+            return ""
+        try:
+            raw = self._text.get("1.0", "end-1c")
+        except tk.TclError:
+            return ""
+        return raw.replace("\r", "").replace("\n", "")
+
+    def insert(self, index: Any, text: str) -> None:
+        cleaned = str(text or "").replace("\r", "").replace("\n", " ")
+        if self._showing_placeholder:
+            if not cleaned:
+                return
+            self._hide_placeholder()
+        t_idx = self._entry._to_text_index(index)
+        prev_state = self._state
+        try:
+            if prev_state == "disabled":
+                self._text.configure(state="normal")
+            self._text.insert(t_idx, cleaned)
+            if prev_state == "disabled":
+                self._text.configure(state="disabled")
+        except tk.TclError:
+            pass
+        self._sync_height()
+
+    def delete(self, first: Any, last: Any = None) -> None:
+        if self._showing_placeholder:
+            return
+        t_first = self._entry._to_text_index(first)
+        t_last = self._entry._to_text_index(last) if last is not None else None
+        prev_state = self._state
+        try:
+            if prev_state == "disabled":
+                self._text.configure(state="normal")
+            if t_last is None:
+                self._text.delete(t_first)
+            else:
+                self._text.delete(t_first, t_last)
+            if prev_state == "disabled":
+                self._text.configure(state="disabled")
+        except tk.TclError:
+            pass
+        if self._placeholder_text and not self.get():
+            try:
+                if self.focus_get() != self._text:
+                    self._show_placeholder()
+            except tk.TclError:
+                pass
+        self._sync_height()
+
+    def index(self, idx: Any) -> int:
+        return self._entry.index(idx)
+
+    def move_vertical(self, delta: int) -> bool:
+        """Move cursor 1 display line up (delta < 0) or down (delta > 0) inside this cell.
+
+        Returns True if cursor moved within the wrapped cell, False when already at the
+        top/bottom display line so caller can navigate to the adjacent row.
+        """
+        if delta == 0 or self._showing_placeholder:
+            return False
+        step = "-1 display lines" if delta < 0 else "+1 display lines"
+        try:
+            cur = self._text.index(tk.INSERT)
+            nxt = self._text.index(f"insert {step}")
+            if nxt == cur:
+                return False
+            self._text.tag_remove(tk.SEL, "1.0", tk.END)
+            self._text.mark_set(tk.INSERT, nxt)
+            self._text.see(tk.INSERT)
+            return True
+        except tk.TclError:
+            return False
+
+    def focus_set(self) -> None:
+        try:
+            self._text.focus_set()
+        except tk.TclError:
+            pass
+
+    def bind(self, sequence=None, command=None, add=None):
+        return self._text.bind(sequence, command, add=add)
+
+    def configure(self, **kwargs) -> None:
+        text_kwargs: dict[str, Any] = {}
+        frame_kwargs: dict[str, Any] = {}
+        if "state" in kwargs:
+            self._state = kwargs["state"]
+            text_kwargs["state"] = self._state
+        if "text_color" in kwargs:
+            self._text_color = kwargs["text_color"]
+            if not self._showing_placeholder:
+                resolved = resolve_color(self._text_color)
+                text_kwargs["fg"] = resolved
+                text_kwargs["insertbackground"] = resolved
+        if "font" in kwargs:
+            self._font = kwargs["font"]
+            text_kwargs["font"] = self._font
+        for k, v in kwargs.items():
+            if k not in ("state", "text_color", "font", "fg_color", "border_width"):
+                frame_kwargs[k] = v
+            elif k in ("fg_color", "border_width"):
+                frame_kwargs[k] = v
+        if frame_kwargs:
+            super().configure(**frame_kwargs)
+        if text_kwargs:
+            try:
+                self._text.configure(**text_kwargs)
+            except tk.TclError:
+                pass
+        if "fg_color" in kwargs:
+            self._sync_bg_from_parent()
+
+    def cget(self, attribute_name: str) -> Any:
+        if attribute_name == "text_color":
+            return self._text_color
+        if attribute_name == "state":
+            return self._state
+        if attribute_name == "font":
+            return self._font
+        return super().cget(attribute_name)

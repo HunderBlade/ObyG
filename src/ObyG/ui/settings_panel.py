@@ -15,12 +15,14 @@ from ObyG.core.config import (
     CONFIG_FILE,
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
+    DEFAULT_HONORIFICS_MODE,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THEME,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
     DEFAULT_TRANSLATION_MODE,
     DEFAULT_TRANSLATION_VIEW_MODE,
+    HONORIFICS_LABELS,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
     PROMPT_MODE_MANGA_VI,
@@ -35,6 +37,7 @@ from ObyG.core.config import (
     TRANSLATION_VIEW_LABELS,
     load_config,
     normalize_api_mode,
+    normalize_honorifics_mode,
     normalize_num_threads,
     normalize_prompt_mode,
     normalize_theme,
@@ -241,7 +244,7 @@ class SettingsPanelMixin:
             font=FONT_BODY,
             command=self.on_translation_mode_selected,
         )
-        self.combo_translation_mode.grid(row=5, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")
+        self.combo_translation_mode.grid(row=5, column=0, columnspan=3, padx=16, pady=(0, 8), sticky="ew")
         self.combo_translation_mode.set(TRANSLATION_MODE_LABELS[DEFAULT_TRANSLATION_MODE])
         HoverTip(
             self.combo_translation_mode,
@@ -249,6 +252,38 @@ class SettingsPanelMixin:
             "• Không dịch: chỉ OCR, ẩn công cụ dịch trong Edit Mode\n"
             "• Dịch sau: OCR xong vào Edit Mode sửa thoại rồi bấm 'Dịch toàn bộ'\n"
             "• Dịch trước: tự động dịch ngay khi OCR xong",
+        )
+
+        self.lbl_honorifics = ctk.CTkLabel(self.frame_options, text="Hậu tố tiếng Nhật:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_honorifics.grid(row=6, column=0, columnspan=3, padx=16, pady=(2, 4), sticky="w")
+        self.combo_honorifics = ModernOptionMenu(
+            self.frame_options,
+            values=list(HONORIFICS_LABELS.values()),
+            height=32,
+            font=FONT_BODY,
+            command=self.on_honorifics_selected,
+        )
+        self.combo_honorifics.grid(row=7, column=0, columnspan=2, padx=(16, 6), pady=(0, 14), sticky="ew")
+        self.combo_honorifics.set(HONORIFICS_LABELS[DEFAULT_HONORIFICS_MODE])
+        self.translation_honorifics = DEFAULT_HONORIFICS_MODE
+        self.translation_context_enabled = False
+        self.translation_context_text = ""
+
+        self.btn_translation_context = ctk.CTkButton(
+            self.frame_options,
+            text="Context dịch...",
+            height=32,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=FONT_BODY,
+            command=self.open_translation_context_dialog,
+        )
+        self.btn_translation_context.grid(row=7, column=2, padx=(6, 16), pady=(0, 14), sticky="ew")
+        HoverTip(
+            self.btn_translation_context,
+            "Nhập hoặc nạp file .txt/.md chứa danh sách nhân vật, xưng hô, thuật ngữ để AI dịch sát hơn",
         )
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
@@ -351,7 +386,15 @@ class SettingsPanelMixin:
             prompt_combo is not None
             and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI
         )
-        combo.configure(state="disabled" if (base_state == "disabled" or is_vi_prompt) else "normal")
+        ctrl_state = "disabled" if (base_state == "disabled" or is_vi_prompt) else "normal"
+        combo.configure(state=ctrl_state)
+        for attr in ("combo_honorifics", "btn_translation_context"):
+            w = self.__dict__.get(attr)
+            if w is not None:
+                try:
+                    w.configure(state=ctrl_state)
+                except (tk.TclError, AttributeError):
+                    pass
 
     def on_prompt_mode_selected(self, _value=None) -> None:
         self._sync_translation_mode_control_state("normal")
@@ -359,6 +402,10 @@ class SettingsPanelMixin:
 
     def on_translation_mode_selected(self, value=None) -> None:
         self.translation_mode = normalize_translation_mode(value)
+        self.save_settings()
+
+    def on_honorifics_selected(self, value=None) -> None:
+        self.translation_honorifics = normalize_honorifics_mode(value)
         self.save_settings()
 
     def _export_furigana_selected(self) -> bool:
@@ -505,6 +552,14 @@ class SettingsPanelMixin:
         combo_trans = self.__dict__.get("combo_translation_mode")
         if combo_trans is not None:
             combo_trans.set(TRANSLATION_MODE_LABELS[self.translation_mode])
+        self.translation_honorifics = normalize_honorifics_mode(cfg.translation_honorifics)
+        combo_hon = self.__dict__.get("combo_honorifics")
+        if combo_hon is not None:
+            combo_hon.set(HONORIFICS_LABELS[self.translation_honorifics])
+        self.translation_context_enabled = bool(cfg.translation_context_enabled)
+        self.translation_context_text = cfg.translation_context_text or ""
+        if hasattr(self, "_refresh_translation_context_button"):
+            self._refresh_translation_context_button()
         self._sync_translation_mode_control_state("normal")
         choice = self.__dict__.get("seg_export")
         if choice is not None:
@@ -531,6 +586,11 @@ class SettingsPanelMixin:
                 getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
             ),
             translation_mode=self._get_selected_translation_mode(),
+            translation_honorifics=normalize_honorifics_mode(
+                getattr(self, "translation_honorifics", DEFAULT_HONORIFICS_MODE)
+            ),
+            translation_context_enabled=bool(getattr(self, "translation_context_enabled", False)),
+            translation_context_text=str(getattr(self, "translation_context_text", "") or ""),
             rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)

@@ -531,7 +531,12 @@ class OcrWorkflowMixin:
             return
         self._run_single_page_ocr_worker(self.current_img_index, crop_box=None)
 
-    def _run_single_page_ocr_worker(self, page_idx: int, crop_box: tuple[int, int, int, int] | None = None) -> None:
+    def _run_single_page_ocr_worker(
+        self,
+        page_idx: int,
+        crop_box: tuple[int, int, int, int] | None = None,
+        crop_boxes: list[tuple[int, int, int, int]] | None = None,
+    ) -> None:
         api_key = self.entry_api.get().strip()
         if not self._validate_api_key(api_key, "Re-OCR"):
             return
@@ -556,57 +561,105 @@ class OcrWorkflowMixin:
             prompt_mode=base_cfg.prompt_mode,
         )
         img_path = self.image_files[page_idx]
+        active_boxes = list(crop_boxes) if crop_boxes else ([crop_box] if crop_box is not None else [])
+        is_crop = bool(active_boxes)
         self._set_reocr_busy(True)
 
         def _worker() -> None:
             last_exc: Exception | None = None
             result_items: list[dict] | None = None
+            box_results: list[tuple[tuple[int, int, int, int], list[dict]]] = []
             client = None
             retries_done = 0
             try:
-                if crop_box is not None:
-                    img_bytes, mime_type = prepare_cropped_image_bytes(img_path, crop_box)
-                    image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
+                if is_crop:
                     region_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=True)
                     if marks_supported(cfg.prompt_mode):
                         region_prompt += REGION_RUBY_PROMPT
-                    contents = [image_part, region_prompt]
                     client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
-
-                for attempt in range(MAX_PAGE_RETRIES + 1):
-                    try:
-                        if crop_box is not None:
-                            raw_text = _call_gemini(client, cfg, contents, list[str])
-                            raw_texts = parse_ocr_response_texts(raw_text)
-                            result_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
-                        else:
-                            result_items = self._ocr_single_page(img_path, cfg)
-                        last_exc = None
-                        break
-                    except Exception as exc:
-                        last_exc = exc
-                        if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
-                            break
-                        retry_num = attempt + 1
-                        retries_done = retry_num
-                        wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
-                        self.after(
-                            0,
-                            lambda r=retry_num: (
-                                self.lbl_reocr_status.configure(text=f"Thử lại {r}/{MAX_PAGE_RETRIES}...")
-                                if getattr(self, "is_edit_mode", False)
-                                and getattr(self, "current_img_index", -1) == page_idx
-                                and hasattr(self, "lbl_reocr_status")
-                                else None
-                            ),
-                        )
-                        if hasattr(self, "log"):
-                            err_msg = format_friendly_api_error(exc, cfg.api_key)
-                            self.log(
-                                f"⚠️ {img_path.name}: Re-OCR lỗi — thử lại lần {retry_num}/{MAX_PAGE_RETRIES} "
-                                f"sau {int(wait_sec)}s ({err_msg})"
+                    total_boxes = len(active_boxes)
+                    for box_idx, box in enumerate(active_boxes, start=1):
+                        if total_boxes > 1:
+                            self.after(
+                                0,
+                                lambda bi=box_idx, tb=total_boxes: (
+                                    self.lbl_reocr_status.configure(text=f"Đang OCR ô {bi}/{tb}...")
+                                    if getattr(self, "is_edit_mode", False)
+                                    and getattr(self, "current_img_index", -1) == page_idx
+                                    and hasattr(self, "lbl_reocr_status")
+                                    else None
+                                ),
                             )
-                        time.sleep(wait_sec)
+                        img_bytes, mime_type = prepare_cropped_image_bytes(img_path, box)
+                        image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
+                        contents = [image_part, region_prompt]
+                        box_items: list[dict] | None = None
+                        for attempt in range(MAX_PAGE_RETRIES + 1):
+                            try:
+                                raw_text = _call_gemini(client, cfg, contents, list[str])
+                                raw_texts = parse_ocr_response_texts(raw_text)
+                                box_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                                last_exc = None
+                                break
+                            except Exception as exc:
+                                last_exc = exc
+                                if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
+                                    break
+                                retry_num = attempt + 1
+                                retries_done = retry_num
+                                wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
+                                self.after(
+                                    0,
+                                    lambda r=retry_num: (
+                                        self.lbl_reocr_status.configure(text=f"Thử lại {r}/{MAX_PAGE_RETRIES}...")
+                                        if getattr(self, "is_edit_mode", False)
+                                        and getattr(self, "current_img_index", -1) == page_idx
+                                        and hasattr(self, "lbl_reocr_status")
+                                        else None
+                                    ),
+                                )
+                                if hasattr(self, "log"):
+                                    err_msg = format_friendly_api_error(exc, cfg.api_key)
+                                    self.log(
+                                        f"⚠️ {img_path.name}: Re-OCR lỗi — thử lại lần {retry_num}/{MAX_PAGE_RETRIES} "
+                                        f"sau {int(wait_sec)}s ({err_msg})"
+                                    )
+                                time.sleep(wait_sec)
+                        if last_exc is not None or box_items is None:
+                            break
+                        box_results.append((box, box_items))
+                    if last_exc is None:
+                        result_items = [it for _, b_items in box_results for it in b_items]
+                else:
+                    for attempt in range(MAX_PAGE_RETRIES + 1):
+                        try:
+                            result_items = self._ocr_single_page(img_path, cfg)
+                            last_exc = None
+                            break
+                        except Exception as exc:
+                            last_exc = exc
+                            if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
+                                break
+                            retry_num = attempt + 1
+                            retries_done = retry_num
+                            wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
+                            self.after(
+                                0,
+                                lambda r=retry_num: (
+                                    self.lbl_reocr_status.configure(text=f"Thử lại {r}/{MAX_PAGE_RETRIES}...")
+                                    if getattr(self, "is_edit_mode", False)
+                                    and getattr(self, "current_img_index", -1) == page_idx
+                                    and hasattr(self, "lbl_reocr_status")
+                                    else None
+                                ),
+                            )
+                            if hasattr(self, "log"):
+                                err_msg = format_friendly_api_error(exc, cfg.api_key)
+                                self.log(
+                                    f"⚠️ {img_path.name}: Re-OCR lỗi — thử lại lần {retry_num}/{MAX_PAGE_RETRIES} "
+                                    f"sau {int(wait_sec)}s ({err_msg})"
+                                )
+                            time.sleep(wait_sec)
             except Exception as exc:
                 last_exc = exc
             finally:
@@ -625,37 +678,46 @@ class OcrWorkflowMixin:
                     if hasattr(self, "log"):
                         ruby_cnt = _count_ruby_items(result_items)
                         self.log(f"📖 Re-OCR {img_path.name}: {len(result_items)} dòng ({ruby_cnt} dòng có furigana)")
-                    if hasattr(self, "_take_furigana"):
-                        fresh = self._take_furigana(page_idx, result_items, replace=crop_box is None)
-                    else:
-                        fresh = result_items
-                    if crop_box is not None:
-                        texts = [it["text"] for it in fresh if str(it.get("text", "")).strip()]
-                        if not texts:
+                    if is_crop:
+                        meta = getattr(self, "preview_meta", {}) or {}
+                        orig_size = meta.get("orig_size", (0, 0))
+                        updated = self._get_live_edit_items()
+                        first_new_overall = -1
+                        for box, b_items in box_results:
+                            fresh_box = (
+                                self._take_furigana(page_idx, b_items, replace=False)
+                                if hasattr(self, "_take_furigana")
+                                else b_items
+                            )
+                            texts = [it["text"] for it in fresh_box if str(it.get("text", "")).strip()]
+                            if not texts:
+                                continue
+                            norm_box = normalize_crop_box_to_box_2d(box, orig_size)
+                            updated, first_new = append_edit_items(updated, texts, box_2d=norm_box)
+                            if first_new_overall < 0 and first_new >= 0:
+                                first_new_overall = first_new
+                        if first_new_overall < 0:
                             messagebox.showinfo("Khoanh vùng OCR", "Không phát hiện chữ trong vùng đã chọn.")
                             return
-                        meta = getattr(self, "preview_meta", {}) or {}
-                        norm_box = normalize_crop_box_to_box_2d(crop_box, meta.get("orig_size", (0, 0)))
-                        updated, first_new = append_edit_items(
-                            self._get_live_edit_items(),
-                            texts,
-                            box_2d=norm_box,
-                        )
                         self.ocr_results[page_idx] = updated
-                        if first_new >= 0 and len(self.edit_rows) == first_new:
-                            for new_i in range(first_new, len(updated)):
+                        if len(self.edit_rows) == first_new_overall:
+                            for new_i in range(first_new_overall, len(updated)):
                                 self.add_row_ui(new_i, updated[new_i])
                         else:
                             self.populate_edit_table(page_idx, select_default=False)
-                        if first_new >= 0:
-                            self.select_row(first_new, cursor_to_start=True)
+                        self.select_row(first_new_overall, cursor_to_start=True)
                         self._record_structural_snapshot()
                     else:
+                        fresh = (
+                            self._take_furigana(page_idx, result_items, replace=True)
+                            if hasattr(self, "_take_furigana")
+                            else result_items
+                        )
                         self.ocr_results[page_idx] = renumber_edit_items(fresh)
                         self.populate_edit_table(page_idx)
                         self._record_structural_snapshot()
                 finally:
-                    if crop_box is not None:
+                    if is_crop:
                         self._exit_crop_mode()
                     self._set_reocr_busy(False)
 
