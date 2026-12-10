@@ -320,27 +320,6 @@ class AutoWrapTextEntry(ctk.CTkFrame):
     def index(self, idx: Any) -> int:
         return self._entry.index(idx)
 
-    def move_vertical(self, delta: int) -> bool:
-        """Move cursor 1 display line up (delta < 0) or down (delta > 0) inside this cell.
-
-        Returns True if cursor moved within the wrapped cell, False when already at the
-        top/bottom display line so caller can navigate to the adjacent row.
-        """
-        if delta == 0 or self._showing_placeholder:
-            return False
-        step = "-1 display lines" if delta < 0 else "+1 display lines"
-        try:
-            cur = self._text.index(tk.INSERT)
-            nxt = self._text.index(f"insert {step}")
-            if nxt == cur:
-                return False
-            self._text.tag_remove(tk.SEL, "1.0", tk.END)
-            self._text.mark_set(tk.INSERT, nxt)
-            self._text.see(tk.INSERT)
-            return True
-        except tk.TclError:
-            return False
-
     def focus_set(self) -> None:
         try:
             self._text.focus_set()

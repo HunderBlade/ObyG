@@ -835,8 +835,6 @@ class EditorPanelMixin:
         self._update_undo_redo_buttons()
 
     def _handle_vertical_arrow(self, entry, delta: int):
-        if hasattr(entry, "move_vertical") and entry.move_vertical(delta):
-            return "break"
         self.navigate_edit_row(delta)
         return "break"
 

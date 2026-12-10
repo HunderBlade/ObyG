@@ -420,20 +420,20 @@ class TestAutoWrapAndRubyWrap(unittest.TestCase):
             ],
         )
 
-    def test_handle_vertical_arrow_prefers_internal_move_before_row_nav(self) -> None:
+    def test_handle_vertical_arrow_always_navigates_row(self) -> None:
         navigated: list[int] = []
+        moved_internally: list[int] = []
         host = EditorPanelMixin()
         host.navigate_edit_row = lambda delta: navigated.append(delta)
 
-        entry_internal = SimpleNamespace(move_vertical=lambda _d: True)
-        res_internal = host._handle_vertical_arrow(entry_internal, 1)
-        self.assertEqual(res_internal, "break")
-        self.assertEqual(navigated, [])
+        entry = SimpleNamespace(move_vertical=lambda d: moved_internally.append(d) or True)
+        res_down = host._handle_vertical_arrow(entry, 1)
+        res_up = host._handle_vertical_arrow(entry, -1)
 
-        entry_edge = SimpleNamespace(move_vertical=lambda _d: False)
-        res_edge = host._handle_vertical_arrow(entry_edge, -1)
-        self.assertEqual(res_edge, "break")
-        self.assertEqual(navigated, [-1])
+        self.assertEqual(res_down, "break")
+        self.assertEqual(res_up, "break")
+        self.assertEqual(moved_internally, [])
+        self.assertEqual(navigated, [1, -1])
 
     def test_auto_wrap_text_entry_single_line_contract(self) -> None:
         try:
