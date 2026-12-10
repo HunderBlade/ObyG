@@ -99,6 +99,7 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.is_downloading_update = False
         self.theme_mode = DEFAULT_THEME
         self.edit_split_ratio = DEFAULT_EDIT_SPLIT_RATIO
+        self.ocr_api_keys: list[str] = []
 
         self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
         self.grid_columnconfigure(1, weight=0, minsize=16)

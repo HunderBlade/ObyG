@@ -10,14 +10,11 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 MIN_THREADS = 1
-MAX_THREADS = 4
+MAX_THREADS = 8
 DEFAULT_THREADS = 2
-MIN_PAGES_PER_REQUEST = 1
-MAX_PAGES_PER_REQUEST = 10
-DEFAULT_PAGES_PER_REQUEST = 3
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING = "high"
 THINKING_OPTIONS = ("minimal", "low", "medium", "high", "xhigh")
@@ -139,9 +136,9 @@ class AppConfig:
     translation_honorifics: str = DEFAULT_HONORIFICS_MODE
     translation_context_enabled: bool = False
     translation_context_text: str = ""
-    pages_per_request: int = DEFAULT_PAGES_PER_REQUEST
     rpm_overrides: dict[str, int] = field(default_factory=dict)
     edit_split_ratio: float = DEFAULT_EDIT_SPLIT_RATIO
+    ocr_api_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -155,7 +152,12 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
-    pages_per_request: int = DEFAULT_PAGES_PER_REQUEST
+    ocr_api_keys: tuple[str, ...] = ()
+
+    @property
+    def all_ocr_keys(self) -> tuple[str, ...]:
+        """Return ordered unique OCR keys starting with primary api_key."""
+        return build_ocr_key_pool(self.api_key, self.ocr_api_keys)
 
 
 @dataclass(frozen=True)
@@ -283,19 +285,43 @@ def normalize_num_threads(value: Any) -> int:
     return DEFAULT_THREADS
 
 
-def normalize_pages_per_request(value: Any) -> int:
-    """Return an integer pages-per-request count clamped to 1..MAX_PAGES_PER_REQUEST."""
-    if isinstance(value, bool):
-        return DEFAULT_PAGES_PER_REQUEST
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_PAGES_PER_REQUEST
-    if parsed < MIN_PAGES_PER_REQUEST:
-        return DEFAULT_PAGES_PER_REQUEST
-    if parsed > MAX_PAGES_PER_REQUEST:
-        return MAX_PAGES_PER_REQUEST
-    return parsed
+def normalize_ocr_api_keys(raw: Any, primary_key: str = "") -> tuple[str, ...]:
+    """Normalize extra OCR API keys: trim, drop blanks, deduplicate, and exclude primary_key."""
+    if isinstance(raw, str):
+        items: Iterable[Any] = raw.splitlines()
+    elif isinstance(raw, (list, tuple)):
+        items = raw
+    else:
+        return ()
+
+    primary = primary_key.strip() if isinstance(primary_key, str) else ""
+    seen: set[str] = {primary} if primary else set()
+    cleaned: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        key = item.strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(key)
+    return tuple(cleaned)
+
+
+def build_ocr_key_pool(primary_key: str, extra_keys: Iterable[str] = ()) -> tuple[str, ...]:
+    """Build ordered unique OCR API key tuple starting with primary_key."""
+    primary = primary_key.strip() if isinstance(primary_key, str) else ""
+    extras = normalize_ocr_api_keys(list(extra_keys), primary_key=primary)
+    return (primary, *extras) if primary else extras
+
+
+def mask_api_key(key: str, index: int | None = None) -> str:
+    """Return a masked display label such as 'Key #2 (...a1b2)' without exposing secrets."""
+    clean = key.strip() if isinstance(key, str) else ""
+    suffix = f"...{clean[-4:]}" if len(clean) >= 4 else "***"
+    if index is not None:
+        return f"Key #{index} ({suffix})"
+    return f"Key ({suffix})"
 
 
 def normalize_edit_split_ratio(value: Any) -> float:
@@ -387,9 +413,9 @@ def load_config(
         translation_honorifics=normalize_honorifics_mode(data.get("translation_honorifics")),
         translation_context_enabled=data.get("translation_context_enabled") is True,
         translation_context_text=data.get("translation_context_text") if isinstance(data.get("translation_context_text"), str) else "",
-        pages_per_request=normalize_pages_per_request(data.get("pages_per_request")),
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
+        ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
     )
 
 
@@ -430,9 +456,9 @@ def save_config(
         "translation_honorifics": normalize_honorifics_mode(config.translation_honorifics),
         "translation_context_enabled": bool(config.translation_context_enabled),
         "translation_context_text": config.translation_context_text if isinstance(config.translation_context_text, str) else "",
-        "pages_per_request": normalize_pages_per_request(config.pages_per_request),
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
+        "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

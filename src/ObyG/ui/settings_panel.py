@@ -16,7 +16,6 @@ from ObyG.core.config import (
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
     DEFAULT_HONORIFICS_MODE,
-    DEFAULT_PAGES_PER_REQUEST,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THEME,
     DEFAULT_THINKING,
@@ -36,11 +35,12 @@ from ObyG.core.config import (
     TRANSLATION_MODES,
     TRANSLATION_MODE_LABELS,
     TRANSLATION_VIEW_LABELS,
+    build_ocr_key_pool,
     load_config,
     normalize_api_mode,
     normalize_honorifics_mode,
     normalize_num_threads,
-    normalize_pages_per_request,
+    normalize_ocr_api_keys,
     normalize_prompt_mode,
     normalize_theme,
     normalize_translation_mode,
@@ -55,7 +55,7 @@ from ObyG.core.gemini_client import (
     fetch_available_models,
 )
 from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
-from ObyG.ui.dialogs import HoverTip
+from ObyG.ui.dialogs import HoverTip, edit_ocr_api_keys_dialog
 from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
     BG_INPUT,
@@ -165,10 +165,32 @@ class SettingsPanelMixin:
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
+        self.btn_manage_keys = ctk.CTkButton(
+            self.frame_api_header,
+            text="🔑 Quản lý Key (0)",
+            width=128,
+            height=28,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.open_manage_keys_dialog,
+        )
+        self.btn_manage_keys.pack(side="right", padx=(0, 8))
+        HoverTip(
+            self.btn_manage_keys,
+            "Thêm/xóa nhiều API Key phụ để chia tải OCR (hỗ trợ dán nhiều dòng).\n"
+            "Dịch và Tải Model luôn dùng Key chính #1.",
+        )
         self.frame_api_row = ctk.CTkFrame(self.frame_api, fg_color="transparent")
         self.frame_api_row.pack(fill="x", padx=16, pady=(0, 16))
         self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN, font=FONT_BODY)
         self.entry_api.pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self.entry_api.bind("<FocusOut>", lambda _e: self._refresh_api_key_badge())
+        self.entry_api.bind("<KeyRelease>", lambda _e: self._refresh_api_key_badge())
         self.btn_refresh_models = ctk.CTkButton(
             self.frame_api_row,
             text="↻ Tải Model",
@@ -362,6 +384,9 @@ class SettingsPanelMixin:
     # ================================
     def set_config_controls_state(self, state):
         self.entry_api.configure(state=state)
+        btn_keys = self.__dict__.get("btn_manage_keys")
+        if btn_keys is not None:
+            btn_keys.configure(state=state)
         self.combo_api_mode.configure(state=state)
         self.btn_refresh_models.configure(state="disabled" if (state == "disabled" or self.is_loading_models) else "normal")
         self.combo_model.configure(state=state)
@@ -420,18 +445,42 @@ class SettingsPanelMixin:
             return False
         return True
 
+    def _refresh_api_key_badge(self) -> None:
+        btn = self.__dict__.get("btn_manage_keys")
+        if btn is None:
+            return
+        primary = self.entry_api.get().strip() if hasattr(self, "entry_api") else ""
+        total = len(build_ocr_key_pool(primary, getattr(self, "ocr_api_keys", [])))
+        try:
+            btn.configure(text=f"🔑 Quản lý Key ({total})")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_manage_keys_dialog(self) -> None:
+        primary = self.entry_api.get().strip() if hasattr(self, "entry_api") else ""
+        updated = edit_ocr_api_keys_dialog(
+            self,
+            primary,
+            getattr(self, "ocr_api_keys", []),
+        )
+        if updated is None:
+            return
+        self.ocr_api_keys = list(normalize_ocr_api_keys(updated, primary_key=primary))
+        self._refresh_api_key_badge()
+        self.save_settings()
+
     def _build_runtime_config(self):
+        primary = self.entry_api.get().strip()
+        extra_keys = normalize_ocr_api_keys(getattr(self, "ocr_api_keys", []), primary_key=primary)
         return RuntimeBatchConfig(
-            api_key=self.entry_api.get().strip(),
+            api_key=primary,
             model=self.combo_model.get().strip() or DEFAULT_MODEL,
             thinking_level=self.combo_thinking.get(),
             num_threads=normalize_num_threads(self.combo_threads.get()),
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
-            pages_per_request=normalize_pages_per_request(
-                getattr(self, "pages_per_request", DEFAULT_PAGES_PER_REQUEST)
-            ),
+            ocr_api_keys=extra_keys,
         )
 
     def toggle_pause(self):
@@ -563,7 +612,8 @@ class SettingsPanelMixin:
             combo_hon.set(HONORIFICS_LABELS[self.translation_honorifics])
         self.translation_context_enabled = bool(cfg.translation_context_enabled)
         self.translation_context_text = cfg.translation_context_text or ""
-        self.pages_per_request = normalize_pages_per_request(cfg.pages_per_request)
+        self.ocr_api_keys = list(normalize_ocr_api_keys(cfg.ocr_api_keys, primary_key=cfg.api_key))
+        self._refresh_api_key_badge()
         self.edit_split_ratio = cfg.edit_split_ratio
         if hasattr(self, "_apply_panel_split_layout"):
             self._apply_panel_split_layout()
@@ -600,11 +650,12 @@ class SettingsPanelMixin:
             ),
             translation_context_enabled=bool(getattr(self, "translation_context_enabled", False)),
             translation_context_text=str(getattr(self, "translation_context_text", "") or ""),
-            pages_per_request=normalize_pages_per_request(
-                getattr(self, "pages_per_request", DEFAULT_PAGES_PER_REQUEST)
-            ),
             rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
             edit_split_ratio=getattr(self, "edit_split_ratio", 0.54),
+            ocr_api_keys=normalize_ocr_api_keys(
+                getattr(self, "ocr_api_keys", ()),
+                primary_key=self.entry_api.get().strip(),
+            ),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 

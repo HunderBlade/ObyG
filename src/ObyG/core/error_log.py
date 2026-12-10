@@ -6,6 +6,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import threading
+from typing import Iterable
 
 from ObyG.core.api_errors import MAX_DETAIL_CHARS, ClassifiedError, redact_secrets
 from ObyG.core.config import LOG_BACKUP_COUNT, LOG_MAX_BYTES, LOGS_DIR
@@ -67,7 +68,7 @@ def log_api_error(
     page: str = "",
     attempt: int = 0,
     wait_sec: float = 0.0,
-    api_key: str = "",
+    api_key: str | Iterable[str] = "",
 ) -> None:
     """Write one api_error line following contracts/error-log-format.md."""
     detail = redact_secrets(error.detail, api_key)[:MAX_DETAIL_CHARS].replace('"', "'")
@@ -79,7 +80,7 @@ def log_api_error(
     )
 
 
-def log_event(event: str, *, api_key: str = "", **fields: object) -> None:
+def log_event(event: str, *, api_key: str | Iterable[str] = "", **fields: object) -> None:
     """Write a free-form event line such as rate_pause_start / batch_stopped_daily_quota."""
     parts = " ".join(f"{k}={_fmt(redact_secrets(str(v), api_key))}" for k, v in fields.items())
     _emit(logging.INFO, f"{event} {parts}".rstrip())

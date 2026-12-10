@@ -73,27 +73,6 @@ class SomRubyOcrItem(SomOcrItem):
     ruby: list[RubyPair]
 
 
-class BatchOcrPage(BaseModel):
-    """One page of plain OCR items inside a multi-page OCR request."""
-
-    page_index: int
-    items: list[OcrBoxItem]
-
-
-class BatchSomPage(BaseModel):
-    """One page of Set-of-Mark OCR items inside a multi-page OCR request."""
-
-    page_index: int
-    items: list[SomOcrItem]
-
-
-class BatchSomRubyPage(BaseModel):
-    """One page of Set-of-Mark + furigana OCR items inside a multi-page OCR request."""
-
-    page_index: int
-    items: list[SomRubyOcrItem]
-
-
 class MultiRegionCropEntry(BaseModel):
     """OCR result for one numbered crop region inside a multi-region request."""
 
@@ -433,32 +412,6 @@ def _load_json_with_fence_fallback(raw_text: str) -> Any:
         return json.loads(clean_json)
 
 
-def build_multi_page_plain_prompt(base_prompt: str, page_count: int) -> str:
-    """Wrap a single-page plain OCR prompt for N labeled pages in one request."""
-    return (
-        f"You are given {page_count} consecutive manga pages labeled PAGE 0 through PAGE {page_count - 1}.\n"
-        "Apply ALL extraction, reading-order, box_2d, and exclusion rules below INDEPENDENTLY to each page.\n"
-        "Return ONLY a JSON array of objects, one entry per page: "
-        '[{"page_index": 0, "items": [...]}, ...].\n'
-        "Do NOT merge text across pages or omit any page (use \"items\": [] if a page has no text).\n\n"
-        + base_prompt.strip()
-    )
-
-
-def build_multi_page_som_prompt(base_som_prompt: str, page_count: int) -> str:
-    """Wrap a Set-of-Mark prompt for N labeled (clean + marked) page pairs in one request."""
-    return (
-        f"You are given {page_count} consecutive manga pages labeled PAGE 0 through PAGE {page_count - 1}. "
-        "Each page has its own IMAGE 1 (clean) and IMAGE 2 (marked with red numbered boxes).\n"
-        "Apply ALL rules below INDEPENDENTLY to each page using ONLY that page's own clean & marked images "
-        "and its own mark numbers.\n"
-        "Return ONLY a JSON array of objects, one entry per page: "
-        '[{"page_index": 0, "items": [...]}, ...].\n'
-        "Do NOT mix mark numbers across pages or omit any page (use \"items\": [] if a page has no text).\n\n"
-        + base_som_prompt.strip()
-    )
-
-
 def build_multi_region_crop_prompt(base_region_prompt: str, region_count: int) -> str:
     """Wrap a region OCR prompt for N numbered cropped regions in one request."""
     return (
@@ -469,31 +422,6 @@ def build_multi_region_crop_prompt(base_region_prompt: str, region_count: int) -
         "Do NOT merge text across regions or omit any region (use \"texts\": [] if a region has no readable text).\n\n"
         + base_region_prompt.strip()
     )
-
-
-def parse_multi_page_raw_sections(raw_text: str, page_count: int) -> dict[int, str]:
-    """Decode a multi-page JSON response into {page_index: serialized_items_json}."""
-    data = _load_json_with_fence_fallback(raw_text)
-    if not isinstance(data, list):
-        return {}
-    sections: dict[int, str] = {}
-    for elem in data:
-        if not isinstance(elem, dict):
-            continue
-        raw_idx = elem.get("page_index")
-        if raw_idx is None or isinstance(raw_idx, bool):
-            continue
-        try:
-            page_idx = int(raw_idx)
-        except (TypeError, ValueError):
-            continue
-        if not (0 <= page_idx < page_count):
-            continue
-        items = elem.get("items")
-        if not isinstance(items, list):
-            continue
-        sections[page_idx] = json.dumps(items, ensure_ascii=False)
-    return sections
 
 
 def parse_multi_region_response(raw_text: str, region_count: int) -> dict[int, list[str]]:

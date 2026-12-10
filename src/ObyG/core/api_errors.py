@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import re
+from typing import Iterable
 
 MIN_RETRY_AFTER_SEC = 5.0
 MAX_RETRY_AFTER_SEC = 300.0
@@ -33,6 +34,8 @@ FATAL_KINDS = frozenset(
         ApiErrorKind.BAD_REQUEST,
     }
 )
+PER_KEY_FATAL_KINDS = frozenset({ApiErrorKind.KEY_INVALID, ApiErrorKind.QUOTA_DAILY})
+BATCH_FATAL_KINDS = frozenset({ApiErrorKind.MODEL_NOT_FOUND, ApiErrorKind.BAD_REQUEST})
 RATE_LIMIT_KINDS = frozenset({ApiErrorKind.RATE_LIMIT_RPM, ApiErrorKind.QUOTA_TPM})
 
 _STATUS_RE = re.compile(
@@ -79,11 +82,16 @@ class ClassifiedError:
         return self.kind in RATE_LIMIT_KINDS
 
 
-def redact_secrets(text: str, api_key: str = "") -> str:
-    """Mask the configured key and any Google-style key found in text."""
+def redact_secrets(text: str, api_key: str | Iterable[str] = "") -> str:
+    """Mask one or more configured keys and any Google-style key found in text."""
     clean = text
-    if api_key:
-        clean = clean.replace(api_key, "***")
+    if isinstance(api_key, str):
+        keys: Iterable[str] = (api_key,) if api_key else ()
+    else:
+        keys = api_key or ()
+    for key in keys:
+        if isinstance(key, str) and key:
+            clean = clean.replace(key, "***")
     for pattern in _KEY_PATTERNS:
         clean = pattern.sub("***", clean)
     return clean
@@ -138,7 +146,7 @@ def _kind_of(status: int | None, text: str) -> ApiErrorKind:
     return ApiErrorKind.UNKNOWN
 
 
-def classify_api_error(exc: Exception | str, api_key: str = "") -> ClassifiedError:
+def classify_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") -> ClassifiedError:
     """Classify an API exception by HTTP status first, then by message content."""
     raw = str(exc)
     safe = redact_secrets(raw, api_key)

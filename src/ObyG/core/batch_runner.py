@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
 
-from ObyG.core.api_errors import ApiErrorKind, classify_api_error
+from ObyG.core.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, classify_api_error
 from ObyG.core.config import (
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
@@ -24,13 +24,13 @@ from ObyG.core.config import (
     clear_checkpoint,
     normalize_api_mode,
     normalize_num_threads,
-    normalize_pages_per_request,
     normalize_prompt_mode,
     normalize_thinking_level,
     save_checkpoint,
 )
 from ObyG.core.error_log import log_api_error, log_event
 from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error, is_fatal_api_error
+from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
 from ObyG.core.rate_limiter import RateLimiter
 
 
@@ -134,7 +134,7 @@ class OcrBatchRunner:
         page_keys: list[str] | None = None,
         rate_limiter: RateLimiter | None = None,
         max_overload_retries: int = MAX_503_RETRIES,
-        ocr_batch_fn: Callable[[list[Path], RuntimeBatchConfig], dict[int, tuple[list[dict[str, Any]], bool]]] | None = None,
+        key_pool: ApiKeyPool | None = None,
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -143,7 +143,6 @@ class OcrBatchRunner:
             self._page_keys = [Path(p).name for p in self._image_files]
         self._config = self._validate_config(initial_config)
         self._ocr_page_fn = ocr_page_fn
-        self._ocr_batch_fn = ocr_batch_fn
         self._on_log = on_log
         self._on_progress = on_progress
         self._on_progress_snapshot = on_progress_snapshot
@@ -160,6 +159,12 @@ class OcrBatchRunner:
         self._max_page_retries = max(0, int(max_page_retries))
         self._rate_limiter = rate_limiter
         self._max_overload_retries = max(0, int(max_overload_retries))
+        if key_pool is not None:
+            self._key_pool: ApiKeyPool | None = key_pool
+        elif rate_limiter is None and len(self._config.all_ocr_keys) > 1:
+            self._key_pool = ApiKeyPool(self._config.all_ocr_keys)
+        else:
+            self._key_pool = None
 
         self._lock = threading.Lock()
         self._checkpoint_lock = threading.Lock()
@@ -211,7 +216,7 @@ class OcrBatchRunner:
             supports_thinking=supports_thinking,
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
-            pages_per_request=normalize_pages_per_request(cfg.pages_per_request),
+            ocr_api_keys=cfg.ocr_api_keys,
         )
 
     def _log(self, msg: str) -> None:
@@ -331,6 +336,8 @@ class OcrBatchRunner:
     def resume(self, new_config: RuntimeBatchConfig) -> None:
         """Apply updated config and resume all workers, scaling worker count dynamically."""
         validated = self._validate_config(new_config)
+        if self._key_pool is not None:
+            self._key_pool.update_keys(validated.all_ocr_keys)
         with self._lock:
             if self._paused_at is not None:
                 self._paused_total += max(0.0, time.time() - self._paused_at)
@@ -370,10 +377,15 @@ class OcrBatchRunner:
         with self._lock:
             return self._fatal_error is None and not self._stopped
 
+    def _redact_keys(self, cfg: RuntimeBatchConfig) -> tuple[str, ...]:
+        pool_keys = self._key_pool.all_keys() if self._key_pool is not None else ()
+        return tuple(dict.fromkeys([*cfg.all_ocr_keys, *pool_keys]))
+
     def _log_api_failure(
         self, exc: Exception, task: PageTask, cfg: RuntimeBatchConfig, attempt: int, wait_sec: float
     ) -> ApiErrorKind:
-        classified = classify_api_error(exc, cfg.api_key)
+        redact = self._redact_keys(cfg)
+        classified = classify_api_error(exc, redact)
         log_api_error(
             classified,
             model=cfg.model,
@@ -381,7 +393,7 @@ class OcrBatchRunner:
             page=task.filename,
             attempt=attempt,
             wait_sec=wait_sec,
-            api_key=cfg.api_key,
+            api_key=redact,
         )
         return classified.kind
 
@@ -395,7 +407,7 @@ class OcrBatchRunner:
                 self._pending.clear()
                 self._desired_workers = 0
                 notify_cb = self._on_fatal_error
-        friendly = format_friendly_api_error(exc, self._config.api_key)
+        friendly = format_friendly_api_error(exc, self._redact_keys(self._config))
         self._pause_event.set()
         self._log(f"\n❌ Lỗi nghiêm trọng (FATAL): {friendly}")
         if notify_cb is not None:
@@ -421,23 +433,58 @@ class OcrBatchRunner:
                     return None, attempt, False, True
                 cfg_snapshot = self._config
 
-            if self._rate_limiter is not None and not self._rate_limiter.acquire(
+            slot = None
+            call_cfg = cfg_snapshot
+            if self._key_pool is not None:
+                try:
+                    slot = self._key_pool.acquire(cfg_snapshot.model, self._limiter_wait)
+                except AllKeysExhaustedError as exc:
+                    raise FatalOcrError("Tất cả API Key đã bị vô hiệu hóa hoặc hết quota ngày.") from exc
+                if slot is None:
+                    return None, attempt, False, True
+                call_cfg = replace(cfg_snapshot, api_key=slot.key)
+            elif self._rate_limiter is not None and not self._rate_limiter.acquire(
                 cfg_snapshot.model, self._limiter_wait
             ):
                 return None, attempt, False, True
 
             try:
-                return fn(cfg_snapshot), attempt, False, False
+                return fn(call_cfg), attempt, False, False
             except Exception as exc:
                 dummy_task = PageTask(page_index=log_page_index, image_path=Path(log_label), filename=log_label)
+                redact = self._redact_keys(cfg_snapshot)
+                classified = classify_api_error(exc, redact)
+
+                if self._key_pool is not None and slot is not None and classified.kind in PER_KEY_FATAL_KINDS:
+                    self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, 0.0)
+                    newly_disabled, remaining = self._key_pool.disable_key(slot.key, classified.message_vi)
+                    if classified.kind == ApiErrorKind.QUOTA_DAILY:
+                        log_event(
+                            "key_disabled_daily_quota",
+                            api_key=redact,
+                            model=cfg_snapshot.model,
+                            key=slot.label,
+                            remaining=remaining,
+                            page=log_label,
+                        )
+                    if remaining == 0:
+                        raise
+                    if newly_disabled:
+                        current_elapsed = self._elapsed_sec()
+                        prefix = f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                        self._log(
+                            f"{prefix}🔑 {slot.label} gặp lỗi ({classified.message_vi}) — "
+                            f"vô hiệu hóa key này và chuyển sang key khác (còn {remaining} key)"
+                        )
+                    continue
+
                 if is_non_retryable(exc):
                     kind = self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, 0.0)
                     if kind == ApiErrorKind.QUOTA_DAILY:
-                        log_event("batch_stopped_daily_quota", model=cfg_snapshot.model, page=log_label)
+                        log_event("batch_stopped_daily_quota", api_key=redact, model=cfg_snapshot.model, page=log_label)
                     raise
                 if self._stopped:
                     return None, attempt, False, True
-                classified = classify_api_error(exc, cfg_snapshot.api_key)
                 is_overload = classified.kind == ApiErrorKind.SERVER_OVERLOAD
                 if is_overload:
                     overload_attempts += 1
@@ -457,6 +504,22 @@ class OcrBatchRunner:
                 current_elapsed = self._elapsed_sec()
                 prefix = f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
                 if classified.is_rate_limit:
+                    if self._key_pool is not None and slot is not None:
+                        wait_time = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
+                        first_in_episode = self._key_pool.pause_key(slot.key, wait_time)
+                        self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, wait_time)
+                        if first_in_episode:
+                            if self._key_pool.enabled_count() > 1:
+                                self._log(
+                                    f"{prefix}⏸️ {slot.label}: {classified.message_vi} — tạm nghỉ riêng key này "
+                                    f"{wait_time:.0f}s, chuyển sang key khác ({log_label})"
+                                )
+                            else:
+                                self._log(
+                                    f"{prefix}⏸️ {classified.message_vi} — tạm dừng {wait_time:.0f}s "
+                                    f"rồi tiếp tục ({log_label})"
+                                )
+                        continue
                     if self._rate_limiter is not None:
                         wait_time = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
                     else:
@@ -498,72 +561,26 @@ class OcrBatchRunner:
                         self._live_workers = max(0, self._live_workers - 1)
                         worker_counted = False
                         return
-                    cfg_snapshot = self._config
-                    use_batch = (
-                        self._ocr_batch_fn is not None
-                        and cfg_snapshot.pages_per_request > 1
-                        and len(self._pending) >= 2
-                    )
-                    if use_batch:
-                        take_n = min(cfg_snapshot.pages_per_request, len(self._pending))
-                        batch_tasks = [self._pending.popleft() for _ in range(take_n)]
-                    else:
-                        batch_tasks = [self._pending.popleft()]
-                    self._in_flight_count += len(batch_tasks)
-                    in_flight_active = len(batch_tasks)
+                    task = self._pending.popleft()
+                    self._in_flight_count += 1
+                    in_flight_active = 1
 
                 if self._on_page_started is not None:
-                    self._on_page_started(batch_tasks[0])
+                    self._on_page_started(task)
 
                 start_elapsed = self._elapsed_sec()
-                completed_entries: list[tuple[PageTask, list[dict[str, Any]], int, bool]] = []
-                if len(batch_tasks) > 1:
-                    names = ", ".join(t.filename for t in batch_tasks)
-                    self._log(
-                        f"[{batch_tasks[0].page_index + 1:03d}–{batch_tasks[-1].page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
-                        f"⏳ Đang thực hiện OCR gộp {len(batch_tasks)} ảnh ({names})..."
-                    )
-                    batch_map, batch_attempts, batch_failed, aborted = self._run_with_retries(
-                        batch_tasks[0].page_index,
-                        f"lô {len(batch_tasks)} ảnh",
-                        lambda cfg, paths=[t.image_path for t in batch_tasks]: self._ocr_batch_fn(paths, cfg),
-                    )
-                    if aborted:
-                        return
-                    batch_map = batch_map if isinstance(batch_map, dict) else {}
-                    for slot_idx, task in enumerate(batch_tasks):
-                        slot_entry = batch_map.get(slot_idx)
-                        if not batch_failed and slot_entry is not None and not slot_entry[1]:
-                            completed_entries.append((task, list(slot_entry[0]), batch_attempts, False))
-                            continue
-                        self._log(
-                            f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(self._elapsed_sec())}] "
-                            f"↻ Tách lẻ OCR lại ảnh {task.filename}..."
-                        )
-                        single_items, single_attempts, single_failed, single_aborted = self._run_with_retries(
-                            task.page_index,
-                            task.filename,
-                            lambda cfg, p=task.image_path: self._ocr_page_fn(p, cfg),
-                        )
-                        if single_aborted:
-                            return
-                        completed_entries.append(
-                            (task, list(single_items or []), batch_attempts + single_attempts, single_failed)
-                        )
-                else:
-                    task = batch_tasks[0]
-                    self._log(
-                        f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
-                        f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
-                    )
-                    single_items, single_attempts, single_failed, single_aborted = self._run_with_retries(
-                        task.page_index,
-                        task.filename,
-                        lambda cfg, p=task.image_path: self._ocr_page_fn(p, cfg),
-                    )
-                    if single_aborted:
-                        return
-                    completed_entries.append((task, list(single_items or []), single_attempts, single_failed))
+                self._log(
+                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
+                    f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
+                )
+                single_items, single_attempts, single_failed, single_aborted = self._run_with_retries(
+                    task.page_index,
+                    task.filename,
+                    lambda cfg, p=task.image_path: self._ocr_page_fn(p, cfg),
+                )
+                if single_aborted:
+                    return
+                completed_entries = [(task, list(single_items or []), single_attempts, single_failed)]
 
                 end_elapsed = self._elapsed_sec()
                 page_results = [

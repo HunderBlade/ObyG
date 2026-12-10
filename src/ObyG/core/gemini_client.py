@@ -128,12 +128,12 @@ def is_fatal_api_error(exc: Exception) -> bool:
     return classify_api_error(exc).is_fatal
 
 
-def _sanitize_error_message(exc: Exception | str, api_key: str) -> str:
-    """Redact API key from exception text and keep first line concise."""
+def _sanitize_error_message(exc: Exception | str, api_key: str | Iterable[str]) -> str:
+    """Redact API key(s) from exception text and keep first line concise."""
     first_line = redact_secrets(str(exc), api_key).split("\n")[0]
     return first_line[:220]
 
 
-def format_friendly_api_error(exc: Exception | str, api_key: str = "") -> str:
+def format_friendly_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") -> str:
     """Format API or network exceptions into concise, redacted Vietnamese messages."""
     return classify_api_error(exc, api_key).message_vi
