@@ -259,7 +259,16 @@ class TestMultiCropOcr(unittest.TestCase):
             img_path = Path(tmp) / "p.png"
             Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
             host = _Host(img_path)
-            answers = ['["補1"]', '[]', '["補2", "補3"]']
+            answers = [
+                json.dumps(
+                    [
+                        {"region_index": 1, "texts": ["補1"]},
+                        {"region_index": 2, "texts": []},
+                        {"region_index": 3, "texts": ["補2", "補3"]},
+                    ],
+                    ensure_ascii=False,
+                )
+            ]
 
             with (
                 patch("ObyG.ui.ocr_workflow.create_genai_client", return_value=SimpleNamespace(close=lambda: None)),

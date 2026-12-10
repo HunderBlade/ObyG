@@ -14,6 +14,9 @@ from typing import Any, Callable
 MIN_THREADS = 1
 MAX_THREADS = 4
 DEFAULT_THREADS = 2
+MIN_PAGES_PER_REQUEST = 1
+MAX_PAGES_PER_REQUEST = 10
+DEFAULT_PAGES_PER_REQUEST = 3
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING = "high"
 THINKING_OPTIONS = ("minimal", "low", "medium", "high", "xhigh")
@@ -125,6 +128,7 @@ class AppConfig:
     translation_honorifics: str = DEFAULT_HONORIFICS_MODE
     translation_context_enabled: bool = False
     translation_context_text: str = ""
+    pages_per_request: int = DEFAULT_PAGES_PER_REQUEST
     rpm_overrides: dict[str, int] = field(default_factory=dict)
 
 
@@ -139,6 +143,7 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
+    pages_per_request: int = DEFAULT_PAGES_PER_REQUEST
 
 
 @dataclass(frozen=True)
@@ -266,6 +271,21 @@ def normalize_num_threads(value: Any) -> int:
     return DEFAULT_THREADS
 
 
+def normalize_pages_per_request(value: Any) -> int:
+    """Return an integer pages-per-request count clamped to 1..MAX_PAGES_PER_REQUEST."""
+    if isinstance(value, bool):
+        return DEFAULT_PAGES_PER_REQUEST
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_PAGES_PER_REQUEST
+    if parsed < MIN_PAGES_PER_REQUEST:
+        return DEFAULT_PAGES_PER_REQUEST
+    if parsed > MAX_PAGES_PER_REQUEST:
+        return MAX_PAGES_PER_REQUEST
+    return parsed
+
+
 def normalize_box_2d(raw_box: Any) -> list[int] | None:
     """Normalize and validate [ymin, xmin, ymax, xmax] into clamped 0..1000 ints, or None."""
     if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
@@ -338,6 +358,7 @@ def load_config(
         translation_honorifics=normalize_honorifics_mode(data.get("translation_honorifics")),
         translation_context_enabled=data.get("translation_context_enabled") is True,
         translation_context_text=data.get("translation_context_text") if isinstance(data.get("translation_context_text"), str) else "",
+        pages_per_request=normalize_pages_per_request(data.get("pages_per_request")),
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
     )
 
@@ -379,6 +400,7 @@ def save_config(
         "translation_honorifics": normalize_honorifics_mode(config.translation_honorifics),
         "translation_context_enabled": bool(config.translation_context_enabled),
         "translation_context_text": config.translation_context_text if isinstance(config.translation_context_text, str) else "",
+        "pages_per_request": normalize_pages_per_request(config.pages_per_request),
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
     }
     try:

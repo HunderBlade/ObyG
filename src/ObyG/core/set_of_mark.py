@@ -21,8 +21,11 @@ from ObyG.core.prompts import (
     RUBY_PROMPT,
     SOM_PROMPT,
     SOM_PROMPT_SFX,
+    BatchSomPage,
+    BatchSomRubyPage,
     SomOcrItem,
     SomRubyOcrItem,
+    build_multi_page_som_prompt,
     format_sfx_text,
     parse_ocr_response_items,
 )
@@ -178,6 +181,59 @@ def build_request(
         list[SomRubyOcrItem] if furigana else list[SomOcrItem],
         page,
         include_sfx=include_sfx,
+    )
+
+
+@dataclass
+class MultiPageSomRequest:
+    """Multiple pages combined into one Set-of-Mark request."""
+
+    contents: list[Any]
+    schema: Any
+    slot_requests: dict[int, OcrRequest]
+    plain_slots: list[int]
+
+
+def build_multi_page_request(
+    image_paths: list[Any],
+    target_size: int,
+    furigana: bool = False,
+    include_sfx: bool = False,
+) -> MultiPageSomRequest | None:
+    """Prepare a multi-page Set-of-Mark request when >= 2 pages have detected columns."""
+    slot_requests: dict[int, OcrRequest] = {}
+    plain_slots: list[int] = []
+    contents: list[Any] = []
+
+    for slot_idx, image_path in enumerate(image_paths):
+        try:
+            req = build_request(image_path, target_size, furigana=furigana, include_sfx=include_sfx)
+        except Exception:
+            req = None
+        if req is None:
+            plain_slots.append(slot_idx)
+            continue
+        slot_requests[slot_idx] = req
+        contents.extend(
+            [
+                f"PAGE {slot_idx} — IMAGE 1 (clean page):",
+                req.contents[1],
+                f"PAGE {slot_idx} — IMAGE 2 (marked page):",
+                req.contents[3],
+            ]
+        )
+
+    if len(slot_requests) < 2:
+        return None
+
+    prompt_body = (SOM_PROMPT_SFX if include_sfx else SOM_PROMPT) + (RUBY_PROMPT if furigana else "")
+    contents.append(build_multi_page_som_prompt(prompt_body, len(image_paths)))
+    schema = list[BatchSomRubyPage] if furigana else list[BatchSomPage]
+    return MultiPageSomRequest(
+        contents=contents,
+        schema=schema,
+        slot_requests=slot_requests,
+        plain_slots=plain_slots,
     )
 
 

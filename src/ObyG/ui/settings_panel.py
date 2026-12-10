@@ -16,6 +16,7 @@ from ObyG.core.config import (
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
     DEFAULT_HONORIFICS_MODE,
+    DEFAULT_PAGES_PER_REQUEST,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THEME,
     DEFAULT_THINKING,
@@ -39,6 +40,7 @@ from ObyG.core.config import (
     normalize_api_mode,
     normalize_honorifics_mode,
     normalize_num_threads,
+    normalize_pages_per_request,
     normalize_prompt_mode,
     normalize_theme,
     normalize_translation_mode,
@@ -427,6 +429,9 @@ class SettingsPanelMixin:
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
+            pages_per_request=normalize_pages_per_request(
+                getattr(self, "pages_per_request", DEFAULT_PAGES_PER_REQUEST)
+            ),
         )
 
     def toggle_pause(self):
@@ -558,6 +563,7 @@ class SettingsPanelMixin:
             combo_hon.set(HONORIFICS_LABELS[self.translation_honorifics])
         self.translation_context_enabled = bool(cfg.translation_context_enabled)
         self.translation_context_text = cfg.translation_context_text or ""
+        self.pages_per_request = normalize_pages_per_request(cfg.pages_per_request)
         if hasattr(self, "_refresh_translation_context_button"):
             self._refresh_translation_context_button()
         self._sync_translation_mode_control_state("normal")
@@ -591,6 +597,9 @@ class SettingsPanelMixin:
             ),
             translation_context_enabled=bool(getattr(self, "translation_context_enabled", False)),
             translation_context_text=str(getattr(self, "translation_context_text", "") or ""),
+            pages_per_request=normalize_pages_per_request(
+                getattr(self, "pages_per_request", DEFAULT_PAGES_PER_REQUEST)
+            ),
             rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)

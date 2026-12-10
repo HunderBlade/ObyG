@@ -62,14 +62,20 @@ from ObyG.core.image_utils import (
     prepare_image_bytes,
 )
 from ObyG.ui.notify import notify_if_away
-from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.set_of_mark import build_multi_page_request, build_request, marks_supported, save_raw_response
 from ObyG.core.furigana import parse_segments
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
+    BatchOcrPage,
+    MultiRegionCropEntry,
     OcrBoxItem,
     REGION_RUBY_PROMPT,
     SAFETY_SETTINGS,
+    build_multi_page_plain_prompt,
+    build_multi_region_crop_prompt,
     get_ocr_prompt,
+    parse_multi_page_raw_sections,
+    parse_multi_region_response,
     parse_ocr_response_items,
     parse_ocr_response_texts,
 )
@@ -189,6 +195,7 @@ class OcrWorkflowMixin:
                 image_files=self.image_files,
                 initial_config=runtime_cfg,
                 ocr_page_fn=self._ocr_single_page,
+                ocr_batch_fn=self._ocr_batch_pages,
                 on_log=self.log,
                 on_progress_snapshot=self._on_runner_progress_snapshot,
                 on_page_completed=self._on_runner_page_completed,
@@ -273,6 +280,73 @@ class OcrWorkflowMixin:
                     self.log(f"⚠️ {image_path.name}: Thiếu/sai box_2d, thử OCR lại 1 lần...")
 
             return items
+        finally:
+            if hasattr(client, "close"):
+                client.close()
+
+    def _ocr_batch_pages(
+        self,
+        image_paths: list[Path],
+        cfg: RuntimeBatchConfig,
+    ) -> dict[int, tuple[list[dict], bool]]:
+        """Run one multi-page OCR request and return {slot_idx: (items, needs_single_fallback)}."""
+        if not image_paths:
+            return {}
+        if len(image_paths) == 1:
+            return {0: (self._ocr_single_page(image_paths[0], cfg), False)}
+
+        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+        try:
+            if marks_supported(cfg.prompt_mode):
+                som_req = build_multi_page_request(
+                    image_paths,
+                    OCR_TARGET_SIZE,
+                    furigana=True,
+                    include_sfx=is_sfx_prompt_mode(cfg.prompt_mode),
+                )
+                if som_req is not None:
+                    raw_text = _call_gemini(client, cfg, som_req.contents, som_req.schema)
+                    sections = parse_multi_page_raw_sections(raw_text, len(image_paths))
+                    out: dict[int, tuple[list[dict], bool]] = {}
+                    for slot_idx, req in som_req.slot_requests.items():
+                        sec = sections.get(slot_idx)
+                        if sec is None:
+                            out[slot_idx] = ([], True)
+                            continue
+                        try:
+                            items, has_invalid = req.parse(sec)
+                            built = self._build_edit_items_from_parsed(items)
+                            out[slot_idx] = (built, bool(built and has_invalid))
+                        except Exception:
+                            out[slot_idx] = ([], True)
+                    for plain_idx in som_req.plain_slots:
+                        out[plain_idx] = ([], True)
+                    return out
+
+            contents: list = []
+            for slot_idx, img_path in enumerate(image_paths):
+                img_bytes, mime_type = prepare_image_bytes(img_path, OCR_TARGET_SIZE)
+                contents.append(f"PAGE {slot_idx}:")
+                contents.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
+            base_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=False)
+            if marks_supported(cfg.prompt_mode):
+                base_prompt += REGION_RUBY_PROMPT
+            contents.append(build_multi_page_plain_prompt(base_prompt, len(image_paths)))
+            raw_text = _call_gemini(client, cfg, contents, list[BatchOcrPage])
+            sections = parse_multi_page_raw_sections(raw_text, len(image_paths))
+            out_plain: dict[int, tuple[list[dict], bool]] = {}
+            for slot_idx, img_path in enumerate(image_paths):
+                sec = sections.get(slot_idx)
+                if sec is None:
+                    out_plain[slot_idx] = ([], True)
+                    continue
+                try:
+                    items, has_invalid = parse_ocr_response_items(sec)
+                    built = self._build_edit_items_from_parsed(items, img_path)
+                    out_plain[slot_idx] = (built, bool(built and has_invalid))
+                except Exception:
+                    out_plain[slot_idx] = ([], True)
+            return out_plain
         finally:
             if hasattr(client, "close"):
                 client.close()
@@ -578,27 +652,32 @@ class OcrWorkflowMixin:
                         region_prompt += REGION_RUBY_PROMPT
                     client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
                     total_boxes = len(active_boxes)
-                    for box_idx, box in enumerate(active_boxes, start=1):
-                        if total_boxes > 1:
-                            self.after(
-                                0,
-                                lambda bi=box_idx, tb=total_boxes: (
-                                    self.lbl_reocr_status.configure(text=f"Đang OCR ô {bi}/{tb}...")
-                                    if getattr(self, "is_edit_mode", False)
-                                    and getattr(self, "current_img_index", -1) == page_idx
-                                    and hasattr(self, "lbl_reocr_status")
-                                    else None
-                                ),
-                            )
-                        img_bytes, mime_type = prepare_cropped_image_bytes(img_path, box)
-                        image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
-                        contents = [image_part, region_prompt]
-                        box_items: list[dict] | None = None
+                    if total_boxes >= 2:
+                        self.after(
+                            0,
+                            lambda tb=total_boxes: (
+                                self.lbl_reocr_status.configure(text=f"Đang OCR gộp {tb} ô...")
+                                if getattr(self, "is_edit_mode", False)
+                                and getattr(self, "current_img_index", -1) == page_idx
+                                and hasattr(self, "lbl_reocr_status")
+                                else None
+                            ),
+                        )
+                        batch_contents: list = []
+                        region_parts: list = []
+                        for region_num, box in enumerate(active_boxes, start=1):
+                            img_bytes, mime_type = prepare_cropped_image_bytes(img_path, box)
+                            part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
+                            region_parts.append(part)
+                            batch_contents.append(f"REGION {region_num}:")
+                            batch_contents.append(part)
+                        batch_contents.append(build_multi_region_crop_prompt(region_prompt, total_boxes))
+
+                        parsed_regions: dict[int, list[str]] = {}
                         for attempt in range(MAX_PAGE_RETRIES + 1):
                             try:
-                                raw_text = _call_gemini(client, cfg, contents, list[str])
-                                raw_texts = parse_ocr_response_texts(raw_text)
-                                box_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                                raw_text = _call_gemini(client, cfg, batch_contents, list[MultiRegionCropEntry])
+                                parsed_regions = parse_multi_region_response(raw_text, total_boxes)
                                 last_exc = None
                                 break
                             except Exception as exc:
@@ -625,9 +704,75 @@ class OcrWorkflowMixin:
                                         f"sau {int(wait_sec)}s ({err_msg})"
                                     )
                                 time.sleep(wait_sec)
-                        if last_exc is not None or box_items is None:
-                            break
-                        box_results.append((box, box_items))
+
+                        if last_exc is None:
+                            for box_idx, box in enumerate(active_boxes):
+                                if box_idx in parsed_regions:
+                                    raw_texts = parsed_regions[box_idx]
+                                    box_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                                    box_results.append((box, box_items))
+                                    continue
+                                contents = [region_parts[box_idx], region_prompt]
+                                box_items = None
+                                for attempt in range(MAX_PAGE_RETRIES + 1):
+                                    try:
+                                        raw_text = _call_gemini(client, cfg, contents, list[str])
+                                        raw_texts = parse_ocr_response_texts(raw_text)
+                                        box_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                                        last_exc = None
+                                        break
+                                    except Exception as exc:
+                                        last_exc = exc
+                                        if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
+                                            break
+                                        retry_num = attempt + 1
+                                        retries_done = retry_num
+                                        wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
+                                        time.sleep(wait_sec)
+                                if last_exc is not None or box_items is None:
+                                    box_results = []
+                                    break
+                                box_results.append((box, box_items))
+                    else:
+                        for box_idx, box in enumerate(active_boxes, start=1):
+                            img_bytes, mime_type = prepare_cropped_image_bytes(img_path, box)
+                            image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)
+                            contents = [image_part, region_prompt]
+                            box_items = None
+                            for attempt in range(MAX_PAGE_RETRIES + 1):
+                                try:
+                                    raw_text = _call_gemini(client, cfg, contents, list[str])
+                                    raw_texts = parse_ocr_response_texts(raw_text)
+                                    box_items = [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]
+                                    last_exc = None
+                                    break
+                                except Exception as exc:
+                                    last_exc = exc
+                                    if is_non_retryable(exc) or attempt >= MAX_PAGE_RETRIES:
+                                        break
+                                    retry_num = attempt + 1
+                                    retries_done = retry_num
+                                    wait_sec = retry_delay_sec(retry_num, REOCR_MAX_RETRY_DELAY)
+                                    self.after(
+                                        0,
+                                        lambda r=retry_num: (
+                                            self.lbl_reocr_status.configure(text=f"Thử lại {r}/{MAX_PAGE_RETRIES}...")
+                                            if getattr(self, "is_edit_mode", False)
+                                            and getattr(self, "current_img_index", -1) == page_idx
+                                            and hasattr(self, "lbl_reocr_status")
+                                            else None
+                                        ),
+                                    )
+                                    if hasattr(self, "log"):
+                                        err_msg = format_friendly_api_error(exc, cfg.api_key)
+                                        self.log(
+                                            f"⚠️ {img_path.name}: Re-OCR lỗi — thử lại lần {retry_num}/{MAX_PAGE_RETRIES} "
+                                            f"sau {int(wait_sec)}s ({err_msg})"
+                                        )
+                                    time.sleep(wait_sec)
+                            if last_exc is not None or box_items is None:
+                                break
+                            box_results.append((box, box_items))
                     if last_exc is None:
                         result_items = [it for _, b_items in box_results for it in b_items]
                 else:
