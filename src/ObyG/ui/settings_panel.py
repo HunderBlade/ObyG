@@ -109,7 +109,7 @@ class SettingsPanelMixin:
     # ---------------------------------------------------------
     def setup_right_panel(self):
         self.panel_right = ctk.CTkFrame(self, fg_color="transparent")
-        self.panel_right.grid(row=0, column=1, padx=(8, 16), pady=16, sticky="nsew")
+        self.panel_right.grid(row=0, column=2, padx=(0, 16), pady=16, sticky="nsew")
 
         self.frame_setup = ctk.CTkFrame(self.panel_right, fg_color="transparent")
         self.frame_setup.pack(expand=True, fill="both")
@@ -564,6 +564,9 @@ class SettingsPanelMixin:
         self.translation_context_enabled = bool(cfg.translation_context_enabled)
         self.translation_context_text = cfg.translation_context_text or ""
         self.pages_per_request = normalize_pages_per_request(cfg.pages_per_request)
+        self.edit_split_ratio = cfg.edit_split_ratio
+        if hasattr(self, "_apply_panel_split_layout"):
+            self._apply_panel_split_layout()
         if hasattr(self, "_refresh_translation_context_button"):
             self._refresh_translation_context_button()
         self._sync_translation_mode_control_state("normal")
@@ -601,6 +604,7 @@ class SettingsPanelMixin:
                 getattr(self, "pages_per_request", DEFAULT_PAGES_PER_REQUEST)
             ),
             rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
+            edit_split_ratio=getattr(self, "edit_split_ratio", 0.54),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 
@@ -633,6 +637,8 @@ class SettingsPanelMixin:
                     indicator.configure(bg=resolve_color(BTN_PRIMARY, target))
             except (tk.TclError, AttributeError):
                 pass
+        if hasattr(self, "_sync_split_divider_visual"):
+            self._sync_split_divider_visual()
         if persist:
             self.save_settings()
 

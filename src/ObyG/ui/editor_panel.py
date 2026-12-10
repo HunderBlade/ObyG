@@ -509,16 +509,8 @@ class EditorPanelMixin:
         raw_mode = normalize_translation_view_mode(getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE))
         self.translation_view_mode = raw_mode
         mode = self._effective_translation_view_mode()
-        if hasattr(self, "grid_columnconfigure"):
-            try:
-                if mode == TRANSLATION_VIEW_SPLIT3:
-                    self.grid_columnconfigure(0, weight=38, minsize=360, uniform="panels")
-                    self.grid_columnconfigure(1, weight=62, minsize=560, uniform="panels")
-                else:
-                    self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
-                    self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
-            except (tk.TclError, AttributeError):
-                pass
+        if hasattr(self, "_apply_panel_split_layout"):
+            self._apply_panel_split_layout()
         self._sync_translation_view_controls()
         if hasattr(self, "_sync_ruby_view"):
             self._sync_ruby_view()

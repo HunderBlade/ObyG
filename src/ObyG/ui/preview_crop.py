@@ -49,7 +49,7 @@ class PreviewCropMixin:
 
     def setup_left_panel(self):
         self.panel_left = ctk.CTkFrame(self, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
-        self.panel_left.grid(row=0, column=0, padx=(16, 8), pady=16, sticky="nsew")
+        self.panel_left.grid(row=0, column=0, padx=(16, 0), pady=16, sticky="nsew")
 
         self.frame_top_loader = ctk.CTkFrame(self.panel_left, fg_color="transparent")
         self.frame_top_loader.pack(fill="x", padx=16, pady=(16, 0))

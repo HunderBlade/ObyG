@@ -471,6 +471,8 @@ class OcrWorkflowMixin:
         self.set_config_controls_state("normal")
         self.is_edit_mode = True
         self.canvas_frame.configure(border_color=BORDER)
+        if hasattr(self, "_apply_panel_split_layout"):
+            self._apply_panel_split_layout()
 
         self.frame_top_loader.pack_forget()
         self.frame_setup.pack_forget()
@@ -994,10 +996,13 @@ class OcrWorkflowMixin:
         self._exit_crop_mode()
         if hasattr(self, "_hide_ruby_view"):
             self._hide_ruby_view()
-        if hasattr(self, "grid_columnconfigure"):
+        if hasattr(self, "_apply_panel_split_layout"):
+            self._apply_panel_split_layout()
+        elif hasattr(self, "grid_columnconfigure"):
             try:
                 self.grid_columnconfigure(0, weight=54, minsize=520, uniform="panels")
-                self.grid_columnconfigure(1, weight=46, minsize=520, uniform="panels")
+                self.grid_columnconfigure(1, weight=0, minsize=16)
+                self.grid_columnconfigure(2, weight=46, minsize=520, uniform="panels")
             except (tk.TclError, AttributeError):
                 pass
         self._clear_edit_histories()

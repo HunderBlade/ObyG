@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -93,6 +94,16 @@ RATE_WINDOW_SEC = 60.0
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUP_COUNT = 3
 
+MIN_EDIT_SPLIT_RATIO = 0.25
+MAX_EDIT_SPLIT_RATIO = 0.75
+DEFAULT_EDIT_SPLIT_RATIO = 0.54
+MIN_EDIT_PANE_WIDTH_PX = 320
+SETUP_LEFT_WEIGHT = 54
+SETUP_RIGHT_WEIGHT = 46
+SETUP_MIN_PANE_WIDTH_PX = 520
+SPLIT_WEIGHT_SCALE = 1000
+SPLIT_DIVIDER_WIDTH_PX = 16
+
 def resolve_data_dir(
     is_frozen: bool | None = None,
     local_appdata: str | None = None,
@@ -130,6 +141,7 @@ class AppConfig:
     translation_context_text: str = ""
     pages_per_request: int = DEFAULT_PAGES_PER_REQUEST
     rpm_overrides: dict[str, int] = field(default_factory=dict)
+    edit_split_ratio: float = DEFAULT_EDIT_SPLIT_RATIO
 
 
 @dataclass(frozen=True)
@@ -286,6 +298,23 @@ def normalize_pages_per_request(value: Any) -> int:
     return parsed
 
 
+def normalize_edit_split_ratio(value: Any) -> float:
+    """Return a finite Edit-mode left-pane split ratio clamped to [0.25, 0.75]."""
+    if isinstance(value, bool) or value is None:
+        return DEFAULT_EDIT_SPLIT_RATIO
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_EDIT_SPLIT_RATIO
+    if not math.isfinite(parsed):
+        return DEFAULT_EDIT_SPLIT_RATIO
+    if parsed < MIN_EDIT_SPLIT_RATIO:
+        return MIN_EDIT_SPLIT_RATIO
+    if parsed > MAX_EDIT_SPLIT_RATIO:
+        return MAX_EDIT_SPLIT_RATIO
+    return round(parsed, 4)
+
+
 def normalize_box_2d(raw_box: Any) -> list[int] | None:
     """Normalize and validate [ymin, xmin, ymax, xmax] into clamped 0..1000 ints, or None."""
     if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
@@ -360,6 +389,7 @@ def load_config(
         translation_context_text=data.get("translation_context_text") if isinstance(data.get("translation_context_text"), str) else "",
         pages_per_request=normalize_pages_per_request(data.get("pages_per_request")),
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
+        edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
     )
 
 
@@ -402,6 +432,7 @@ def save_config(
         "translation_context_text": config.translation_context_text if isinstance(config.translation_context_text, str) else "",
         "pages_per_request": normalize_pages_per_request(config.pages_per_request),
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
+        "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))
