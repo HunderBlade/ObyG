@@ -46,3 +46,6 @@ Thumbs.db
 # Local AI assistant notes
 CLAUDE.md
 docs/PLAN-*.md
+AGENTS.md
+.docs/
+graphify-out/
