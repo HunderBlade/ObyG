@@ -26,6 +26,7 @@ from ObyG.core.config import (
 )
 from ObyG.core.gemini_client import create_genai_client
 from ObyG.core.image_utils import build_page_checkpoint_keys
+from ObyG.core.key_pool import ApiKeyPool
 from ObyG.core.translator import TranslationResult, load_context_text_file, translate_chapter
 from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
 from ObyG.ui.theme import (
@@ -123,12 +124,22 @@ class TranslationWorkflowMixin:
         if hasattr(self, "lbl_reocr_status") and getattr(self, "is_edit_mode", False):
             self.lbl_reocr_status.configure(text="Đang hủy dịch...")
 
+    def _resolve_translate_key_pool(self, primary_key: str) -> tuple[str, ...]:
+        resolve_fn = getattr(self, "_resolve_all_api_keys", None)
+        if resolve_fn is not None:
+            keys = resolve_fn()
+            if keys:
+                return keys
+        return (primary_key,) if primary_key else ()
+
     def start_post_ocr_translation(self) -> None:
         """Translate full chapter on main panel before entering Edit Mode."""
         api_key, model_name, thinking_level, supports_thinking, api_mode = self._resolve_translate_config()
         if not self._validate_api_key(api_key, "Dịch"):
             self.enter_edit_mode(just_translated=False)
             return
+        all_keys = self._resolve_translate_key_pool(api_key)
+        effective_primary = all_keys[0] if all_keys else api_key
 
         cancel_event = threading.Event()
         self._translate_cancel_event = cancel_event
@@ -162,9 +173,10 @@ class TranslationWorkflowMixin:
                 )
 
             try:
-                client = create_genai_client(api_key, api_mode=api_mode)
+                pool = ApiKeyPool(all_keys, overrides=getattr(self, "rpm_overrides", {}))
+                promote_fn = getattr(self, "_promote_primary_key_on_failure", None)
                 result = translate_chapter(
-                    client=client,
+                    client=None,
                     model=model_name,
                     thinking_level=thinking_level,
                     supports_thinking=supports_thinking,
@@ -172,11 +184,24 @@ class TranslationWorkflowMixin:
                     target_pages=None,
                     cancel_event=cancel_event,
                     on_chunk_progress=_on_chunk_progress,
-                    api_key=api_key,
+                    api_key=effective_primary,
                     honorifics_mode=honorifics_mode,
                     custom_context=custom_context,
                     enable_global_brief=True,
                     on_status=_on_status,
+                    key_pool=pool,
+                    client_factory=lambda k: create_genai_client(k, api_mode=api_mode),
+                    on_key_disabled=(
+                        (
+                            lambda fk, rsn, rep: self.after(
+                                0,
+                                lambda f=fk, r=rsn, p=rep: promote_fn(f, replacement_key=p, reason=r),
+                            )
+                        )
+                        if promote_fn is not None
+                        else None
+                    ),
+                    on_log=getattr(self, "log", None),
                 )
             except Exception as exc:
                 result = TranslationResult(error_message=str(exc))
@@ -587,6 +612,8 @@ class TranslationWorkflowMixin:
         api_key, model_name, thinking_level, supports_thinking, api_mode = self._resolve_translate_config()
         if not self._validate_api_key(api_key, "Dịch"):
             return
+        all_keys = self._resolve_translate_key_pool(api_key)
+        effective_primary = all_keys[0] if all_keys else api_key
 
         cancel_event = threading.Event()
         self._translate_cancel_event = cancel_event
@@ -608,20 +635,34 @@ class TranslationWorkflowMixin:
                 )
 
             try:
-                client = create_genai_client(api_key, api_mode=api_mode)
+                pool = ApiKeyPool(all_keys, overrides=getattr(self, "rpm_overrides", {}))
+                promote_fn = getattr(self, "_promote_primary_key_on_failure", None)
                 result = translate_chapter(
-                    client=client,
+                    client=None,
                     model=model_name,
                     thinking_level=thinking_level,
                     supports_thinking=supports_thinking,
                     ocr_results=snapshot_results,
                     target_pages=target_pages,
                     cancel_event=cancel_event,
-                    api_key=api_key,
+                    api_key=effective_primary,
                     honorifics_mode=honorifics_mode,
                     custom_context=custom_context,
                     enable_global_brief=True,
                     on_status=_on_status,
+                    key_pool=pool,
+                    client_factory=lambda k: create_genai_client(k, api_mode=api_mode),
+                    on_key_disabled=(
+                        (
+                            lambda fk, rsn, rep: self.after(
+                                0,
+                                lambda f=fk, r=rsn, p=rep: promote_fn(f, replacement_key=p, reason=r),
+                            )
+                        )
+                        if promote_fn is not None
+                        else None
+                    ),
+                    on_log=getattr(self, "log", None),
                 )
             except Exception as exc:
                 result = TranslationResult(error_message=str(exc))

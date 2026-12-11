@@ -144,7 +144,7 @@ def edit_ocr_api_keys_dialog(
 ) -> list[str] | None:
     """Modal dialog to add/remove/paste extra OCR API keys (one per line). Returns None on cancel."""
     window = ctk.CTkToplevel(parent)
-    window.title("Quản lý API Key cho OCR")
+    window.title("Quản lý danh sách API Key")
     window.configure(fg_color=BG_PANEL)
     window.resizable(True, True)
     window.minsize(460, 320)
@@ -153,9 +153,9 @@ def edit_ocr_api_keys_dialog(
 
     primary_clean = primary_key.strip() if isinstance(primary_key, str) else ""
     primary_note = (
-        f"API Key chính #1: {mask_api_key(primary_clean)} (dùng cho Dịch, Tải Model & OCR)"
+        f"API Key chính #1: {mask_api_key(primary_clean)} (dùng chung cho OCR, Re-OCR, Dịch & Tải Model)"
         if primary_clean
-        else "Chưa nhập API Key chính #1 ở màn hình Cài đặt."
+        else "Chưa nhập API Key chính #1 — hệ thống sẽ tự lấy key đầu tiên bên dưới nếu có."
     )
     ctk.CTkLabel(
         window,
@@ -167,7 +167,7 @@ def edit_ocr_api_keys_dialog(
 
     ctk.CTkLabel(
         window,
-        text="Các API Key phụ cho OCR (mỗi dòng 1 key — hỗ trợ dán nhiều dòng):",
+        text="Các API Key dự phòng / chia tải (mỗi dòng 1 key — tự thay thế Key #1 khi lỗi):",
         justify="left",
         text_color=TEXT_MAIN,
         font=FONT_BODY,

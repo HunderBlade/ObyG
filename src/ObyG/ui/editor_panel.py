@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import tkinter as tk
+from typing import Iterable
 
 import customtkinter as ctk
 
@@ -37,13 +38,17 @@ from ObyG.core.editor_state import (
     UNDO_ICON,
     compute_drop_slot_from_y,
     compute_next_selected_row,
+    delete_edit_items,
     get_default_selected_row,
+    is_multi_drop_noop,
     map_drop_slot_to_target_index,
     merge_edit_items,
     move_edit_item,
+    move_edit_items,
     normalize_pasted_single_line,
     renumber_edit_items,
     reorder_edit_item,
+    reorder_edit_items,
     split_edit_item_at_cursor,
 )
 from ObyG.ui.dialogs import HoverTip
@@ -291,6 +296,15 @@ class EditorPanelMixin:
         widget.bind("<Control-Shift-s>", lambda e: self._on_shortcut_save_as())
         widget.bind("<Control-t>", lambda e: self._on_shortcut_toggle_lang())
         widget.bind("<Control-T>", lambda e: self._on_shortcut_toggle_lang())
+        widget.bind("<Escape>", lambda e: self._on_shortcut_escape())
+
+    def _on_shortcut_escape(self):
+        if not _safe_attr(self, "is_edit_mode", False):
+            return None
+        if len(EditorPanelMixin._get_selected_indices(self)) > 1:
+            EditorPanelMixin._clear_multi_selection(self, keep_row=_safe_attr(self, "selected_row_index", -1))
+            return "break"
+        return None
 
     def _on_shortcut_undo(self):
         if not getattr(self, "is_edit_mode", False):
@@ -797,6 +811,8 @@ class EditorPanelMixin:
             new_items = snapshot.to_items()
             self.ocr_results[self.current_img_index] = new_items
             self.selected_row_index = -1
+            self.selected_row_indices = set()
+            self._selection_anchor_index = None
             self.selected_field = getattr(snapshot, "selected_field", "text")
             self._sync_edit_rows_in_place(new_items)
             self._get_page_history(self.current_img_index)
@@ -857,6 +873,8 @@ class EditorPanelMixin:
 
         self.edit_rows = []
         self.selected_row_index = -1
+        self.selected_row_indices = set()
+        self._selection_anchor_index = None
         self._drag_state = None
 
         data_list = self.ocr_results.get(index, [])
@@ -895,7 +913,14 @@ class EditorPanelMixin:
         entry.bind("<FocusOut>", lambda e: self._flush_typing_snapshot())
         entry.bind("<KeyRelease>", self._schedule_typing_snapshot)
         entry.bind("<Button-3>", lambda e, ent=entry: self.show_context_menu(e, ent))
-        entry.bind("<Button-1>", lambda e: setattr(self, "_picked_row", None), add="+")
+        entry.bind(
+            "<Button-1>",
+            lambda e: (
+                setattr(self, "_picked_row", None),
+                self._clear_multi_selection(keep_row=None) if len(self._get_selected_indices()) > 1 else None,
+            ),
+            add="+",
+        )
         entry.bind("<Up>", lambda e, ent=entry: self._handle_vertical_arrow(ent, -1))
         entry.bind("<Down>", lambda e, ent=entry: self._handle_vertical_arrow(ent, 1))
         entry.bind("<Return>", lambda e, r=row_data, f=field: self.split_box_at_cursor(r, field=f))
@@ -988,19 +1013,29 @@ class EditorPanelMixin:
         else:
             self.edit_rows.insert(max(0, insert_at), row_data)
 
-        def on_lbl_enter(e, lbl=lbl_num):
+        def on_lbl_enter(e, lbl=lbl_num, r=row_data):
             if getattr(self, "_drag_state", None) and self._drag_state.get("active"):
                 return
             try:
-                lbl.configure(cursor="hand2", fg_color=BTN_HOVER)
+                selected = self._get_selected_indices()
+                idx = self.edit_rows.index(r) if r in self.edit_rows else -1
+                if len(selected) > 1 and idx in selected:
+                    lbl.configure(cursor="hand2")
+                else:
+                    lbl.configure(cursor="hand2", fg_color=BTN_HOVER)
             except (tk.TclError, AttributeError):
                 pass
 
-        def on_lbl_leave(e, lbl=lbl_num):
+        def on_lbl_leave(e, lbl=lbl_num, r=row_data):
             if getattr(self, "_drag_state", None) and self._drag_state.get("active"):
                 return
             try:
-                lbl.configure(cursor="", fg_color="transparent")
+                selected = self._get_selected_indices()
+                idx = self.edit_rows.index(r) if r in self.edit_rows else -1
+                if len(selected) > 1 and idx in selected:
+                    lbl.configure(cursor="", fg_color=BTN_PRIMARY)
+                else:
+                    lbl.configure(cursor="", fg_color="transparent")
             except (tk.TclError, AttributeError):
                 pass
 
@@ -1079,15 +1114,89 @@ class EditorPanelMixin:
                 pass
         return root_bounds, local_bounds
 
+    def _get_selected_indices(self) -> list[int]:
+        row_count = len(_safe_attr(self, "edit_rows", []))
+        raw = _safe_attr(self, "selected_row_indices", None)
+        if not raw:
+            idx = _safe_attr(self, "selected_row_index", -1)
+            return [idx] if 0 <= idx < row_count else []
+        return sorted(i for i in raw if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < row_count)
+
+    def _refresh_row_selection_visuals(self) -> None:
+        edit_rows = _safe_attr(self, "edit_rows", [])
+        selected = set(EditorPanelMixin._get_selected_indices(self))
+        multi = len(selected) > 1
+        for i, row in enumerate(edit_rows):
+            is_sel = i in selected
+            EditorPanelMixin._set_row_bg(row, ROW_SELECTED if is_sel else "transparent")
+            lbl = row.get("lbl")
+            if lbl is not None:
+                try:
+                    if multi and is_sel:
+                        lbl.configure(fg_color=BTN_PRIMARY, text_color=TEXT_ON_ACCENT)
+                    else:
+                        lbl.configure(fg_color="transparent", text_color=TEXT_MAIN)
+                except (tk.TclError, AttributeError):
+                    pass
+
+    def _set_multi_selection(
+        self,
+        indices: Iterable[int],
+        active_idx: int | None = None,
+        anchor_idx: int | None = None,
+    ) -> None:
+        row_count = len(_safe_attr(self, "edit_rows", []))
+        clean = sorted({int(i) for i in indices if 0 <= int(i) < row_count})
+        self.selected_row_indices = set(clean)
+        if active_idx is not None and 0 <= active_idx < row_count:
+            self.selected_row_index = active_idx
+        elif clean:
+            self.selected_row_index = clean[0]
+        else:
+            self.selected_row_index = -1
+        if anchor_idx is not None and 0 <= anchor_idx < row_count:
+            self._selection_anchor_index = anchor_idx
+        EditorPanelMixin._refresh_row_selection_visuals(self)
+        if self.__dict__.get("is_edit_mode", False):
+            if hasattr(self, "_schedule_preview_overlay_refresh"):
+                self._schedule_preview_overlay_refresh(scroll_to_selected=False)
+            elif hasattr(self, "refresh_preview_overlay"):
+                self.refresh_preview_overlay(scroll_to_selected=False)
+
+    def _clear_multi_selection(self, keep_row: int | None = None) -> None:
+        row_count = len(_safe_attr(self, "edit_rows", []))
+        if keep_row is not None and 0 <= keep_row < row_count:
+            self.selected_row_indices = {keep_row}
+            self.selected_row_index = keep_row
+            self._selection_anchor_index = keep_row
+        else:
+            idx = _safe_attr(self, "selected_row_index", -1)
+            self.selected_row_indices = {idx} if 0 <= idx < row_count else set()
+        EditorPanelMixin._refresh_row_selection_visuals(self)
+
     def _on_drag_start(self, event, row_data) -> None:
         try:
             idx = self.edit_rows.index(row_data)
         except ValueError:
             self._drag_state = None
             return
+        try:
+            event_state = int(getattr(event, "state", 0))
+        except (TypeError, ValueError):
+            event_state = 0
+        ctrl = bool(event_state & 0x0004)
+        shift = bool(event_state & 0x0001)
+        current_selected = set(EditorPanelMixin._get_selected_indices(self))
+        if not ctrl and not shift and idx in current_selected and len(current_selected) > 1:
+            drag_indices = sorted(current_selected)
+        else:
+            drag_indices = [idx]
         root_bounds, local_bounds = self._collect_drag_bounds()
         self._drag_state = {
             "source_idx": idx,
+            "drag_indices": drag_indices,
+            "ctrl": ctrl,
+            "shift": shift,
             "start_y": int(getattr(event, "y_root", 0)),
             "active": False,
             "target_slot": -1,
@@ -1096,7 +1205,7 @@ class EditorPanelMixin:
         }
 
     def _on_drag_motion(self, event, row_data) -> None:
-        state = getattr(self, "_drag_state", None)
+        state = _safe_attr(self, "_drag_state", None)
         if not state or len(self.edit_rows) < 2:
             return
         cur_y = int(getattr(event, "y_root", state["start_y"]))
@@ -1110,23 +1219,50 @@ class EditorPanelMixin:
         if slot == state["target_slot"]:
             return
         state["target_slot"] = slot
-        source_idx = int(state["source_idx"])
-        if slot < 0 or slot == source_idx or slot == source_idx + 1:
+        drag_indices = state.get("drag_indices") or [int(state["source_idx"])]
+        if is_multi_drop_noop(drag_indices, slot, len(self.edit_rows)):
             self._hide_drag_indicator()
         else:
             self._show_drag_indicator(slot, local_bounds)
 
     def _on_drag_release(self, event, row_data) -> None:
-        state = getattr(self, "_drag_state", None)
+        state = _safe_attr(self, "_drag_state", None)
         self._drag_state = None
         self._hide_drag_indicator()
         if not state:
             return
         source_idx = int(state["source_idx"])
+        ctrl = bool(state.get("ctrl", False))
+        shift = bool(state.get("shift", False))
         if not state["active"]:
+            if not (0 <= source_idx < len(self.edit_rows)):
+                return
+            if ctrl:
+                selected = set(EditorPanelMixin._get_selected_indices(self))
+                if source_idx in selected:
+                    selected.discard(source_idx)
+                else:
+                    selected.add(source_idx)
+                active = source_idx if source_idx in selected else (min(selected) if selected else -1)
+                EditorPanelMixin._set_multi_selection(self, selected, active_idx=active, anchor_idx=source_idx)
+                self._picked_row = row_data if source_idx in selected else None
+                return
+            if shift:
+                anchor = _safe_attr(self, "_selection_anchor_index", None)
+                if anchor is None or not (0 <= anchor < len(self.edit_rows)):
+                    cur = _safe_attr(self, "selected_row_index", -1)
+                    anchor = cur if 0 <= cur < len(self.edit_rows) else source_idx
+                lo, hi = min(anchor, source_idx), max(anchor, source_idx)
+                EditorPanelMixin._set_multi_selection(self, range(lo, hi + 1), active_idx=source_idx, anchor_idx=anchor)
+                self._picked_row = row_data
+                return
             self._pick_row(source_idx)
             return
         target_slot = int(state.get("target_slot", -1))
+        drag_indices = list(state.get("drag_indices") or [source_idx])
+        if len(drag_indices) > 1:
+            EditorPanelMixin.reorder_rows_to_slot(self, drag_indices, target_slot)
+            return
         to_index = map_drop_slot_to_target_index(source_idx, target_slot, len(self.edit_rows))
         if 0 <= source_idx < len(self.edit_rows) and to_index != source_idx:
             self.reorder_row_to(source_idx, to_index)
@@ -1152,6 +1288,9 @@ class EditorPanelMixin:
             return False
 
     def _on_delete_key(self, row_data, event=None, field: str | None = None):
+        if len(EditorPanelMixin._get_selected_indices(self)) > 1 and not self.__dict__.get("is_reocr_running"):
+            self.delete_box()
+            return "break"
         if not self._row_is_picked(row_data) or self.__dict__.get("is_reocr_running"):
             if field is None:
                 return self.handle_smart_merge_delete(row_data, event)
@@ -1177,13 +1316,7 @@ class EditorPanelMixin:
         if changed and self.__dict__.get("ruby_view_visible"):
             self.refresh_ruby_view()
 
-    def reorder_row_to(self, from_index: int, to_index: int) -> None:
-        self._flush_typing_snapshot()
-        self.save_current_edit_text()
-        data_list = self.ocr_results.get(self.current_img_index, [])
-        updated, new_idx = reorder_edit_item(data_list, from_index, to_index)
-        if new_idx == from_index:
-            return
+    def _apply_reordered_items_to_rows(self, updated: list[dict]) -> None:
         self.ocr_results[self.current_img_index] = updated
         if len(self.edit_rows) == len(updated):
             for i, row in enumerate(self.edit_rows):
@@ -1193,7 +1326,30 @@ class EditorPanelMixin:
                 self._write_row_texts(row, str(updated[i].get("text", "")), str(updated[i].get("vi_text", "")))
         else:
             self.populate_edit_table(self.current_img_index, select_default=False)
+
+    def reorder_row_to(self, from_index: int, to_index: int) -> None:
+        self._flush_typing_snapshot()
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        updated, new_idx = reorder_edit_item(data_list, from_index, to_index)
+        if new_idx == from_index:
+            return
+        self._apply_reordered_items_to_rows(updated)
         self._pick_row(new_idx)
+        self._record_structural_snapshot()
+
+    def reorder_rows_to_slot(self, selected_indices: Iterable[int], slot_index: int) -> None:
+        self._flush_typing_snapshot()
+        self.save_current_edit_text()
+        data_list = self.ocr_results.get(self.current_img_index, [])
+        clean_selected = sorted({int(i) for i in selected_indices if 0 <= int(i) < len(data_list)})
+        if is_multi_drop_noop(clean_selected, slot_index, len(data_list)):
+            return
+        updated, new_indices = reorder_edit_items(data_list, clean_selected, slot_index)
+        self._apply_reordered_items_to_rows(updated)
+        if new_indices:
+            self._set_multi_selection(new_indices, active_idx=new_indices[0], anchor_idx=new_indices[0])
+            self._picked_row = self.edit_rows[new_indices[0]] if new_indices[0] < len(self.edit_rows) else None
         self._record_structural_snapshot()
 
     def _perform_smart_merge(self, target_index: int) -> None:
@@ -1429,18 +1585,14 @@ class EditorPanelMixin:
         self._picked_row = None
         if not (0 <= index < len(self.edit_rows)):
             self.selected_row_index = -1
+            self.selected_row_indices = set()
+            self._selection_anchor_index = None
             return
 
-        prev_idx = getattr(self, "selected_row_index", -1)
         self.selected_row_index = index
-        if 0 <= prev_idx < len(self.edit_rows) and prev_idx != index:
-            EditorPanelMixin._set_row_bg(self.edit_rows[prev_idx], "transparent")
-        elif prev_idx < 0:
-            for i, row in enumerate(self.edit_rows):
-                if i != index:
-                    EditorPanelMixin._set_row_bg(row, "transparent")
-
-        EditorPanelMixin._set_row_bg(self.edit_rows[index], ROW_SELECTED)
+        self.selected_row_indices = {index}
+        self._selection_anchor_index = index
+        EditorPanelMixin._refresh_row_selection_visuals(self)
         target_entry = EditorPanelMixin._get_active_entry_for_row(self, self.edit_rows[index])
 
         if target_entry is not None:
@@ -1478,6 +1630,19 @@ class EditorPanelMixin:
                     data_list[i].pop("vi_text", None)
 
     def _move_selected_box(self, direction: int):
+        selected = EditorPanelMixin._get_selected_indices(self)
+        if len(selected) > 1:
+            self._flush_typing_snapshot()
+            self.save_current_edit_text()
+            data_list = self.ocr_results.get(self.current_img_index, [])
+            updated, new_indices = move_edit_items(data_list, selected, direction)
+            if new_indices == selected:
+                return
+            EditorPanelMixin._apply_reordered_items_to_rows(self, updated)
+            EditorPanelMixin._set_multi_selection(self, new_indices, active_idx=new_indices[0], anchor_idx=new_indices[0])
+            self._record_structural_snapshot()
+            return
+
         idx = self.selected_row_index
         if idx < 0:
             return
@@ -1528,6 +1693,35 @@ class EditorPanelMixin:
         self._record_structural_snapshot()
 
     def delete_box(self):
+        selected = EditorPanelMixin._get_selected_indices(self)
+        if len(selected) > 1:
+            self._flush_typing_snapshot()
+            self.save_current_edit_text()
+            data_list = self.ocr_results.get(self.current_img_index, [])
+            updated, next_idx = delete_edit_items(data_list, selected)
+            for idx in reversed(selected):
+                if 0 <= idx < len(self.edit_rows):
+                    self.edit_rows[idx]["frame"].destroy()
+                    self.edit_rows.pop(idx)
+            self.ocr_results[self.current_img_index] = updated
+            if len(self.edit_rows) == len(updated):
+                self._renumber_rows()
+            else:
+                self.populate_edit_table(self.current_img_index, select_default=False)
+            self.selected_row_indices = set()
+            self._selection_anchor_index = None
+            if 0 <= next_idx < len(self.edit_rows):
+                self.select_row(next_idx, cursor_to_start=True)
+            else:
+                self.selected_row_index = -1
+                if self.__dict__.get("is_edit_mode", False):
+                    if hasattr(self, "refresh_preview_overlay"):
+                        self.refresh_preview_overlay(scroll_to_selected=False)
+                    if hasattr(self, "refresh_ruby_view"):
+                        self.refresh_ruby_view()
+            self._record_structural_snapshot()
+            return
+
         idx = self.selected_row_index
         if 0 <= idx < len(self.edit_rows):
             self._flush_typing_snapshot()

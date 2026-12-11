@@ -110,6 +110,28 @@ def fetch_available_models(
             client.close()
 
 
+def probe_api_key(
+    api_key: str,
+    api_mode: str = DEFAULT_API_MODE,
+    client_factory: Callable[[str], Any] | None = None,
+) -> None:
+    """Verify an API key with a lightweight metadata call (no generation quota consumed)."""
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not clean_key:
+        raise ValueError("API key must not be empty.")
+
+    if client_factory is not None:
+        client = client_factory(clean_key)
+    else:
+        client = create_genai_client(clean_key, api_mode=api_mode)
+
+    try:
+        next(iter(client.models.list()), None)
+    finally:
+        if hasattr(client, "close"):
+            client.close()
+
+
 _FATAL_STATUS_CODES = {400, 401, 403, 404}
 _FATAL_ERROR_MARKERS = (
     "API_KEY_INVALID",

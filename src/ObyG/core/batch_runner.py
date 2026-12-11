@@ -135,6 +135,7 @@ class OcrBatchRunner:
         rate_limiter: RateLimiter | None = None,
         max_overload_retries: int = MAX_503_RETRIES,
         key_pool: ApiKeyPool | None = None,
+        on_key_disabled: Callable[[str, str, str | None], None] | None = None,
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -159,6 +160,7 @@ class OcrBatchRunner:
         self._max_page_retries = max(0, int(max_page_retries))
         self._rate_limiter = rate_limiter
         self._max_overload_retries = max(0, int(max_overload_retries))
+        self._on_key_disabled = on_key_disabled
         if key_pool is not None:
             self._key_pool: ApiKeyPool | None = key_pool
         elif rate_limiter is None and len(self._config.all_ocr_keys) > 1:
@@ -476,6 +478,15 @@ class OcrBatchRunner:
                             f"{prefix}🔑 {slot.label} gặp lỗi ({classified.message_vi}) — "
                             f"vô hiệu hóa key này và chuyển sang key khác (còn {remaining} key)"
                         )
+                        if self._on_key_disabled is not None:
+                            try:
+                                self._on_key_disabled(
+                                    slot.key,
+                                    classified.message_vi,
+                                    self._key_pool.first_enabled_key(),
+                                )
+                            except Exception:
+                                pass
                     continue
 
                 if is_non_retryable(exc):

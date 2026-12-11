@@ -145,6 +145,85 @@ def map_drop_slot_to_target_index(from_index: int, slot_index: int, row_count: i
     return slot_index - 1
 
 
+def _clean_selected_indices(selected_indices: Iterable[int], row_count: int) -> list[int]:
+    return sorted({int(i) for i in selected_indices if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < row_count})
+
+
+def is_multi_drop_noop(selected_indices: Iterable[int], slot_index: int, row_count: int) -> bool:
+    """Return True when dropping selected_indices at slot_index would produce no order change."""
+    selected = _clean_selected_indices(selected_indices, row_count)
+    if not selected or row_count < 2 or not (0 <= slot_index <= row_count):
+        return True
+    is_contiguous = (selected[-1] - selected[0] + 1) == len(selected)
+    return is_contiguous and (selected[0] <= slot_index <= selected[-1] + 1)
+
+
+def reorder_edit_items(
+    items: list[dict[str, Any]],
+    selected_indices: Iterable[int],
+    slot_index: int,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Move all selected_indices as a contiguous block to insertion slot_index, preserving relative order."""
+    updated = renumber_edit_items(items)
+    row_count = len(updated)
+    selected = _clean_selected_indices(selected_indices, row_count)
+    if not selected or is_multi_drop_noop(selected, slot_index, row_count):
+        return updated, selected
+
+    selected_set = set(selected)
+    moving = [updated[i] for i in selected]
+    remaining = [item for idx, item in enumerate(updated) if idx not in selected_set]
+    insert_pos = slot_index - sum(1 for i in selected if i < slot_index)
+    insert_pos = max(0, min(insert_pos, len(remaining)))
+    result = remaining[:insert_pos] + moving + remaining[insert_pos:]
+    new_indices = list(range(insert_pos, insert_pos + len(moving)))
+    return renumber_edit_items(result), new_indices
+
+
+def move_edit_items(
+    items: list[dict[str, Any]],
+    selected_indices: Iterable[int],
+    direction: int,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Shift selected_indices up (-1) or down (+1) by one slot while preserving relative order."""
+    if direction not in (-1, 1):
+        raise ValueError(f"direction must be -1 or 1, got {direction}")
+    updated = renumber_edit_items(items)
+    row_count = len(updated)
+    selected = _clean_selected_indices(selected_indices, row_count)
+    if not selected:
+        return updated, []
+
+    positions = set(selected)
+    ordered = selected if direction == -1 else list(reversed(selected))
+    for idx in ordered:
+        target = idx + direction
+        if 0 <= target < row_count and target not in positions:
+            updated[idx], updated[target] = updated[target], updated[idx]
+            positions.remove(idx)
+            positions.add(target)
+    return renumber_edit_items(updated), sorted(positions)
+
+
+def delete_edit_items(
+    items: list[dict[str, Any]],
+    selected_indices: Iterable[int],
+) -> tuple[list[dict[str, Any]], int]:
+    """Delete all selected_indices and return (renumbered_items, next_selected_index)."""
+    updated = renumber_edit_items(items)
+    row_count = len(updated)
+    selected = _clean_selected_indices(selected_indices, row_count)
+    if not selected:
+        return updated, (0 if updated else -1)
+    selected_set = set(selected)
+    remaining = [item for idx, item in enumerate(updated) if idx not in selected_set]
+    renumbered = renumber_edit_items(remaining)
+    if not renumbered:
+        return renumbered, -1
+    next_idx = min(selected[0], len(renumbered) - 1)
+    return renumbered, next_idx
+
+
 def _is_cjk_or_cjk_punct(ch: str) -> bool:
     """Return True if ch is a CJK character, Kana, Hangul, or CJK/fullwidth punctuation."""
     if not ch:

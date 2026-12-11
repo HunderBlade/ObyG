@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from ObyG.core.api_errors import PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
 from ObyG.core.config import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
@@ -46,6 +47,7 @@ from ObyG.core.config import (
     list_saved_checkpoints,
     load_checkpoint,
     load_config,
+    mask_api_key,
     normalize_api_mode,
     normalize_editor_text_size,
     normalize_honorifics_mode,
@@ -65,6 +67,7 @@ from ObyG.core.gemini_client import (
     fetch_available_models,
 )
 from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files, common_image_root
+from ObyG.core.key_pool import promote_healthy_primary
 from ObyG.ui.dialogs import HoverTip, choose_saved_chapter_dialog, edit_ocr_api_keys_dialog
 from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
@@ -524,8 +527,80 @@ class SettingsPanelMixin:
         choice = self.__dict__.get("seg_export")
         return False if choice is None else choice.get() == EXPORT_CHOICES[1]
 
+    def _set_entry_api_text(self, value: str) -> None:
+        entry = self.__dict__.get("entry_api")
+        if entry is None:
+            return
+        try:
+            prev_state = entry.cget("state")
+        except (tk.TclError, AttributeError):
+            prev_state = None
+        try:
+            if prev_state == "disabled":
+                entry.configure(state="normal")
+            entry.delete(0, tk.END)
+            if value:
+                entry.insert(0, value)
+            if prev_state == "disabled":
+                entry.configure(state="disabled")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _resolve_all_api_keys(self) -> tuple[str, ...]:
+        """Return ordered unique API keys, promoting an extra key if primary is empty."""
+        entry = self.__dict__.get("entry_api")
+        primary = entry.get().strip() if entry is not None else ""
+        extras = list(getattr(self, "ocr_api_keys", []) or [])
+        if not primary and extras:
+            new_primary, new_extras = promote_healthy_primary("", extras, "")
+            if new_primary:
+                self._set_entry_api_text(new_primary)
+                self.ocr_api_keys = list(new_extras)
+                self._refresh_api_key_badge()
+                if hasattr(self, "log"):
+                    self.log(f"🔑 API Key chính đang trống — tự động dùng {mask_api_key(new_primary)} làm Key chính.")
+                if hasattr(self, "save_settings"):
+                    self.save_settings()
+                primary = new_primary
+                extras = list(new_extras)
+        return build_ocr_key_pool(primary, extras)
+
+    def _promote_primary_key_on_failure(
+        self,
+        failed_key: str,
+        replacement_key: str | None = None,
+        reason: str = "",
+    ) -> str | None:
+        """Promote a healthy key to primary when primary failed, pushing failed key to extras."""
+        entry = self.__dict__.get("entry_api")
+        current_primary = entry.get().strip() if entry is not None else ""
+        extras = list(getattr(self, "ocr_api_keys", []) or [])
+        new_primary, new_extras = promote_healthy_primary(
+            current_primary,
+            extras,
+            failed_key,
+            replacement_key=replacement_key,
+        )
+        if not new_primary or new_primary == current_primary:
+            return None
+        self._set_entry_api_text(new_primary)
+        self.ocr_api_keys = list(new_extras)
+        self._refresh_api_key_badge()
+        if hasattr(self, "save_settings"):
+            self.save_settings()
+        if hasattr(self, "log"):
+            reason_suffix = f" ({reason})" if reason else ""
+            self.log(
+                f"🔄 API Key chính {mask_api_key(failed_key)} gặp lỗi{reason_suffix} — "
+                f"đã tự động đổi {mask_api_key(new_primary)} lên làm Key chính và đẩy key cũ xuống cuối danh sách phụ."
+            )
+        return new_primary
+
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
+            pool_keys = self._resolve_all_api_keys()
+            if pool_keys:
+                return True
             messagebox.showerror("Error", f"Please enter API Key before {action_label}.")
             return False
         return True
@@ -643,7 +718,8 @@ class SettingsPanelMixin:
     def refresh_models_async(self, manual: bool = False):
         if self.is_loading_models:
             return
-        api_key = self.entry_api.get().strip()
+        all_keys = self._resolve_all_api_keys()
+        api_key = all_keys[0] if all_keys else ""
         if manual:
             if not self._validate_api_key(api_key, "tải danh sách model"):
                 return
@@ -655,17 +731,39 @@ class SettingsPanelMixin:
         self.btn_refresh_models.configure(state="disabled", text="Đang tải...")
 
         def _worker():
-            try:
-                loaded = fetch_available_models(api_key, api_mode=api_mode)
-                if not loaded:
-                    self.log(f"⚠️ Không tìm thấy model phù hợp từ {api_mode}, dùng danh sách mặc định.")
-                    self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+            last_exc: Exception | None = None
+            first_err_msg = ""
+            for idx, key in enumerate(all_keys):
+                try:
+                    loaded = fetch_available_models(key, api_mode=api_mode)
+                    if idx > 0:
+                        self.after(
+                            0,
+                            lambda fk=all_keys[0], rep=key, rsn=first_err_msg: self._promote_primary_key_on_failure(
+                                fk,
+                                replacement_key=rep,
+                                reason=rsn,
+                            ),
+                        )
+                    if not loaded:
+                        self.log(f"⚠️ Không tìm thấy model phù hợp từ {api_mode}, dùng danh sách mặc định.")
+                        self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+                        return
+                    self.after(0, lambda m=loaded: self._apply_loaded_models(m, manual=manual, provider=api_mode))
                     return
-                self.after(0, lambda m=loaded: self._apply_loaded_models(m, manual=manual, provider=api_mode))
-            except Exception as exc:
-                msg = _sanitize_error_message(exc, api_key)
-                self.log(f"⚠️ Không thể tải danh sách model từ {api_mode} ({msg}). Dùng danh sách mặc định.")
-                self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+                except Exception as exc:
+                    last_exc = exc
+                    classified = classify_api_error(exc, all_keys)
+                    if idx == 0:
+                        first_err_msg = classified.message_vi
+                    if classified.kind in PER_KEY_FATAL_KINDS or classified.kind in RATE_LIMIT_KINDS:
+                        if idx + 1 < len(all_keys):
+                            continue
+                    break
+
+            msg = _sanitize_error_message(last_exc or "Unknown error", all_keys)
+            self.log(f"⚠️ Không thể tải danh sách model từ {api_mode} ({msg}). Dùng danh sách mặc định.")
+            self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
 
         threading.Thread(target=_worker, daemon=True).start()
 

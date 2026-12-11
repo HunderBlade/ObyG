@@ -3,22 +3,119 @@
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
+from ObyG.core.api_errors import ApiErrorKind, classify_api_error
 from ObyG.core.config import (
     DEFAULT_RATE_PAUSE_SEC,
     RATE_WINDOW_SEC,
+    build_ocr_key_pool,
     clean_rpm_overrides,
     mask_api_key,
+    normalize_ocr_api_keys,
 )
 from ObyG.core.rate_limiter import default_rpm_for_model
 
 
 class AllKeysExhaustedError(Exception):
     """Raised when every configured OCR API key has been disabled in the active run."""
+
+
+@dataclass(frozen=True)
+class KeyHealthResult:
+    """Result of probing a single configured API key before running a batch."""
+
+    index: int
+    key: str
+    label: str
+    ok: bool
+    error_kind: ApiErrorKind | None = None
+    message_vi: str = ""
+
+
+def _dedupe_keys(keys: Iterable[str]) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in keys:
+        if not isinstance(raw, str):
+            continue
+        k = raw.strip()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        cleaned.append(k)
+    return cleaned
+
+
+def check_api_keys_health(
+    keys: Iterable[str],
+    probe_fn: Callable[[str], Any],
+    max_workers: int = 8,
+) -> list[KeyHealthResult]:
+    """Concurrently probe every unique API key and return KeyHealthResult in input order."""
+    cleaned = _dedupe_keys(keys)
+    if not cleaned:
+        return []
+
+    def _probe_one(idx: int, key: str) -> KeyHealthResult:
+        label = mask_api_key(key, idx)
+        try:
+            probe_fn(key)
+            return KeyHealthResult(index=idx, key=key, label=label, ok=True)
+        except Exception as exc:
+            classified = classify_api_error(exc, cleaned)
+            return KeyHealthResult(
+                index=idx,
+                key=key,
+                label=label,
+                ok=False,
+                error_kind=classified.kind,
+                message_vi=classified.message_vi,
+            )
+
+    workers = max(1, min(int(max_workers), len(cleaned)))
+    if workers == 1:
+        return [_probe_one(idx, key) for idx, key in enumerate(cleaned, start=1)]
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_probe_one, idx, key) for idx, key in enumerate(cleaned, start=1)]
+        return [fut.result() for fut in futures]
+
+
+def promote_healthy_primary(
+    primary_key: str,
+    extra_keys: Iterable[str],
+    failed_key: str,
+    replacement_key: str | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Promote a healthy key to primary when primary_key is empty or matches failed_key.
+
+    The failed primary key (if non-empty) is moved to the end of extra_keys rather than deleted.
+    """
+    primary = primary_key.strip() if isinstance(primary_key, str) else ""
+    failed = failed_key.strip() if isinstance(failed_key, str) else ""
+    pool = build_ocr_key_pool(primary, extra_keys)
+
+    if primary and primary != failed:
+        return primary, normalize_ocr_api_keys(list(extra_keys), primary_key=primary)
+
+    rep = replacement_key.strip() if isinstance(replacement_key, str) else ""
+    candidates = [k for k in pool if k != failed]
+    if rep and rep != failed and rep in candidates:
+        new_primary = rep
+    elif candidates:
+        new_primary = candidates[0]
+    else:
+        return primary, normalize_ocr_api_keys(list(extra_keys), primary_key=primary)
+
+    remaining_extras = [k for k in candidates if k != new_primary]
+    if failed:
+        remaining_extras.append(failed)
+    return new_primary, tuple(remaining_extras)
 
 
 @dataclass
@@ -108,6 +205,13 @@ class ApiKeyPool:
 
     def has_enabled_keys(self) -> bool:
         return self.enabled_count() > 0
+
+    def first_enabled_key(self) -> str | None:
+        with self._lock:
+            for slot in self._slots:
+                if not slot.disabled:
+                    return slot.key
+        return None
 
     def _slot_wait_locked(self, slot: KeySlot, model: str, now: float) -> float:
         pause_wait = max(0.0, slot.pause_until - now)

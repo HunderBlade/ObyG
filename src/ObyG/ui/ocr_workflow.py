@@ -49,7 +49,7 @@ from ObyG.core.export import (
     has_any_translation,
 )
 from ObyG.core.api_errors import PER_KEY_FATAL_KINDS, classify_api_error
-from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
+from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool, check_api_keys_health
 from ObyG.core.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -57,6 +57,7 @@ from ObyG.core.gemini_client import (
     create_genai_client,
     format_friendly_api_error,
     is_fatal_api_error,
+    probe_api_key,
 )
 from ObyG.core.image_utils import (
     OCR_TARGET_SIZE,
@@ -180,50 +181,123 @@ class OcrWorkflowMixin:
 
         self.set_config_controls_state("disabled")
         self.btn_start.configure(state="disabled", text="Đang xử lý...", fg_color=BTN_IDLE, text_color=TEXT_MUTED)
-        self.btn_pause.configure(state="normal", text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
-        self._set_stop_button("normal")
+        self.btn_pause.configure(state="disabled", text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
+        self._set_stop_button("disabled")
+        self.batch_runner = None
 
         runtime_cfg = self._build_runtime_config()
+        all_keys = runtime_cfg.all_ocr_keys
         effective_threads = min(runtime_cfg.num_threads, total_images)
         self.canvas_frame.configure(border_color=BTN_PRIMARY)
         self.progress_bar.set(0)
         self.lbl_status_main.configure(
-            text=format_progress_status(0, total_images, effective_threads, None),
+            text=f"Đang kiểm tra {len(all_keys)} API Key...",
             text_color=TEXT_MAIN,
         )
+        if hasattr(self, "log"):
+            self.log(f"🔍 Đang kiểm tra {len(all_keys)} API Key trước khi chạy OCR ({runtime_cfg.api_mode})...")
 
-        try:
-            pool = ApiKeyPool(
-                runtime_cfg.all_ocr_keys,
-                overrides=getattr(self, "rpm_overrides", {}),
+        def _launch_batch(healthy_keys: tuple[str, ...], active_cfg: RuntimeBatchConfig) -> None:
+            if not self.is_running:
+                return
+            try:
+                pool = ApiKeyPool(
+                    healthy_keys,
+                    overrides=getattr(self, "rpm_overrides", {}),
+                )
+                if len(healthy_keys) > 1 and hasattr(self, "log"):
+                    self.log(f"🔑 Đang dùng {len(healthy_keys)} API Key chia tải OCR ({active_cfg.api_mode}).")
+                self.btn_pause.configure(state="normal", text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
+                self._set_stop_button("normal")
+                self.lbl_status_main.configure(
+                    text=format_progress_status(0, total_images, effective_threads, None),
+                    text_color=TEXT_MAIN,
+                )
+                promote_fn = getattr(self, "_promote_primary_key_on_failure", None)
+                self.batch_runner = OcrBatchRunner(
+                    image_files=self.image_files,
+                    initial_config=active_cfg,
+                    ocr_page_fn=self._ocr_single_page,
+                    on_log=self.log,
+                    on_progress_snapshot=self._on_runner_progress_snapshot,
+                    on_page_completed=self._on_runner_page_completed,
+                    on_page_started=self._on_runner_page_started,
+                    on_complete=self._on_runner_complete,
+                    on_fatal_error=self._on_runner_fatal_error,
+                    checkpoint_file=checkpoint_file,
+                    initial_completed_pages=initial_completed_pages,
+                    request_delay=DEFAULT_REQUEST_DELAY_SEC,
+                    max_retry_delay=DEFAULT_MAX_RETRY_DELAY_SEC,
+                    clear_on_complete=False,
+                    page_keys=page_keys,
+                    key_pool=pool,
+                    on_key_disabled=(
+                        (
+                            lambda fk, rsn, rep: self.after(
+                                0,
+                                lambda f=fk, r=rsn, p=rep: promote_fn(f, replacement_key=p, reason=r),
+                            )
+                        )
+                        if promote_fn is not None
+                        else None
+                    ),
+                )
+                self.batch_runner.start()
+                if hasattr(self, "_sync_page_nav"):
+                    self._sync_page_nav()  # no page switching while the batch runs
+            except Exception as e:
+                self.log(f"FATAL ERROR: {e}")
+                self.reset_ui_after_ocr_fail()
+                messagebox.showerror("Error", str(e))
+
+        def _check_keys_worker() -> None:
+            results = check_api_keys_health(
+                all_keys,
+                probe_fn=lambda k: probe_api_key(k, api_mode=runtime_cfg.api_mode),
             )
-            if len(runtime_cfg.all_ocr_keys) > 1 and hasattr(self, "log"):
-                self.log(f"🔑 Đang dùng {len(runtime_cfg.all_ocr_keys)} API Key chia tải OCR ({runtime_cfg.api_mode}).")
-            self.batch_runner = OcrBatchRunner(
-                image_files=self.image_files,
-                initial_config=runtime_cfg,
-                ocr_page_fn=self._ocr_single_page,
-                on_log=self.log,
-                on_progress_snapshot=self._on_runner_progress_snapshot,
-                on_page_completed=self._on_runner_page_completed,
-                on_page_started=self._on_runner_page_started,
-                on_complete=self._on_runner_complete,
-                on_fatal_error=self._on_runner_fatal_error,
-                checkpoint_file=checkpoint_file,
-                initial_completed_pages=initial_completed_pages,
-                request_delay=DEFAULT_REQUEST_DELAY_SEC,
-                max_retry_delay=DEFAULT_MAX_RETRY_DELAY_SEC,
-                clear_on_complete=False,
-                page_keys=page_keys,
-                key_pool=pool,
-            )
-            self.batch_runner.start()
-            if hasattr(self, "_sync_page_nav"):
-                self._sync_page_nav()  # no page switching while the batch runs
-        except Exception as e:
-            self.log(f"FATAL ERROR: {e}")
-            self.reset_ui_after_ocr_fail()
-            messagebox.showerror("Error", str(e))
+
+            def _after_key_check() -> None:
+                if not self.is_running:
+                    return
+                healthy = [r for r in results if r.ok]
+                failed = [r for r in results if not r.ok]
+                for item in failed:
+                    if hasattr(self, "log"):
+                        self.log(f"❌ {item.label}: {item.message_vi}")
+
+                if not healthy:
+                    summary = "\n".join(f"- {item.label}: {item.message_vi}" for item in failed) or "Không có API Key hợp lệ."
+                    if hasattr(self, "log"):
+                        self.log("⛔ Tất cả API Key đều lỗi — đã hủy chạy OCR.")
+                    self.reset_ui_after_ocr_fail()
+                    messagebox.showerror(
+                        "Lỗi API Key",
+                        f"Tất cả API Key đều không hoạt động:\n\n{summary}",
+                    )
+                    return
+
+                active_cfg = runtime_cfg
+                if failed:
+                    if hasattr(self, "log"):
+                        self.log(f"✓ Kiểm tra API Key: {len(healthy)}/{len(results)} key hoạt động.")
+                    failed_primary = next((r for r in failed if r.key == runtime_cfg.api_key), None)
+                    if failed_primary is not None:
+                        promote_fn = getattr(self, "_promote_primary_key_on_failure", None)
+                        if promote_fn is not None:
+                            promote_fn(
+                                failed_primary.key,
+                                replacement_key=healthy[0].key,
+                                reason=failed_primary.message_vi,
+                            )
+                        active_cfg = self._build_runtime_config()
+                elif hasattr(self, "log"):
+                    self.log(f"✓ Kiểm tra API Key: {len(healthy)}/{len(results)} key sẵn sàng.")
+
+                _launch_batch(tuple(r.key for r in healthy), active_cfg)
+
+            self.after(0, _after_key_check)
+
+        threading.Thread(target=_check_keys_worker, daemon=True).start()
 
     @staticmethod
     def _build_edit_items_from_parsed(parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
@@ -635,6 +709,17 @@ class OcrWorkflowMixin:
                                 self.log(
                                     f"🔑 {img_path.name}: {slot.label} gặp lỗi ({classified.message_vi}) — "
                                     f"chuyển sang key khác (còn {remaining} key)"
+                                )
+                            promote_fn = getattr(self, "_promote_primary_key_on_failure", None)
+                            if newly_disabled and promote_fn is not None:
+                                rep = pool.first_enabled_key()
+                                self.after(
+                                    0,
+                                    lambda fk=slot.key, r=rep, rsn=classified.message_vi: promote_fn(
+                                        fk,
+                                        replacement_key=r,
+                                        reason=rsn,
+                                    ),
                                 )
                             continue
                         if is_non_retryable(exc):

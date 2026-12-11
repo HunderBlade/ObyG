@@ -7,13 +7,19 @@ import json
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any, Callable, Sequence
 
 from google.genai import types
 from pydantic import BaseModel
 
-from ObyG.core.api_errors import classify_api_error
-from ObyG.core.config import DEFAULT_HONORIFICS_MODE, HONORIFICS_KEEP, normalize_honorifics_mode
+from ObyG.core.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
+from ObyG.core.config import (
+    DEFAULT_HONORIFICS_MODE,
+    DEFAULT_RATE_PAUSE_SEC,
+    HONORIFICS_KEEP,
+    normalize_honorifics_mode,
+)
 from ObyG.core.error_log import log_api_error
 from ObyG.core.gemini_client import (
     _sanitize_error_message,
@@ -21,6 +27,7 @@ from ObyG.core.gemini_client import (
     format_friendly_api_error,
     is_fatal_api_error,
 )
+from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
 from ObyG.core.prompts import SAFETY_SETTINGS, dedupe_sfx_prefix, format_sfx_text
 
 TRANSLATION_CHUNK_MAX_PAGES = 40
@@ -299,6 +306,11 @@ def translate_chapter(
     custom_context: str = "",
     enable_global_brief: bool = False,
     on_status: Callable[[str], None] | None = None,
+    key_pool: ApiKeyPool | None = None,
+    client_factory: Callable[[str], Any] | None = None,
+    on_key_disabled: Callable[[str, str, str | None], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
+    max_retries: int = 3,
 ) -> TranslationResult:
     """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
     chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
@@ -312,35 +324,94 @@ def translate_chapter(
     context_tail: list[tuple[str, str]] = []
     total_chunks = len(chunks)
     global_brief = ""
+    clients_by_key: dict[str, Any] = {}
+    redact_keys: tuple[str, ...] | str = key_pool.all_keys() if key_pool is not None else api_key
 
-    if enable_global_brief and total_chunks > 1:
-        if cancel_event is not None and cancel_event.is_set():
-            for remaining in chunks:
-                failed_pages.update(remaining)
-            return TranslationResult(
-                translations=translations,
-                completed_pages=completed_pages,
-                failed_pages=failed_pages,
-                mismatched_pages=mismatched_pages,
-                cancelled=True,
-            )
-        if on_status is not None:
-            on_status("Đang đọc toàn bộ file để tổng hợp ngữ cảnh...")
-        all_non_empty = [p for ch in chunks for p in ch]
-        try:
-            global_brief = _summarize_full_chapter_context(
-                client=client,
-                model=model,
-                thinking_level=thinking_level,
-                supports_thinking=supports_thinking,
-                ocr_results=ocr_results,
-                all_pages=all_non_empty,
-                custom_context=custom_context,
-            )
-        except Exception as exc:
-            classified = classify_api_error(exc, api_key)
-            log_api_error(classified, model=model, page="translate-global-brief", api_key=api_key)
-            if is_fatal_api_error(exc):
+    def _wait_interruptible(seconds: float) -> bool:
+        remaining = max(0.0, float(seconds))
+        while remaining > 0.0:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            step = min(0.25, remaining)
+            if cancel_event is not None:
+                if cancel_event.wait(step):
+                    return False
+            else:
+                time.sleep(step)
+            remaining -= step
+        return not (cancel_event is not None and cancel_event.is_set())
+
+    def _call_with_failover(call_fn: Callable[[Any], Any], page_label: str) -> Any:
+        if key_pool is None:
+            return call_fn(client)
+
+        attempt = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Translation cancelled")
+            try:
+                slot = key_pool.acquire(model, _wait_interruptible)
+            except AllKeysExhaustedError:
+                raise
+            if slot is None:
+                raise RuntimeError("Translation cancelled")
+
+            active_client = clients_by_key.get(slot.key)
+            if active_client is None:
+                if client_factory is None:
+                    raise ValueError("client_factory is required when key_pool is provided.")
+                active_client = client_factory(slot.key)
+                clients_by_key[slot.key] = active_client
+
+            try:
+                return call_fn(active_client)
+            except Exception as exc:
+                classified = classify_api_error(exc, redact_keys)
+                log_api_error(classified, model=model, page=page_label, api_key=redact_keys)
+
+                if classified.kind in PER_KEY_FATAL_KINDS:
+                    newly_disabled, remaining = key_pool.disable_key(slot.key, classified.message_vi)
+                    if newly_disabled and on_log is not None:
+                        on_log(
+                            f"🔑 Dịch ({page_label}): {slot.label} gặp lỗi ({classified.message_vi}) — "
+                            + (f"chuyển sang key khác (còn {remaining} key)" if remaining > 0 else "hết key khả dụng")
+                        )
+                    if newly_disabled and remaining > 0 and on_key_disabled is not None:
+                        try:
+                            on_key_disabled(slot.key, classified.message_vi, key_pool.first_enabled_key())
+                        except Exception:
+                            pass
+                    if remaining == 0:
+                        raise
+                    continue
+
+                if classified.kind in RATE_LIMIT_KINDS:
+                    wait_sec = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
+                    first_ep = key_pool.pause_key(slot.key, wait_sec)
+                    if first_ep and on_log is not None:
+                        if key_pool.enabled_count() > 1:
+                            on_log(f"⏸️ Dịch ({page_label}): {slot.label} bị 429 — chuyển sang key khác")
+                        else:
+                            on_log(f"⏸️ Dịch ({page_label}): {classified.message_vi} — chờ {wait_sec:.0f}s")
+                    if attempt < max_retries + 2:
+                        attempt += 1
+                        continue
+                    raise
+
+                if classified.kind in (ApiErrorKind.SERVER_OVERLOAD, ApiErrorKind.NETWORK) and attempt < max_retries:
+                    attempt += 1
+                    wait_sec = min(15.0, float(2 ** attempt))
+                    if on_log is not None:
+                        on_log(f"⚠️ Dịch ({page_label}) lỗi tạm thời ({classified.message_vi}) — thử lại sau {int(wait_sec)}s")
+                    if not _wait_interruptible(wait_sec):
+                        raise RuntimeError("Translation cancelled")
+                    continue
+
+                raise
+
+    try:
+        if enable_global_brief and total_chunks > 1:
+            if cancel_event is not None and cancel_event.is_set():
                 for remaining in chunks:
                     failed_pages.update(remaining)
                 return TranslationResult(
@@ -348,102 +419,163 @@ def translate_chapter(
                     completed_pages=completed_pages,
                     failed_pages=failed_pages,
                     mismatched_pages=mismatched_pages,
-                    cancelled=bool(cancel_event is not None and cancel_event.is_set()),
-                    error_message=format_friendly_api_error(exc, api_key),
+                    cancelled=True,
                 )
-            global_brief = ""
+            if on_status is not None:
+                on_status("Đang đọc toàn bộ file để tổng hợp ngữ cảnh...")
+            all_non_empty = [p for ch in chunks for p in ch]
+            try:
+                global_brief = _call_with_failover(
+                    lambda c: _summarize_full_chapter_context(
+                        client=c,
+                        model=model,
+                        thinking_level=thinking_level,
+                        supports_thinking=supports_thinking,
+                        ocr_results=ocr_results,
+                        all_pages=all_non_empty,
+                        custom_context=custom_context,
+                    ),
+                    "translate-global-brief",
+                )
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    for remaining in chunks:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=True,
+                    )
+                if key_pool is None:
+                    classified = classify_api_error(exc, redact_keys)
+                    log_api_error(classified, model=model, page="translate-global-brief", api_key=redact_keys)
+                if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
+                    for remaining in chunks:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                        error_message=format_friendly_api_error(exc, redact_keys),
+                    )
+                global_brief = ""
 
-    system_instruction = build_translation_system_prompt(
-        honorifics_mode=honorifics_mode,
-        custom_context=custom_context,
-        global_brief=global_brief,
-    )
+        system_instruction = build_translation_system_prompt(
+            honorifics_mode=honorifics_mode,
+            custom_context=custom_context,
+            global_brief=global_brief,
+        )
 
-    for chunk_idx, chunk_pages in enumerate(chunks):
-        if cancel_event is not None and cancel_event.is_set():
-            for remaining in chunks[chunk_idx:]:
-                failed_pages.update(remaining)
-            return TranslationResult(
-                translations=translations,
-                completed_pages=completed_pages,
-                failed_pages=failed_pages,
-                mismatched_pages=mismatched_pages,
-                cancelled=True,
-            )
+        for chunk_idx, chunk_pages in enumerate(chunks):
+            if cancel_event is not None and cancel_event.is_set():
+                for remaining in chunks[chunk_idx:]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
 
-        if on_chunk_progress is not None:
-            on_chunk_progress(chunk_idx + 1, total_chunks)
+            if on_chunk_progress is not None:
+                on_chunk_progress(chunk_idx + 1, total_chunks)
 
-        payload_text = _build_chunk_prompt_payload(ocr_results, chunk_pages, context_tail)
-        try:
-            config_kwargs: dict[str, Any] = {
-                "system_instruction": system_instruction,
-                "response_mime_type": "application/json",
-                "response_schema": TranslationBatchResponse,
-                "safety_settings": SAFETY_SETTINGS,
-            }
-            thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
-            if thinking_kwargs:
-                config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
-            response = client.models.generate_content(
-                model=model,
-                contents=payload_text,
-                config=types.GenerateContentConfig(**config_kwargs),
-            )
-            raw_text = getattr(response, "text", None) or ""
-            parsed_pages = parse_translation_response(raw_text)
-        except Exception as exc:
-            classified = classify_api_error(exc, api_key)
-            log_api_error(classified, model=model, page=f"translate-chunk-{chunk_idx + 1}", api_key=api_key)
-            for remaining in chunks[chunk_idx:]:
-                failed_pages.update(remaining)
-            if is_fatal_api_error(exc):
-                friendly = format_friendly_api_error(exc, api_key)
-            else:
-                friendly = _sanitize_error_message(exc, api_key) or str(exc)
-            return TranslationResult(
-                translations=translations,
-                completed_pages=completed_pages,
-                failed_pages=failed_pages,
-                mismatched_pages=mismatched_pages,
-                cancelled=bool(cancel_event is not None and cancel_event.is_set()),
-                error_message=friendly,
-            )
+            payload_text = _build_chunk_prompt_payload(ocr_results, chunk_pages, context_tail)
+            try:
+                config_kwargs: dict[str, Any] = {
+                    "system_instruction": system_instruction,
+                    "response_mime_type": "application/json",
+                    "response_schema": TranslationBatchResponse,
+                    "safety_settings": SAFETY_SETTINGS,
+                }
+                thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
+                if thinking_kwargs:
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+                response = _call_with_failover(
+                    lambda c: c.models.generate_content(
+                        model=model,
+                        contents=payload_text,
+                        config=types.GenerateContentConfig(**config_kwargs),
+                    ),
+                    f"translate-chunk-{chunk_idx + 1}",
+                )
+                raw_text = getattr(response, "text", None) or ""
+                parsed_pages = parse_translation_response(raw_text)
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    for remaining in chunks[chunk_idx:]:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=True,
+                    )
+                if key_pool is None:
+                    classified = classify_api_error(exc, redact_keys)
+                    log_api_error(classified, model=model, page=f"translate-chunk-{chunk_idx + 1}", api_key=redact_keys)
+                for remaining in chunks[chunk_idx:]:
+                    failed_pages.update(remaining)
+                if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
+                    friendly = format_friendly_api_error(exc, redact_keys)
+                else:
+                    friendly = _sanitize_error_message(exc, redact_keys) or str(exc)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                    error_message=friendly,
+                )
 
-        new_tail_pairs: list[tuple[str, str]] = []
-        for p in chunk_pages:
-            jp_items = ocr_results.get(p, [])
-            if p not in parsed_pages:
-                failed_pages.add(p)
-                continue
-            raw_vi_lines = parsed_pages[p]
-            aligned, exact = reconcile_page_translations(jp_items, raw_vi_lines)
-            translations[p] = aligned
-            completed_pages.add(p)
-            if not exact:
-                mismatched_pages[p] = (len(jp_items), len(raw_vi_lines))
-            for jp_item, vi_line in zip(jp_items, aligned):
-                jp_txt = str(jp_item.get("text", "")).strip()
-                if jp_txt and vi_line.strip():
-                    new_tail_pairs.append((jp_txt, vi_line.strip()))
+            new_tail_pairs: list[tuple[str, str]] = []
+            for p in chunk_pages:
+                jp_items = ocr_results.get(p, [])
+                if p not in parsed_pages:
+                    failed_pages.add(p)
+                    continue
+                raw_vi_lines = parsed_pages[p]
+                aligned, exact = reconcile_page_translations(jp_items, raw_vi_lines)
+                translations[p] = aligned
+                completed_pages.add(p)
+                if not exact:
+                    mismatched_pages[p] = (len(jp_items), len(raw_vi_lines))
+                for jp_item, vi_line in zip(jp_items, aligned):
+                    jp_txt = str(jp_item.get("text", "")).strip()
+                    if jp_txt and vi_line.strip():
+                        new_tail_pairs.append((jp_txt, vi_line.strip()))
 
-        if new_tail_pairs:
-            context_tail = (context_tail + new_tail_pairs)[-TRANSLATION_CONTEXT_TAIL_LINES:]
+            if new_tail_pairs:
+                context_tail = (context_tail + new_tail_pairs)[-TRANSLATION_CONTEXT_TAIL_LINES:]
 
-        if cancel_event is not None and cancel_event.is_set():
-            for remaining in chunks[chunk_idx + 1 :]:
-                failed_pages.update(remaining)
-            return TranslationResult(
-                translations=translations,
-                completed_pages=completed_pages,
-                failed_pages=failed_pages,
-                mismatched_pages=mismatched_pages,
-                cancelled=True,
-            )
+            if cancel_event is not None and cancel_event.is_set():
+                for remaining in chunks[chunk_idx + 1 :]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
 
-    return TranslationResult(
-        translations=translations,
-        completed_pages=completed_pages,
-        failed_pages=failed_pages,
-        mismatched_pages=mismatched_pages,
-    )
+        return TranslationResult(
+            translations=translations,
+            completed_pages=completed_pages,
+            failed_pages=failed_pages,
+            mismatched_pages=mismatched_pages,
+        )
+    finally:
+        for c in clients_by_key.values():
+            if hasattr(c, "close"):
+                try:
+                    c.close()
+                except Exception:
+                    pass
