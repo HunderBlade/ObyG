@@ -24,6 +24,7 @@ build = [
 
 [project.scripts]
 ObyG = "ObyG.app:main"
+ObyG-desktop = "ObyG.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
