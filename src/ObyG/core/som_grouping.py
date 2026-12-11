@@ -481,7 +481,7 @@ def _join_repeated(blocks: list, page: _Page) -> list:
     result: list = []
     for block in blocks:
         prev = result[-1] if result else None
-        if prev is not None and prev.rects and block.rects and prev.box_2d is None and block.box_2d is None:
+        if prev is not None and not prev.is_sfx and not block.is_sfx and prev.rects and block.rects and prev.box_2d is None and block.box_2d is None:
             a, b = _union_all(prev.rects), _union_all(block.rects)
             same = next((k for k in range(min(len(prev.text), len(block.text) - 1), 2, -1) if prev.text.endswith(block.text[:k])), 0)
             if same and tb._rect_gap(a, b) <= 1.5 * page.ch and abs(a[1] - b[1]) <= page.ch:
@@ -804,7 +804,7 @@ def _merge_blocks(blocks: list[_Block], panels: list, page: _Page) -> list[_Bloc
         for i in range(len(blocks)):
             for j in range(i + 1, len(blocks)):
                 first, second = blocks[i], blocks[j]
-                if not _mergeable(first, second, panels, page):
+                if first.is_sfx or second.is_sfx or not _mergeable(first, second, panels, page):
                     continue
                 a, b = _union_all(first.rects), _union_all(second.rects)
                 horiz = _horizontal_pair_mergeable(first, second, page)
@@ -908,7 +908,8 @@ def _absorb_echoes(blocks: list, page: _Page) -> list:
         host = next(
             (
                 other for other in kept
-                if 4 <= tb._text_len(block.text) < tb._text_len(other.text) and other.text.endswith(block.text)
+                if block.is_sfx == other.is_sfx
+                and 4 <= tb._text_len(block.text) < tb._text_len(other.text) and other.text.endswith(block.text)
                 and block.rects and other.rects
                 and tb._rect_gap(_union_all(block.rects), _union_all(other.rects)) <= 1.2 * page.ch
             ),
@@ -930,15 +931,18 @@ def _join_split_pauses(blocks: list) -> list:
     """'…………' and '・え？' answered as two items are one column; the second one's ink holds both."""
     result: list = []
     for block in blocks:
-        if block.text.startswith("・") and result and _DOTS_ONLY.match(result[-1].text):
+        if not block.is_sfx and block.text.startswith("・") and result and not result[-1].is_sfx and _DOTS_ONLY.match(result[-1].text):
             pause = result.pop()
             block.text = pause.text + block.text.lstrip("・")
         result.append(block)
     return result
 
 
-def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[int], str]], list[tuple[str, str]]]]:
-    """(marks, dropped, columns, ruby) for every element that parse_ocr_response_items keeps, in the same order."""
+def _read_extras(
+    raw_text: str,
+    include_sfx: bool = False,
+) -> list[tuple[list[int], bool, list[tuple[list[int], str]], list[tuple[str, str]], bool]]:
+    """(marks, dropped, columns, ruby, is_sfx) for every element that parse_ocr_response_items keeps, in the same order."""
     cleaned = (raw_text or "").strip().replace("\x00", "")
     cleaned = re.sub(r"^```json\s*|\s*```$", "", cleaned, flags=re.MULTILINE).strip()
     try:
@@ -967,5 +971,7 @@ def _read_extras(raw_text: str) -> list[tuple[list[int], bool, list[tuple[list[i
         rest = _LATIN_PREFIX.sub("", value)
         spoken = bool(_SPOKEN.search(value)) or (rest != value and len(rest.replace(" ", "")) >= 3)
         ruby = furigana.clean_pairs(elem.get("ruby"))
-        extras.append((marks, elem.get("sfx") is True or (elem.get("incidental") is True and not spoken), columns, ruby))
+        is_sfx = elem.get("sfx") is True
+        dropped = (is_sfx and not include_sfx) or (elem.get("incidental") is True and not spoken)
+        extras.append((marks, dropped, columns, ruby, is_sfx))
     return extras

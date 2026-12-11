@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox
 
@@ -222,7 +223,16 @@ class UpdaterUiMixin:
             except (tk.TclError, AttributeError):
                 pass
 
+        last_progress_ts = 0.0
+
         def _on_progress(downloaded: int, total: int) -> None:
+            nonlocal last_progress_ts
+            now = time.monotonic()
+            is_edge = downloaded <= 0 or (total > 0 and downloaded >= total)
+            if not is_edge and (now - last_progress_ts) < 0.05:
+                return
+            last_progress_ts = now
+
             def _update_ui() -> None:
                 if not modal.winfo_exists():
                     return

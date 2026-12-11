@@ -284,8 +284,9 @@ class TestEditorKeyboardNavigation(unittest.TestCase):
     def test_obyg_wires_default_select_and_arrow_bindings(self) -> None:
         src = (ROOT / "src" / "ObyG" / "ui" / "editor_panel.py").read_text(encoding="utf-8")
         self.assertIn("get_default_selected_row(len(self.edit_rows))", src)
-        self.assertIn('entry.bind("<Up>", lambda e: self.navigate_edit_row(-1))', src)
-        self.assertIn('entry.bind("<Down>", lambda e: self.navigate_edit_row(1))', src)
+        self.assertIn('entry.bind("<Up>", lambda e, ent=entry: self._handle_vertical_arrow(ent, -1))', src)
+        self.assertIn('entry.bind("<Down>", lambda e, ent=entry: self._handle_vertical_arrow(ent, 1))', src)
+        self.assertIn("self.navigate_edit_row(delta)", src)
         self.assertIn("self._pick_row(source_idx)", src)
         self.assertIn("self.select_row(idx, cursor_to_start=False)", src)
         self.assertIn("self._scroll_row_into_view(index)", src)
@@ -860,8 +861,12 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         self.assertEqual(theme.FONT_VI[0], "Segoe UI")
         self.assertEqual(theme.FONT_EDITOR[0], "Segoe UI")
         self.assertEqual(theme.FONT_JP, theme.FONT_EDITOR)
+        for preset_metrics in theme.EDITOR_SIZE_METRICS.values():
+            self.assertEqual(preset_metrics["main_font"][0], "Segoe UI")
+            self.assertEqual(preset_metrics["vi_font"][0], "Segoe UI")
+            self.assertEqual(preset_metrics["num_font"][0], "Segoe UI")
         add_row_src = inspect.getsource(editor_panel.EditorPanelMixin.add_row_ui)
-        self.assertIn("font=FONT_EDITOR", add_row_src)
+        self.assertIn("get_editor_size_metrics", add_row_src)
 
     def test_ctrl_row_shortcuts_bound_and_guarded(self) -> None:
         import inspect
@@ -1181,32 +1186,26 @@ class TestExportAndRegionOcrHelpers(unittest.TestCase):
         app2._apply_snapshot(EditSnapshot.from_items([], selected_row=-1, cursor_pos=0))
         self.assertEqual(len(ruby_refreshes), 2)
 
-    def test_show_context_menu_always_calls_grab_release(self) -> None:
+    def test_show_context_menu_uses_modern_popup_at_cursor(self) -> None:
         from ObyG.ui import editor_panel
 
-        events: list[str] = []
+        captured: list[tuple] = []
 
-        class _FakeMenu:
-            def __init__(self, *_a, **_kw) -> None:
-                pass
+        class _FakePopup:
+            def __init__(self, _master, entries, **_kw) -> None:
+                captured.append(("init", [e.label for e in entries]))
 
-            def add_command(self, **_kw) -> None:
-                pass
-
-            def tk_popup(self, _x: int, _y: int) -> None:
-                events.append("popup")
-
-            def grab_release(self) -> None:
-                events.append("grab_release")
+            def show_at(self, x: int, y: int) -> None:
+                captured.append(("show_at", x, y))
 
         host = editor_panel.EditorPanelMixin()
-        with (
-            patch("ObyG.ui.editor_panel.tk.Menu", _FakeMenu),
-            patch("ObyG.ui.editor_panel.menu_style", return_value={}),
-        ):
+        with patch("ObyG.ui.editor_panel.ModernPopupMenu", _FakePopup):
             host.show_context_menu(SimpleNamespace(x_root=10, y_root=20), SimpleNamespace(_entry=None))
 
-        self.assertEqual(events, ["popup", "grab_release"])
+        self.assertEqual(
+            captured,
+            [("init", ["Copy", "Cut", "Paste"]), ("show_at", 10, 20)],
+        )
 
 
 if __name__ == "__main__":

@@ -304,6 +304,8 @@ def download_update_file(
                     downloaded += len(chunk)
                     if on_progress is not None:
                         on_progress(downloaded, total_bytes)
+                if on_progress is not None and total_bytes <= 0 and downloaded > 0:
+                    on_progress(downloaded, downloaded)
 
         if cancel_event is not None and cancel_event.is_set():
             raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")

@@ -8,30 +8,56 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from ObyG.core.api_errors import PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
 from ObyG.core.config import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
     AppConfig,
+    CHECKPOINTS_DIR,
     CONFIG_FILE,
     DEFAULT_API_MODE,
     DEFAULT_MODEL,
+    DEFAULT_EDIT_SPLIT_RATIO,
+    DEFAULT_EDITOR_TEXT_SIZE,
+    DEFAULT_HONORIFICS_MODE,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THEME,
     DEFAULT_THINKING,
     DEFAULT_THREADS,
+    DEFAULT_TRANSLATION_MODE,
+    DEFAULT_TRANSLATION_VIEW_MODE,
+    EDITOR_TEXT_SIZE_LABELS,
+    HONORIFICS_LABELS,
     MAX_LOG_LINES,
     PROMPT_MODE_LABELS,
+    PROMPT_MODE_MANGA_VI,
     RuntimeBatchConfig,
     THEME_DARK,
     THEME_LIGHT,
     THINKING_OPTIONS,
     THINKING_UNSUPPORTED_LABEL,
     THREAD_OPTIONS,
+    TRANSLATION_MODES,
+    TRANSLATION_MODE_LABELS,
+    TRANSLATION_VIEW_LABELS,
+    build_checkpoint_path,
+    build_ocr_key_pool,
+    clear_all_checkpoints,
+    clear_checkpoint,
+    list_saved_checkpoints,
+    load_checkpoint,
+    load_checkpoint_summary,
     load_config,
+    mask_api_key,
     normalize_api_mode,
+    normalize_editor_text_size,
+    normalize_honorifics_mode,
     normalize_num_threads,
+    normalize_ocr_api_keys,
     normalize_prompt_mode,
     normalize_theme,
+    normalize_translation_mode,
+    normalize_translation_view_mode,
     save_config,
 )
 from ObyG.core.export import build_default_export_path, folder_export_path
@@ -41,8 +67,10 @@ from ObyG.core.gemini_client import (
     _sanitize_error_message,
     fetch_available_models,
 )
-from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files
-from ObyG.ui.dialogs import HoverTip
+from ObyG.core.image_utils import build_image_filedialog_pattern, collect_image_files, common_image_root
+from ObyG.core.key_pool import promote_healthy_primary
+from ObyG.ui.dialogs import HoverTip, choose_saved_chapter_dialog, edit_ocr_api_keys_dialog
+from ObyG.ui.dropdown import ModernOptionMenu
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -87,6 +115,9 @@ def classify_log_level(message: str) -> str:
     return "info"
 
 
+_LOG_INIT_LOCK = threading.Lock()
+
+
 class SettingsPanelMixin:
     """Mixin for main setup UI, API/model/prompt settings, logging, and file/folder loading."""
 
@@ -95,7 +126,7 @@ class SettingsPanelMixin:
     # ---------------------------------------------------------
     def setup_right_panel(self):
         self.panel_right = ctk.CTkFrame(self, fg_color="transparent")
-        self.panel_right.grid(row=0, column=1, padx=(8, 16), pady=16, sticky="nsew")
+        self.panel_right.grid(row=0, column=2, padx=(0, 16), pady=16, sticky="nsew")
 
         self.frame_setup = ctk.CTkFrame(self.panel_right, fg_color="transparent")
         self.frame_setup.pack(expand=True, fill="both")
@@ -142,28 +173,41 @@ class SettingsPanelMixin:
         self.frame_api_header.pack(fill="x", padx=16, pady=(12, 6))
         self.lbl_api = ctk.CTkLabel(self.frame_api_header, text="Google Gemini API Key:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_api.pack(side="left")
-        self.combo_api_mode = ctk.CTkOptionMenu(
+        self.combo_api_mode = ModernOptionMenu(
             self.frame_api_header,
             values=list(API_MODE_OPTIONS),
-            width=160,
+            width=164,
             height=28,
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
             font=FONT_CAPTION,
-            dropdown_font=FONT_CAPTION,
         )
         self.combo_api_mode.pack(side="right")
         self.combo_api_mode.set(DEFAULT_API_MODE)
+        self.btn_manage_keys = ctk.CTkButton(
+            self.frame_api_header,
+            text="🔑 Quản lý Key (0)",
+            width=128,
+            height=28,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.open_manage_keys_dialog,
+        )
+        self.btn_manage_keys.pack(side="right", padx=(0, 8))
+        HoverTip(
+            self.btn_manage_keys,
+            "Thêm/xóa nhiều API Key phụ để chia tải OCR (hỗ trợ dán nhiều dòng).\n"
+            "Dịch và Tải Model luôn dùng Key chính #1.",
+        )
         self.frame_api_row = ctk.CTkFrame(self.frame_api, fg_color="transparent")
         self.frame_api_row.pack(fill="x", padx=16, pady=(0, 16))
         self.entry_api = ctk.CTkEntry(self.frame_api_row, height=32, corner_radius=CORNER, placeholder_text="Nhập API Key (AIza... hoặc AQ....)...", show="•", border_width=1, border_color=BORDER, fg_color=BG_INPUT, text_color=TEXT_MAIN, font=FONT_BODY)
         self.entry_api.pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self.entry_api.bind("<FocusOut>", lambda _e: self._refresh_api_key_badge())
+        self.entry_api.bind("<KeyRelease>", lambda _e: self._refresh_api_key_badge())
         self.btn_refresh_models = ctk.CTkButton(
             self.frame_api_row,
             text="↻ Tải Model",
@@ -188,19 +232,11 @@ class SettingsPanelMixin:
 
         self.lbl_model = ctk.CTkLabel(self.frame_options, text="Model:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_model.grid(row=0, column=0, padx=(16, 6), pady=(12, 4), sticky="w")
-        self.combo_model = ctk.CTkOptionMenu(
+        self.combo_model = ModernOptionMenu(
             self.frame_options,
             values=[m.name for m in DEFAULT_FALLBACK_MODELS],
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
+            height=32,
             font=FONT_BODY,
-            dropdown_font=FONT_BODY,
             command=self.on_model_selected,
         )
         self.combo_model.grid(row=1, column=0, padx=(16, 6), pady=(0, 8), sticky="ew")
@@ -208,40 +244,88 @@ class SettingsPanelMixin:
 
         self.lbl_thinking = ctk.CTkLabel(self.frame_options, text="Thinking Level:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_thinking.grid(row=0, column=1, padx=6, pady=(12, 4), sticky="w")
-        self.combo_thinking = ctk.CTkOptionMenu(self.frame_options, values=list(THINKING_OPTIONS),
-                                                fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
-                                                text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
-                                                corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_thinking = ModernOptionMenu(
+            self.frame_options,
+            values=list(THINKING_OPTIONS),
+            height=32,
+            font=FONT_BODY,
+        )
         self.combo_thinking.grid(row=1, column=1, padx=6, pady=(0, 8), sticky="ew")
         self.combo_thinking.set(DEFAULT_THINKING)
 
         self.lbl_threads = ctk.CTkLabel(self.frame_options, text="Threads:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_threads.grid(row=0, column=2, padx=(6, 16), pady=(12, 4), sticky="w")
-        self.combo_threads = ctk.CTkOptionMenu(self.frame_options, values=list(THREAD_OPTIONS),
-                                               fg_color=BG_INPUT, button_color=BTN_IDLE, button_hover_color=BTN_HOVER,
-                                               text_color=TEXT_MAIN, dropdown_fg_color=BG_PANEL, dropdown_hover_color=BTN_HOVER, dropdown_text_color=TEXT_MAIN,
-                                               corner_radius=CORNER, font=FONT_BODY, dropdown_font=FONT_BODY)
+        self.combo_threads = ModernOptionMenu(
+            self.frame_options,
+            values=list(THREAD_OPTIONS),
+            height=32,
+            font=FONT_BODY,
+        )
         self.combo_threads.grid(row=1, column=2, padx=(6, 16), pady=(0, 8), sticky="ew")
         self.combo_threads.set(str(DEFAULT_THREADS))
 
         self.lbl_prompt_mode = ctk.CTkLabel(self.frame_options, text="Prompt Mode:", font=FONT_CAPTION, text_color=TEXT_MUTED)
         self.lbl_prompt_mode.grid(row=2, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
-        self.combo_prompt_mode = ctk.CTkOptionMenu(
+        self.combo_prompt_mode = ModernOptionMenu(
             self.frame_options,
             values=list(PROMPT_MODE_LABELS.values()),
-            fg_color=BG_INPUT,
-            button_color=BTN_IDLE,
-            button_hover_color=BTN_HOVER,
-            text_color=TEXT_MAIN,
-            dropdown_fg_color=BG_PANEL,
-            dropdown_hover_color=BTN_HOVER,
-            dropdown_text_color=TEXT_MAIN,
-            corner_radius=CORNER,
+            height=32,
             font=FONT_BODY,
-            dropdown_font=FONT_BODY,
+            command=self.on_prompt_mode_selected,
         )
-        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 14), sticky="ew")
+        self.combo_prompt_mode.grid(row=3, column=0, columnspan=3, padx=16, pady=(0, 8), sticky="ew")
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[DEFAULT_PROMPT_MODE])
+
+        self.lbl_translation_mode = ctk.CTkLabel(self.frame_options, text="Chế độ dịch:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_translation_mode.grid(row=4, column=0, columnspan=3, padx=16, pady=(4, 4), sticky="w")
+        self.combo_translation_mode = ModernOptionMenu(
+            self.frame_options,
+            values=[TRANSLATION_MODE_LABELS[m] for m in TRANSLATION_MODES],
+            height=32,
+            font=FONT_BODY,
+            command=self.on_translation_mode_selected,
+        )
+        self.combo_translation_mode.grid(row=5, column=0, columnspan=3, padx=16, pady=(0, 8), sticky="ew")
+        self.combo_translation_mode.set(TRANSLATION_MODE_LABELS[DEFAULT_TRANSLATION_MODE])
+        HoverTip(
+            self.combo_translation_mode,
+            "Chọn thời điểm dịch sang tiếng Việt:\n"
+            "• Không dịch: chỉ OCR, ẩn công cụ dịch trong Edit Mode\n"
+            "• Dịch sau: OCR xong vào Edit Mode sửa thoại rồi bấm 'Dịch toàn bộ'\n"
+            "• Dịch trước: tự động dịch ngay khi OCR xong",
+        )
+
+        self.lbl_honorifics = ctk.CTkLabel(self.frame_options, text="Hậu tố tiếng Nhật:", font=FONT_CAPTION, text_color=TEXT_MUTED)
+        self.lbl_honorifics.grid(row=6, column=0, columnspan=3, padx=16, pady=(2, 4), sticky="w")
+        self.combo_honorifics = ModernOptionMenu(
+            self.frame_options,
+            values=list(HONORIFICS_LABELS.values()),
+            height=32,
+            font=FONT_BODY,
+            command=self.on_honorifics_selected,
+        )
+        self.combo_honorifics.grid(row=7, column=0, columnspan=2, padx=(16, 6), pady=(0, 14), sticky="ew")
+        self.combo_honorifics.set(HONORIFICS_LABELS[DEFAULT_HONORIFICS_MODE])
+        self.translation_honorifics = DEFAULT_HONORIFICS_MODE
+        self.translation_context_enabled = False
+        self.translation_context_text = ""
+
+        self.btn_translation_context = ctk.CTkButton(
+            self.frame_options,
+            text="Context dịch...",
+            height=32,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            text_color=TEXT_MAIN,
+            font=FONT_BODY,
+            command=self.open_translation_context_dialog,
+        )
+        self.btn_translation_context.grid(row=7, column=2, padx=(6, 16), pady=(0, 14), sticky="ew")
+        HoverTip(
+            self.btn_translation_context,
+            "Nhập hoặc nạp file .txt/.md chứa danh sách nhân vật, xưng hô, thuật ngữ để AI dịch sát hơn",
+        )
 
         self.frame_control = ctk.CTkFrame(self.frame_setup, fg_color=BG_PANEL, corner_radius=CORNER_PANEL, border_width=1, border_color=BORDER)
         self.frame_control.pack(fill="x", pady=(0, 12))
@@ -266,6 +350,42 @@ class SettingsPanelMixin:
 
         self.lbl_file_count = ctk.CTkLabel(self.frame_action, text="Số ảnh: 0", text_color=TEXT_MUTED, font=FONT_BODY)
         self.lbl_file_count.pack(side="right")
+
+        self.frame_reopen = ctk.CTkFrame(self.frame_control, fg_color="transparent")
+        self.frame_reopen.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.btn_reopen_edit = ctk.CTkButton(
+            self.frame_reopen,
+            text="✎ Mở lại Edit Mode",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.reopen_from_current_folder,
+            state="disabled",
+        )
+        self.btn_reopen_edit.pack(side="left", expand=True, fill="x", padx=(0, 6))
+        HoverTip(self.btn_reopen_edit, "Mở thẳng vào màn hình Chỉnh sửa từ checkpoint local của thư mục ảnh đang chọn")
+
+        self.btn_saved_chapters = ctk.CTkButton(
+            self.frame_reopen,
+            text="📂 Mở chương đã lưu",
+            height=30,
+            corner_radius=CORNER,
+            fg_color=BTN_IDLE,
+            hover_color=BTN_HOVER,
+            border_width=1,
+            border_color=BORDER,
+            text_color=TEXT_MAIN,
+            font=FONT_CAPTION,
+            command=self.open_saved_chapters_dialog,
+        )
+        self.btn_saved_chapters.pack(side="right", expand=True, fill="x", padx=(6, 0))
+        HoverTip(self.btn_saved_chapters, "Xem lịch sử các chương đã lưu checkpoint local hoặc chọn file .txt đã xuất")
 
         self.frame_progress = ctk.CTkFrame(self.frame_control, fg_color="transparent")
         self.frame_progress.pack(fill="x", padx=16, pady=(0, 16))
@@ -317,6 +437,9 @@ class SettingsPanelMixin:
     # ================================
     def set_config_controls_state(self, state):
         self.entry_api.configure(state=state)
+        btn_keys = self.__dict__.get("btn_manage_keys")
+        if btn_keys is not None:
+            btn_keys.configure(state=state)
         self.combo_api_mode.configure(state=state)
         self.btn_refresh_models.configure(state="disabled" if (state == "disabled" or self.is_loading_models) else "normal")
         self.combo_model.configure(state=state)
@@ -326,26 +449,203 @@ class SettingsPanelMixin:
             self.combo_thinking.configure(state="normal")
         self.combo_threads.configure(state=state)
         self.combo_prompt_mode.configure(state=state)
+        self._sync_translation_mode_control_state(state)
+        self._sync_reopen_button(state)
+
+    def _sync_reopen_button(self, base_state: str = "normal") -> None:
+        btn_reopen = self.__dict__.get("btn_reopen_edit")
+        if btn_reopen is not None:
+            has_cp = False
+            if base_state != "disabled" and getattr(self, "image_files", None):
+                cp_file = build_checkpoint_path(CHECKPOINTS_DIR, common_image_root(self.image_files))
+                if cp_file.exists():
+                    summary = load_checkpoint_summary(cp_file)
+                    has_cp = summary is not None and summary.page_count > 0
+            try:
+                btn_reopen.configure(state="normal" if has_cp else "disabled")
+            except (tk.TclError, AttributeError):
+                pass
+        btn_saved = self.__dict__.get("btn_saved_chapters")
+        if btn_saved is not None:
+            try:
+                btn_saved.configure(state=base_state)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def open_saved_chapters_dialog(self) -> None:
+        if getattr(self, "is_running", False) or getattr(self, "is_edit_mode", False):
+            return
+        on_err = self.log if hasattr(self, "log") else None
+        choice = choose_saved_chapter_dialog(
+            self,
+            load_summaries_fn=lambda: list_saved_checkpoints(CHECKPOINTS_DIR),
+            delete_one_fn=lambda s: clear_checkpoint(s.checkpoint_file, on_error=on_err),
+            delete_all_fn=lambda: clear_all_checkpoints(CHECKPOINTS_DIR, on_error=on_err),
+        )
+        self._sync_reopen_button()
+        if choice is None:
+            return
+        action, payload = choice
+        if action == "open_cp":
+            self.reopen_from_checkpoint_file(payload)
+        elif action == "open_txt":
+            self.reopen_from_exported_txt()
+
+    def _get_selected_translation_mode(self) -> str:
+        combo = self.__dict__.get("combo_translation_mode")
+        if combo is not None:
+            return normalize_translation_mode(combo.get())
+        return normalize_translation_mode(getattr(self, "translation_mode", DEFAULT_TRANSLATION_MODE))
+
+    def _sync_translation_mode_control_state(self, base_state: str = "normal") -> None:
+        combo = self.__dict__.get("combo_translation_mode")
+        if combo is None:
+            return
+        prompt_combo = self.__dict__.get("combo_prompt_mode")
+        is_vi_prompt = (
+            prompt_combo is not None
+            and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI
+        )
+        ctrl_state = "disabled" if (base_state == "disabled" or is_vi_prompt) else "normal"
+        combo.configure(state=ctrl_state)
+        for attr in ("combo_honorifics", "btn_translation_context"):
+            w = self.__dict__.get(attr)
+            if w is not None:
+                try:
+                    w.configure(state=ctrl_state)
+                except (tk.TclError, AttributeError):
+                    pass
+
+    def on_prompt_mode_selected(self, _value=None) -> None:
+        self._sync_translation_mode_control_state("normal")
+        self.save_settings()
+
+    def on_translation_mode_selected(self, value=None) -> None:
+        self.translation_mode = normalize_translation_mode(value)
+        self.save_settings()
+
+    def on_honorifics_selected(self, value=None) -> None:
+        self.translation_honorifics = normalize_honorifics_mode(value)
+        self.save_settings()
 
     def _export_furigana_selected(self) -> bool:
         choice = self.__dict__.get("seg_export")
         return False if choice is None else choice.get() == EXPORT_CHOICES[1]
 
+    def _set_entry_api_text(self, value: str) -> None:
+        entry = self.__dict__.get("entry_api")
+        if entry is None:
+            return
+        try:
+            prev_state = entry.cget("state")
+        except (tk.TclError, AttributeError):
+            prev_state = None
+        try:
+            if prev_state == "disabled":
+                entry.configure(state="normal")
+            entry.delete(0, tk.END)
+            if value:
+                entry.insert(0, value)
+            if prev_state == "disabled":
+                entry.configure(state="disabled")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _resolve_all_api_keys(self) -> tuple[str, ...]:
+        """Return ordered unique API keys, promoting an extra key if primary is empty."""
+        entry = self.__dict__.get("entry_api")
+        primary = entry.get().strip() if entry is not None else ""
+        extras = list(getattr(self, "ocr_api_keys", []) or [])
+        if not primary and extras:
+            new_primary, new_extras = promote_healthy_primary("", extras, "")
+            if new_primary:
+                self._set_entry_api_text(new_primary)
+                self.ocr_api_keys = list(new_extras)
+                self._refresh_api_key_badge()
+                if hasattr(self, "log"):
+                    self.log(f"🔑 API Key chính đang trống — tự động dùng {mask_api_key(new_primary)} làm Key chính.")
+                if hasattr(self, "save_settings"):
+                    self.save_settings()
+                primary = new_primary
+                extras = list(new_extras)
+        return build_ocr_key_pool(primary, extras)
+
+    def _promote_primary_key_on_failure(
+        self,
+        failed_key: str,
+        replacement_key: str | None = None,
+        reason: str = "",
+    ) -> str | None:
+        """Promote a healthy key to primary when primary failed, pushing failed key to extras."""
+        entry = self.__dict__.get("entry_api")
+        current_primary = entry.get().strip() if entry is not None else ""
+        extras = list(getattr(self, "ocr_api_keys", []) or [])
+        new_primary, new_extras = promote_healthy_primary(
+            current_primary,
+            extras,
+            failed_key,
+            replacement_key=replacement_key,
+        )
+        if not new_primary or new_primary == current_primary:
+            return None
+        self._set_entry_api_text(new_primary)
+        self.ocr_api_keys = list(new_extras)
+        self._refresh_api_key_badge()
+        if hasattr(self, "save_settings"):
+            self.save_settings()
+        if hasattr(self, "log"):
+            reason_suffix = f" ({reason})" if reason else ""
+            self.log(
+                f"🔄 API Key chính {mask_api_key(failed_key)} gặp lỗi{reason_suffix} — "
+                f"đã tự động đổi {mask_api_key(new_primary)} lên làm Key chính và đẩy key cũ xuống cuối danh sách phụ."
+            )
+        return new_primary
+
     def _validate_api_key(self, api_key: str, action_label: str) -> bool:
         if not api_key:
+            pool_keys = self._resolve_all_api_keys()
+            if pool_keys:
+                return True
             messagebox.showerror("Error", f"Please enter API Key before {action_label}.")
             return False
         return True
 
+    def _refresh_api_key_badge(self) -> None:
+        btn = self.__dict__.get("btn_manage_keys")
+        if btn is None:
+            return
+        primary = self.entry_api.get().strip() if hasattr(self, "entry_api") else ""
+        total = len(build_ocr_key_pool(primary, getattr(self, "ocr_api_keys", [])))
+        try:
+            btn.configure(text=f"🔑 Quản lý Key ({total})")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_manage_keys_dialog(self) -> None:
+        primary = self.entry_api.get().strip() if hasattr(self, "entry_api") else ""
+        updated = edit_ocr_api_keys_dialog(
+            self,
+            primary,
+            getattr(self, "ocr_api_keys", []),
+        )
+        if updated is None:
+            return
+        self.ocr_api_keys = list(normalize_ocr_api_keys(updated, primary_key=primary))
+        self._refresh_api_key_badge()
+        self.save_settings()
+
     def _build_runtime_config(self):
+        primary = self.entry_api.get().strip()
+        extra_keys = normalize_ocr_api_keys(getattr(self, "ocr_api_keys", []), primary_key=primary)
         return RuntimeBatchConfig(
-            api_key=self.entry_api.get().strip(),
+            api_key=primary,
             model=self.combo_model.get().strip() or DEFAULT_MODEL,
             thinking_level=self.combo_thinking.get(),
             num_threads=normalize_num_threads(self.combo_threads.get()),
             supports_thinking=self._current_model_supports_thinking(),
             api_mode=normalize_api_mode(self.combo_api_mode.get()),
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
+            ocr_api_keys=extra_keys,
         )
 
     def toggle_pause(self):
@@ -423,7 +723,8 @@ class SettingsPanelMixin:
     def refresh_models_async(self, manual: bool = False):
         if self.is_loading_models:
             return
-        api_key = self.entry_api.get().strip()
+        all_keys = self._resolve_all_api_keys()
+        api_key = all_keys[0] if all_keys else ""
         if manual:
             if not self._validate_api_key(api_key, "tải danh sách model"):
                 return
@@ -435,17 +736,39 @@ class SettingsPanelMixin:
         self.btn_refresh_models.configure(state="disabled", text="Đang tải...")
 
         def _worker():
-            try:
-                loaded = fetch_available_models(api_key, api_mode=api_mode)
-                if not loaded:
-                    self.log(f"⚠️ Không tìm thấy model phù hợp từ {api_mode}, dùng danh sách mặc định.")
-                    self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+            last_exc: Exception | None = None
+            first_err_msg = ""
+            for idx, key in enumerate(all_keys):
+                try:
+                    loaded = fetch_available_models(key, api_mode=api_mode)
+                    if idx > 0:
+                        self.after(
+                            0,
+                            lambda fk=all_keys[0], rep=key, rsn=first_err_msg: self._promote_primary_key_on_failure(
+                                fk,
+                                replacement_key=rep,
+                                reason=rsn,
+                            ),
+                        )
+                    if not loaded:
+                        self.log(f"⚠️ Không tìm thấy model phù hợp từ {api_mode}, dùng danh sách mặc định.")
+                        self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+                        return
+                    self.after(0, lambda m=loaded: self._apply_loaded_models(m, manual=manual, provider=api_mode))
                     return
-                self.after(0, lambda m=loaded: self._apply_loaded_models(m, manual=manual, provider=api_mode))
-            except Exception as exc:
-                msg = _sanitize_error_message(exc, api_key)
-                self.log(f"⚠️ Không thể tải danh sách model từ {api_mode} ({msg}). Dùng danh sách mặc định.")
-                self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
+                except Exception as exc:
+                    last_exc = exc
+                    classified = classify_api_error(exc, all_keys)
+                    if idx == 0:
+                        first_err_msg = classified.message_vi
+                    if classified.kind in PER_KEY_FATAL_KINDS or classified.kind in RATE_LIMIT_KINDS:
+                        if idx + 1 < len(all_keys):
+                            continue
+                    break
+
+            msg = _sanitize_error_message(last_exc or "Unknown error", all_keys)
+            self.log(f"⚠️ Không thể tải danh sách model từ {api_mode} ({msg}). Dùng danh sách mặc định.")
+            self.after(0, lambda: self._apply_loaded_models(list(DEFAULT_FALLBACK_MODELS), manual=False, provider=api_mode))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -465,10 +788,37 @@ class SettingsPanelMixin:
         self.combo_thinking.set(cfg.thinking_level)
         self.sync_thinking_menu_for_model(saved_model)
         self.combo_threads.set(str(cfg.num_threads))
+        self.rpm_overrides = dict(cfg.rpm_overrides)
         self.combo_prompt_mode.set(PROMPT_MODE_LABELS[normalize_prompt_mode(cfg.prompt_mode)])
+        self.translation_mode = normalize_translation_mode(cfg.translation_mode)
+        combo_trans = self.__dict__.get("combo_translation_mode")
+        if combo_trans is not None:
+            combo_trans.set(TRANSLATION_MODE_LABELS[self.translation_mode])
+        self.translation_honorifics = normalize_honorifics_mode(cfg.translation_honorifics)
+        combo_hon = self.__dict__.get("combo_honorifics")
+        if combo_hon is not None:
+            combo_hon.set(HONORIFICS_LABELS[self.translation_honorifics])
+        self.translation_context_enabled = bool(cfg.translation_context_enabled)
+        self.translation_context_text = cfg.translation_context_text or ""
+        self.ocr_api_keys = list(normalize_ocr_api_keys(cfg.ocr_api_keys, primary_key=cfg.api_key))
+        self._refresh_api_key_badge()
+        self.edit_split_ratio = cfg.edit_split_ratio
+        self.editor_text_size = normalize_editor_text_size(cfg.editor_text_size)
+        seg_size = self.__dict__.get("seg_text_size")
+        if seg_size is not None:
+            seg_size.set(EDITOR_TEXT_SIZE_LABELS[self.editor_text_size])
+        if hasattr(self, "_apply_panel_split_layout"):
+            self._apply_panel_split_layout()
+        if hasattr(self, "_refresh_translation_context_button"):
+            self._refresh_translation_context_button()
+        self._sync_translation_mode_control_state("normal")
         choice = self.__dict__.get("seg_export")
         if choice is not None:
             choice.set(EXPORT_CHOICES[1 if cfg.export_furigana else 0])
+        self.translation_view_mode = normalize_translation_view_mode(cfg.translation_view_mode)
+        seg_view = self.__dict__.get("seg_trans_view")
+        if seg_view is not None:
+            seg_view.set(TRANSLATION_VIEW_LABELS[self.translation_view_mode])
         self.apply_theme(cfg.theme, persist=False)
         if cfg.api_key:
             self.after(150, lambda: self.refresh_models_async(manual=False))
@@ -483,6 +833,24 @@ class SettingsPanelMixin:
             prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
             export_furigana=self._export_furigana_selected(),
             theme=normalize_theme(getattr(self, "theme_mode", DEFAULT_THEME)),
+            translation_view_mode=normalize_translation_view_mode(
+                getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
+            ),
+            translation_mode=self._get_selected_translation_mode(),
+            translation_honorifics=normalize_honorifics_mode(
+                getattr(self, "translation_honorifics", DEFAULT_HONORIFICS_MODE)
+            ),
+            translation_context_enabled=bool(getattr(self, "translation_context_enabled", False)),
+            translation_context_text=str(getattr(self, "translation_context_text", "") or ""),
+            rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
+            edit_split_ratio=getattr(self, "edit_split_ratio", 0.54),
+            ocr_api_keys=normalize_ocr_api_keys(
+                getattr(self, "ocr_api_keys", ()),
+                primary_key=self.entry_api.get().strip(),
+            ),
+            editor_text_size=normalize_editor_text_size(
+                getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE)
+            ),
         )
         save_config(CONFIG_FILE, cfg, on_error=self.log)
 
@@ -515,6 +883,8 @@ class SettingsPanelMixin:
                     indicator.configure(bg=resolve_color(BTN_PRIMARY, target))
             except (tk.TclError, AttributeError):
                 pass
+        if hasattr(self, "_sync_split_divider_visual"):
+            self._sync_split_divider_visual()
         if persist:
             self.save_settings()
 
@@ -549,33 +919,114 @@ class SettingsPanelMixin:
         except (tk.TclError, AttributeError):
             pass
 
+    def _get_log_buffer(self) -> tuple[threading.Lock, list[tuple[str, bool]]]:
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is None or buf is None:
+            with _LOG_INIT_LOCK:
+                lock = self.__dict__.get("_log_buffer_lock")
+                buf = self.__dict__.get("_log_buffer")
+                if lock is None or buf is None:
+                    lock = threading.Lock()
+                    buf = []
+                    self._log_buffer_lock = lock
+                    self._log_buffer = buf
+        return lock, buf
+
+    def _discard_pending_logs(self) -> None:
+        job = self.__dict__.get("_log_flush_job")
+        if job is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError, RuntimeError):
+                pass
+        self._log_flush_job = None
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is not None and buf is not None:
+            with lock:
+                buf.clear()
+
     def clear_log(self) -> None:
-        self.textbox.configure(state="normal")
-        self.textbox.delete("1.0", tk.END)
-        self.textbox.configure(state="disabled")
+        self._discard_pending_logs()
+        try:
+            self.textbox.configure(state="normal")
+            self.textbox.delete("1.0", tk.END)
+            self.textbox.configure(state="disabled")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _append_log_batch(self, entries: list[tuple[str, bool]]) -> None:
+        if not entries:
+            return
+        try:
+            self.textbox.configure(state="normal")
+            inner = getattr(self.textbox, "_textbox", None)
+            for message, clear in entries:
+                if clear:
+                    self.textbox.delete("1.0", tk.END)
+                tag = classify_log_level(message)
+                if inner is not None:
+                    inner.insert(tk.END, message + "\n", (tag,))
+                else:
+                    self.textbox.insert(tk.END, message + "\n")
+            total_lines = int(self.textbox.index("end-1c").split(".")[0])
+            if total_lines > MAX_LOG_LINES:
+                excess = total_lines - MAX_LOG_LINES
+                self.textbox.delete("1.0", f"{excess + 1}.0")
+            self.textbox.see(tk.END)
+            self.textbox.configure(state="disabled")
+        except (tk.TclError, AttributeError, RuntimeError):
+            pass
 
     def _append_log(self, message, clear=False):
-        self.textbox.configure(state="normal")
-        if clear:
-            self.textbox.delete("1.0", tk.END)
-        tag = classify_log_level(message)
-        inner = getattr(self.textbox, "_textbox", None)
-        if inner is not None:
-            inner.insert(tk.END, message + "\n", (tag,))
-        else:
-            self.textbox.insert(tk.END, message + "\n")
-        total_lines = int(self.textbox.index("end-1c").split(".")[0])
-        if total_lines > MAX_LOG_LINES:
-            excess = total_lines - MAX_LOG_LINES
-            self.textbox.delete("1.0", f"{excess + 1}.0")
-        self.textbox.see(tk.END)
-        self.textbox.configure(state="disabled")
+        self._append_log_batch([(message, clear)])
+
+    def _flush_log_buffer(self) -> None:
+        self._log_flush_job = None
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is None or buf is None:
+            return
+        with lock:
+            if not buf:
+                return
+            entries = list(buf)
+            buf.clear()
+        self._append_log_batch(entries)
 
     def log(self, message, clear=False):
-        if threading.current_thread() is threading.main_thread():
+        if threading.current_thread() is threading.main_thread() and (clear or not hasattr(self, "after")):
+            if clear:
+                self._discard_pending_logs()
             self._append_log(message, clear=clear)
+            return
+        if not hasattr(self, "after"):
+            self._append_log(message, clear=clear)
+            return
+        lock, buf = self._get_log_buffer()
+        with lock:
+            if clear:
+                buf.clear()
+            buf.append((message, clear))
+        if threading.current_thread() is threading.main_thread():
+            if self.__dict__.get("_log_flush_job") is None:
+                try:
+                    self._log_flush_job = self.after(30, self._flush_log_buffer)
+                except (tk.TclError, RuntimeError):
+                    pass
         else:
-            self.after(0, lambda m=message, c=clear: self._append_log(m, clear=c))
+            def _ensure_flush() -> None:
+                if self.__dict__.get("_log_flush_job") is None:
+                    try:
+                        self._log_flush_job = self.after(30, self._flush_log_buffer)
+                    except (tk.TclError, RuntimeError):
+                        pass
+
+            try:
+                self.after(0, _ensure_flush)
+            except (tk.TclError, RuntimeError):
+                pass
 
     # ================================
     # XỬ LÝ DỮ LIỆU ĐẦU VÀO
@@ -610,6 +1061,10 @@ class SettingsPanelMixin:
 
         self.image_files = extracted_files
         self.current_img_index = 0
+        if hasattr(self, "_clear_preview_src_cache"):
+            self._clear_preview_src_cache()
+        if hasattr(self, "_clear_thumb_cache"):
+            self._clear_thumb_cache()
         self.ocr_results.clear()
         self.original_ocr_results.clear()
         self.output_file = build_default_export_path(self.image_files)
@@ -624,3 +1079,4 @@ class SettingsPanelMixin:
 
         self.log(f"📁 Loaded {len(self.image_files)} files.", clear=True)
         self.load_preview_image(0)
+        self._sync_reopen_button()

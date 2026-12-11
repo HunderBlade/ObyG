@@ -116,7 +116,7 @@ class _ImmediateThread:
 
 
 class TestOcrWorkflowExportAndCheckpoint(unittest.TestCase):
-    def test_finish_editing_clears_checkpoint_only_after_successful_write(self) -> None:
+    def test_finish_editing_retains_and_updates_checkpoint_after_successful_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Chap 1"
             root.mkdir()
@@ -134,8 +134,8 @@ class TestOcrWorkflowExportAndCheckpoint(unittest.TestCase):
             ):
                 host.finish_editing()
 
-            self.assertFalse(cp.exists())
-            self.assertIsNone(host.active_checkpoint_file)
+            self.assertTrue(cp.exists())
+            self.assertEqual(host.active_checkpoint_file, cp)
             self.assertEqual(host.exit_calls, [False])
             self.assertEqual(out_txt.read_text(encoding="utf-8"), "/001.png\nLine 1\n")
 

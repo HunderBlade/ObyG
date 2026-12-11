@@ -300,13 +300,35 @@ class TestOverlayUiWiring(unittest.TestCase):
         self.assertIn("select_row(hit_idx, cursor_to_start=True)", preview_src)
 
     def test_overlay_render_cache_skips_redundant_redraw_and_debounces(self) -> None:
-        base_img = Image.new("RGB", (100, 100), "white")
-        render_calls: list[int] = []
-        canvas_configs: list[dict] = []
-
         class _FakeCanvas:
-            def itemconfigure(self, item_id, **kwargs):
-                canvas_configs.append({"id": item_id, **kwargs})
+            def __init__(self) -> None:
+                self.next_id = 1
+                self.deleted: list[str] = []
+                self.created_rects: list[tuple] = []
+                self.created_texts: list[tuple] = []
+                self.itemconfigs: list[dict] = []
+                self.raised: list[int] = []
+
+            def delete(self, tag: str) -> None:
+                self.deleted.append(tag)
+
+            def create_rectangle(self, *args, **kwargs) -> int:
+                cid = self.next_id
+                self.next_id += 1
+                self.created_rects.append((cid, args, kwargs))
+                return cid
+
+            def create_text(self, *args, **kwargs) -> int:
+                cid = self.next_id
+                self.next_id += 1
+                self.created_texts.append((cid, args, kwargs))
+                return cid
+
+            def itemconfigure(self, item_id, **kwargs) -> None:
+                self.itemconfigs.append({"id": item_id, **kwargs})
+
+            def tag_raise(self, item_id) -> None:
+                self.raised.append(item_id)
 
             def bbox(self, _tag):
                 return (0, 0, 100, 100)
@@ -322,11 +344,13 @@ class TestOverlayUiWiring(unittest.TestCase):
         app.show_box_overlay = True
         app.current_img_index = 0
         app.selected_row_index = 0
-        app._preview_base_pil = base_img
         app._preview_canvas_img_id = 1
-        app._overlay_render_key = None
+        app._overlay_boxes_key = None
+        app._overlay_active_idx = -1
+        app._overlay_canvas_items = {}
         app._overlay_debounce_id = None
-        app.img_canvas = _FakeCanvas()
+        canvas = _FakeCanvas()
+        app.img_canvas = canvas
         app.preview_meta = {"displayed_size": (100, 100), "offset": (0, 0)}
         app.ocr_results = {
             0: [
@@ -336,26 +360,28 @@ class TestOverlayUiWiring(unittest.TestCase):
             ]
         }
 
-        def fake_render(img, items, selected_index=-1):
-            render_calls.append(selected_index)
-            return img
+        app.refresh_preview_overlay(scroll_to_selected=False)
+        self.assertEqual(len(canvas.deleted), 1)
+        # 1 box rect + 1 badge rect = 2 rectangles; 1 label text
+        self.assertEqual(len(canvas.created_rects), 2)
+        self.assertEqual(len(canvas.created_texts), 1)
+        self.assertEqual(app._overlay_active_idx, -1)
 
-        with (
-            patch("ObyG.ui.preview_crop.render_boxes_overlay", side_effect=fake_render),
-            patch("ObyG.ui.preview_crop.ImageTk.PhotoImage", side_effect=lambda im: im),
-        ):
-            app.refresh_preview_overlay(scroll_to_selected=False)
-            self.assertEqual(render_calls, [0])
+        # Selecting another row that ALSO has box_2d=None skips any canvas redraw or restyle
+        app.selected_row_index = 1
+        app.refresh_preview_overlay(scroll_to_selected=False)
+        self.assertEqual(len(canvas.deleted), 1)
+        self.assertEqual(len(canvas.created_rects), 2)
+        self.assertEqual(len(canvas.itemconfigs), 0)
 
-            # Selecting another row that ALSO has box_2d=None skips Pillow re-render
-            app.selected_row_index = 1
-            app.refresh_preview_overlay(scroll_to_selected=False)
-            self.assertEqual(render_calls, [0])
-
-            # Selecting row 2 (has box_2d) triggers re-render
-            app.selected_row_index = 2
-            app.refresh_preview_overlay(scroll_to_selected=False)
-            self.assertEqual(render_calls, [0, 2])
+        # Selecting row 2 (has box_2d) updates O(1) via itemconfigure + tag_raise without recreating items
+        app.selected_row_index = 2
+        app.refresh_preview_overlay(scroll_to_selected=False)
+        self.assertEqual(len(canvas.deleted), 1)
+        self.assertEqual(len(canvas.created_rects), 2)
+        self.assertGreaterEqual(len(canvas.itemconfigs), 2)
+        self.assertEqual(len(canvas.raised), 3)
+        self.assertEqual(app._overlay_active_idx, 2)
 
         # Debounce cancels prior timer before scheduling a new one
         scheduled: list[tuple[int, object]] = []

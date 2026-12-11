@@ -6,11 +6,12 @@ import io
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Iterable, Sequence
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from ObyG.core.prompts import normalize_box_2d
+from ObyG.core.config import normalize_box_2d
 
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
 OCR_TARGET_SIZE = 900
@@ -307,13 +308,28 @@ def hit_test_box_2d(
     return best_idx
 
 
+_OVERLAY_FONT_TLS = threading.local()
+
+
 def _load_overlay_font(size: int = 13) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    cache: dict[int, Any] | None = getattr(_OVERLAY_FONT_TLS, "fonts", None)
+    if cache is None:
+        cache = {}
+        _OVERLAY_FONT_TLS.fonts = cache
+    cached = cache.get(size)
+    if cached is not None:
+        return cached
+    font: Any = None
     for font_name in ("segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"):
         try:
-            return ImageFont.truetype(font_name, size)
+            font = ImageFont.truetype(font_name, size)
+            break
         except OSError:
             continue
-    return ImageFont.load_default()
+    if font is None:
+        font = ImageFont.load_default()
+    cache[size] = font
+    return font
 
 
 def render_boxes_overlay(
@@ -326,10 +342,10 @@ def render_boxes_overlay(
     """Composite semi-transparent green/blue box_2d overlays with outer white-stroked No. labels.
     When base_image is only a window onto a larger page, give the page's displayed size and the window's
     negated origin as offset."""
-    base_rgba = base_image.convert("RGBA")
-    width, height = base_rgba.size
+    width, height = base_image.size
     if width <= 0 or height <= 0 or not items:
-        return base_rgba.convert("RGB")
+        return base_image.copy() if base_image.mode == "RGB" else base_image.convert("RGB")
+    base_rgba = base_image.convert("RGBA")
 
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay, "RGBA")

@@ -1,0 +1,601 @@
+"""Whole-chapter Japanese-to-Vietnamese manga translation via Gemini structured JSON."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import threading
+import time
+from typing import Any, Callable, Sequence
+
+from ObyG.core.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
+from ObyG.core.config import (
+    DEFAULT_HONORIFICS_MODE,
+    DEFAULT_RATE_PAUSE_SEC,
+    HONORIFICS_KEEP,
+    normalize_honorifics_mode,
+)
+from ObyG.core.error_log import log_api_error
+from ObyG.core.gemini_client import (
+    _sanitize_error_message,
+    build_thinking_config_kwargs,
+    format_friendly_api_error,
+    is_fatal_api_error,
+)
+from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
+from ObyG.core.prompts import dedupe_sfx_prefix, format_sfx_text
+
+TRANSLATION_CHUNK_MAX_PAGES = 40
+TRANSLATION_CONTEXT_TAIL_LINES = 15
+
+MANGA_TRANSLATION_PROMPT = r"""Bạn là dịch giả manga chuyên nghiệp, dịch từ tiếng Nhật sang tiếng Việt tự nhiên, giàu cảm xúc và đúng ngữ cảnh truyện tranh.
+
+QUY TẮC BẮT BUỘC:
+1. ĐỌC HIỂU TOÀN BỘ TRƯỚC KHI DỊCH: Đọc lướt toàn bộ các trang/dòng được cung cấp (cùng tài liệu tham chiếu/ngữ cảnh nếu có) từ đầu đến cuối để nắm rõ cốt truyện, mối quan hệ nhân vật, cách xưng hô và giọng điệu trước khi bắt đầu dịch bất kỳ dòng nào.
+2. Giữ nguyên mạch truyện, cách xưng hô (tôi/tao/cậu/anh/em/ngài/hắn...) và giọng điệu nhân vật xuyên suốt các trang.
+3. Ánh xạ CHÍNH XÁC 1-1 theo từng trang và từng dòng:
+   - Mỗi trang trong đầu vào có `page_index` và danh sách `lines` gồm N dòng.
+   - Đầu ra PHẢI trả về đúng `page_index` đó và danh sách `lines` có ĐÚNG N chuỗi tiếng Việt tương ứng 1-1 theo đúng thứ tự.
+   - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.
+4. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).
+5. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại manga.
+6. DẤU CUỐI CÂU: Mọi câu lời thoại hoặc tường thuật kết thúc câu bình thường PHẢI kết thúc bằng dấu chấm `.` nếu chưa có dấu kết câu. Giữ nguyên các câu đã kết thúc bằng `?`, `!`, `...`, `…` (hoặc `?!`, `!?`). KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...` hoặc tên riêng, biển hiệu, tiêu đề ngắn.
+7. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng (ví dụ: `[SFX] ドゴォォン` -> `[SFX] RẦM`). Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.
+8. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
+"""
+
+GLOBAL_CONTEXT_SUMMARY_PROMPT = r"""Bạn là biên tập viên manga chuyên nghiệp. Hãy đọc toàn bộ nội dung tiếng Nhật của tập/chương dưới đây và tóm tắt ngắn gọn bằng tiếng Việt (tối đa ~400 từ) để làm kim chỉ nam cho người dịch:
+1. Bối cảnh & mạch truyện chính từ đầu đến cuối.
+2. Danh sách nhân vật xuất hiện, giới tính/vai trò và quy tắc xưng hô nhất quán giữa các nhân vật.
+3. Thuật ngữ riêng, tên địa danh/kỹ năng và giọng văn chủ đạo.
+Chỉ trả về văn bản tóm tắt thuần, không dùng JSON."""
+
+
+def build_translation_system_prompt(
+    honorifics_mode: str = DEFAULT_HONORIFICS_MODE,
+    custom_context: str = "",
+    global_brief: str = "",
+) -> str:
+    """Build the system instruction for manga translation with honorifics & context."""
+    parts = [MANGA_TRANSLATION_PROMPT.strip()]
+    mode = normalize_honorifics_mode(honorifics_mode)
+    if mode == HONORIFICS_KEEP:
+        parts.append(
+            "QUY TẮC HẬU TỐ TIẾNG NHẬT: GIỮ NGUYÊN hậu tố kính ngữ/xưng hô tiếng Nhật gắn sau tên nhân vật "
+            "(-san, -kun, -chan, -sama, -sensei, -senpai, -kouhai...) dưới dạng La-tinh (ví dụ: Tanaka-san, Sato-kun)."
+        )
+    else:
+        parts.append(
+            "QUY TẮC HẬU TỐ TIẾNG NHẬT: BỎ các hậu tố tiếng Nhật (-san, -kun, -chan, -sama, -sensei, -senpai...) "
+            "và Việt hóa tự nhiên theo ngữ cảnh/quan hệ nhân vật (anh, chị, cậu, bạn, thầy, cô, ngài...)."
+        )
+    cleaned_custom = (custom_context or "").strip()
+    if cleaned_custom:
+        parts.append(
+            "CONTEXT BỔ SUNG DO NGƯỜI DÙNG CUNG CẤP (ưu tiên tuân thủ tên nhân vật, xưng hô, thuật ngữ và giọng văn):\n"
+            + cleaned_custom
+        )
+    cleaned_brief = (global_brief or "").strip()
+    if cleaned_brief:
+        parts.append(
+            "TÓM TẮT NGỮ CẢNH TOÀN BỘ FILE (đã đọc hết từ đầu đến cuối để thống nhất mạch truyện & xưng hô):\n"
+            + cleaned_brief
+        )
+    return "\n\n".join(parts)
+
+
+def load_context_text_file(path: Path) -> str:
+    """Load custom translation context from a UTF-8 .txt or .md file."""
+    target = Path(path)
+    try:
+        raw = target.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            raw = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"Không thể đọc file context '{target.name}': {exc}") from exc
+    except OSError as exc:
+        raise ValueError(f"Không thể mở file context '{target.name}': {exc}") from exc
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"File '{target.name}' đang rỗng.")
+    return cleaned
+
+
+_LAZY_TRANSLATOR_LOCK = threading.Lock()
+_LAZY_TRANSLATOR_EXPORTS = frozenset({"TranslatedPagePayload", "TranslationBatchResponse"})
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _LAZY_TRANSLATOR_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    g = globals()
+    with _LAZY_TRANSLATOR_LOCK:
+        if name in g:
+            return g[name]
+        from pydantic import BaseModel
+
+        class TranslatedPagePayload(BaseModel):
+            """One translated page returned by Gemini."""
+
+            page_index: int
+            lines: list[str]
+
+        class TranslationBatchResponse(BaseModel):
+            """Structured batch translation payload returned by Gemini."""
+
+            pages: list[TranslatedPagePayload]
+
+        g["TranslatedPagePayload"] = TranslatedPagePayload
+        g["TranslationBatchResponse"] = TranslationBatchResponse
+        return g[name]
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    """Outcome of a chapter or partial-page translation job."""
+
+    translations: dict[int, list[str]] = field(default_factory=dict)
+    completed_pages: set[int] = field(default_factory=set)
+    failed_pages: set[int] = field(default_factory=set)
+    mismatched_pages: dict[int, tuple[int, int]] = field(default_factory=dict)
+    cancelled: bool = False
+    error_message: str | None = None
+
+
+def build_translation_chunks(
+    ocr_results: dict[int, list[dict[str, Any]]],
+    target_pages: Sequence[int] | None = None,
+    max_pages: int = TRANSLATION_CHUNK_MAX_PAGES,
+) -> list[list[int]]:
+    """Partition non-empty Japanese pages into sequential chunks of at most max_pages."""
+    if max_pages < 1:
+        raise ValueError(f"max_pages must be >= 1, got {max_pages}")
+    candidates = sorted(set(target_pages)) if target_pages is not None else sorted(ocr_results.keys())
+    non_empty_pages = [
+        p
+        for p in candidates
+        if any(str(item.get("text", "")).strip() for item in ocr_results.get(p, []))
+    ]
+    return [
+        non_empty_pages[i : i + max_pages]
+        for i in range(0, len(non_empty_pages), max_pages)
+    ]
+
+
+def parse_translation_response(raw_text: str) -> dict[int, list[str]]:
+    """Parse Gemini translation JSON (with fenced-JSON fallback) into {page_index: lines}."""
+    cleaned = (raw_text or "").strip().replace("\x00", "")
+    if not cleaned:
+        raise ValueError("Empty translation response")
+
+    try:
+        data = json.loads(cleaned)
+    except Exception:
+        clean_json = re.sub(r"^```json\s*|\s*```$", "", cleaned, flags=re.MULTILINE).strip()
+        clean_json = re.sub(r"^```\s*|\s*```$", "", clean_json, flags=re.MULTILINE).strip()
+        data = json.loads(clean_json)
+
+    if isinstance(data, dict) and isinstance(data.get("pages"), list):
+        raw_pages = data["pages"]
+    elif isinstance(data, list):
+        raw_pages = data
+    else:
+        raise ValueError("Translation response JSON must contain a 'pages' list")
+
+    parsed: dict[int, list[str]] = {}
+    for entry in raw_pages:
+        if not isinstance(entry, dict):
+            continue
+        raw_idx = entry.get("page_index")
+        if raw_idx is None or isinstance(raw_idx, bool):
+            continue
+        try:
+            page_idx = int(raw_idx)
+        except (TypeError, ValueError):
+            continue
+        raw_lines = entry.get("lines")
+        if not isinstance(raw_lines, list):
+            continue
+        parsed[page_idx] = [str(line).replace("\r", "").replace("\n", " ").strip() for line in raw_lines]
+
+    if not parsed:
+        raise ValueError("No valid translated pages found in response")
+    return parsed
+
+
+_SFX_LEADING_RE = re.compile(r"^\s*\[\s*sfx\s*\]", re.IGNORECASE)
+
+
+def _preserve_sfx_prefixes(
+    jp_items: list[dict[str, Any]],
+    vi_lines: list[str],
+) -> list[str]:
+    """Ensure translated lines mirror '[SFX] ' prefix presence on non-empty lines."""
+    result: list[str] = []
+    for item, line in zip(jp_items, vi_lines):
+        src_text = str(item.get("text", ""))
+        cleaned = dedupe_sfx_prefix(line)
+        if cleaned and _SFX_LEADING_RE.match(src_text):
+            result.append(format_sfx_text(cleaned))
+        else:
+            result.append(cleaned)
+    return result
+
+
+def reconcile_page_translations(
+    jp_items: list[dict[str, Any]],
+    vi_lines: list[str],
+) -> tuple[list[str], bool]:
+    """Align vi_lines 1-1 with jp_items length, returning (aligned_lines, is_exact_match)."""
+    expected = len(jp_items)
+    actual = len(vi_lines)
+    if expected == 0:
+        return [], actual == 0
+    if actual == expected:
+        return _preserve_sfx_prefixes(jp_items, list(vi_lines)), True
+    if actual < expected:
+        padded = list(vi_lines) + [""] * (expected - actual)
+        return _preserve_sfx_prefixes(jp_items, padded), False
+    return _preserve_sfx_prefixes(jp_items, list(vi_lines[:expected])), False
+
+
+def _build_chunk_prompt_payload(
+    ocr_results: dict[int, list[dict[str, Any]]],
+    chunk_pages: list[int],
+    context_tail: list[tuple[str, str]],
+) -> str:
+    """Build the user prompt payload for a translation chunk."""
+    pages_payload = [
+        {
+            "page_index": p,
+            "lines": [str(item.get("text", "")) for item in ocr_results.get(p, [])],
+        }
+        for p in chunk_pages
+    ]
+    parts: list[str] = []
+    if context_tail:
+        ctx_lines = [f"- JP: {jp}  =>  VI: {vi}" for jp, vi in context_tail]
+        parts.append(
+            "NGỮ CẢNH CÁC CÂU THOẠI TRƯỚC ĐÓ (chỉ tham khảo mạch truyện & xưng hô, KHÔNG dịch lại phần này):\n"
+            + "\n".join(ctx_lines)
+        )
+    parts.append(
+        "DỮ LIỆU CẦN DỊCH (trả về JSON đúng `page_index` và đúng số lượng `lines` cho từng trang):\n"
+        + json.dumps({"pages": pages_payload}, ensure_ascii=False)
+    )
+    return "\n\n".join(parts)
+
+
+def _summarize_full_chapter_context(
+    client: Any,
+    model: str,
+    thinking_level: str,
+    supports_thinking: bool,
+    ocr_results: dict[int, list[dict[str, Any]]],
+    all_pages: list[int],
+    custom_context: str = "",
+) -> str:
+    """Read all pages in the file once and produce a concise global context brief."""
+    pages_dump = [
+        {
+            "page_index": p,
+            "lines": [str(item.get("text", "")) for item in ocr_results.get(p, [])],
+        }
+        for p in all_pages
+    ]
+    prompt_parts: list[str] = []
+    if custom_context.strip():
+        prompt_parts.append("CONTEXT DO NGƯỜI DÙNG CUNG CẤP:\n" + custom_context.strip())
+    prompt_parts.append("TOÀN BỘ NỘI DUNG FILE:\n" + json.dumps({"pages": pages_dump}, ensure_ascii=False))
+    from google.genai import types
+    from ObyG.core.prompts import SAFETY_SETTINGS
+
+    config_kwargs: dict[str, Any] = {
+        "system_instruction": GLOBAL_CONTEXT_SUMMARY_PROMPT,
+        "safety_settings": SAFETY_SETTINGS,
+    }
+    thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
+    if thinking_kwargs:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+    response = client.models.generate_content(
+        model=model,
+        contents="\n\n".join(prompt_parts),
+        config=types.GenerateContentConfig(**config_kwargs),
+    )
+    return (getattr(response, "text", None) or "").strip()
+
+
+def translate_chapter(
+    client: Any,
+    model: str,
+    thinking_level: str,
+    supports_thinking: bool,
+    ocr_results: dict[int, list[dict[str, Any]]],
+    target_pages: Sequence[int] | None = None,
+    cancel_event: threading.Event | None = None,
+    on_chunk_progress: Callable[[int, int], None] | None = None,
+    api_key: str = "",
+    honorifics_mode: str = DEFAULT_HONORIFICS_MODE,
+    custom_context: str = "",
+    enable_global_brief: bool = False,
+    on_status: Callable[[str], None] | None = None,
+    key_pool: ApiKeyPool | None = None,
+    client_factory: Callable[[str], Any] | None = None,
+    on_key_disabled: Callable[[str, str, str | None], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
+    max_retries: int = 3,
+) -> TranslationResult:
+    """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
+    chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
+    if not chunks:
+        return TranslationResult()
+
+    translations: dict[int, list[str]] = {}
+    completed_pages: set[int] = set()
+    failed_pages: set[int] = set()
+    mismatched_pages: dict[int, tuple[int, int]] = {}
+    context_tail: list[tuple[str, str]] = []
+    total_chunks = len(chunks)
+    global_brief = ""
+    clients_by_key: dict[str, Any] = {}
+    redact_keys: tuple[str, ...] | str = key_pool.all_keys() if key_pool is not None else api_key
+
+    def _wait_interruptible(seconds: float) -> bool:
+        remaining = max(0.0, float(seconds))
+        while remaining > 0.0:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            step = min(0.25, remaining)
+            if cancel_event is not None:
+                if cancel_event.wait(step):
+                    return False
+            else:
+                time.sleep(step)
+            remaining -= step
+        return not (cancel_event is not None and cancel_event.is_set())
+
+    def _call_with_failover(call_fn: Callable[[Any], Any], page_label: str) -> Any:
+        if key_pool is None:
+            return call_fn(client)
+
+        attempt = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Translation cancelled")
+            try:
+                slot = key_pool.acquire(model, _wait_interruptible)
+            except AllKeysExhaustedError:
+                raise
+            if slot is None:
+                raise RuntimeError("Translation cancelled")
+
+            active_client = clients_by_key.get(slot.key)
+            if active_client is None:
+                if client_factory is None:
+                    raise ValueError("client_factory is required when key_pool is provided.")
+                active_client = client_factory(slot.key)
+                clients_by_key[slot.key] = active_client
+
+            try:
+                return call_fn(active_client)
+            except Exception as exc:
+                classified = classify_api_error(exc, redact_keys)
+                log_api_error(classified, model=model, page=page_label, api_key=redact_keys)
+
+                if classified.kind in PER_KEY_FATAL_KINDS:
+                    newly_disabled, remaining = key_pool.disable_key(slot.key, classified.message_vi)
+                    if newly_disabled and on_log is not None:
+                        on_log(
+                            f"🔑 Dịch ({page_label}): {slot.label} gặp lỗi ({classified.message_vi}) — "
+                            + (f"chuyển sang key khác (còn {remaining} key)" if remaining > 0 else "hết key khả dụng")
+                        )
+                    if newly_disabled and remaining > 0 and on_key_disabled is not None:
+                        try:
+                            on_key_disabled(slot.key, classified.message_vi, key_pool.first_enabled_key())
+                        except Exception:
+                            pass
+                    if remaining == 0:
+                        raise
+                    continue
+
+                if classified.kind in RATE_LIMIT_KINDS:
+                    wait_sec = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
+                    first_ep = key_pool.pause_key(slot.key, wait_sec)
+                    if first_ep and on_log is not None:
+                        if key_pool.enabled_count() > 1:
+                            on_log(f"⏸️ Dịch ({page_label}): {slot.label} bị 429 — chuyển sang key khác")
+                        else:
+                            on_log(f"⏸️ Dịch ({page_label}): {classified.message_vi} — chờ {wait_sec:.0f}s")
+                    if attempt < max_retries + 2:
+                        attempt += 1
+                        continue
+                    raise
+
+                if classified.kind in (ApiErrorKind.SERVER_OVERLOAD, ApiErrorKind.NETWORK) and attempt < max_retries:
+                    attempt += 1
+                    wait_sec = min(15.0, float(2 ** attempt))
+                    if on_log is not None:
+                        on_log(f"⚠️ Dịch ({page_label}) lỗi tạm thời ({classified.message_vi}) — thử lại sau {int(wait_sec)}s")
+                    if not _wait_interruptible(wait_sec):
+                        raise RuntimeError("Translation cancelled")
+                    continue
+
+                raise
+
+    try:
+        if enable_global_brief and total_chunks > 1:
+            if cancel_event is not None and cancel_event.is_set():
+                for remaining in chunks:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
+            if on_status is not None:
+                on_status("Đang đọc toàn bộ file để tổng hợp ngữ cảnh...")
+            all_non_empty = [p for ch in chunks for p in ch]
+            try:
+                global_brief = _call_with_failover(
+                    lambda c: _summarize_full_chapter_context(
+                        client=c,
+                        model=model,
+                        thinking_level=thinking_level,
+                        supports_thinking=supports_thinking,
+                        ocr_results=ocr_results,
+                        all_pages=all_non_empty,
+                        custom_context=custom_context,
+                    ),
+                    "translate-global-brief",
+                )
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    for remaining in chunks:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=True,
+                    )
+                if key_pool is None:
+                    classified = classify_api_error(exc, redact_keys)
+                    log_api_error(classified, model=model, page="translate-global-brief", api_key=redact_keys)
+                if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
+                    for remaining in chunks:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                        error_message=format_friendly_api_error(exc, redact_keys),
+                    )
+                global_brief = ""
+
+        system_instruction = build_translation_system_prompt(
+            honorifics_mode=honorifics_mode,
+            custom_context=custom_context,
+            global_brief=global_brief,
+        )
+
+        for chunk_idx, chunk_pages in enumerate(chunks):
+            if cancel_event is not None and cancel_event.is_set():
+                for remaining in chunks[chunk_idx:]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
+
+            if on_chunk_progress is not None:
+                on_chunk_progress(chunk_idx + 1, total_chunks)
+
+            payload_text = _build_chunk_prompt_payload(ocr_results, chunk_pages, context_tail)
+            try:
+                from google.genai import types
+                from ObyG.core.prompts import SAFETY_SETTINGS
+
+                schema = globals().get("TranslationBatchResponse") or __getattr__("TranslationBatchResponse")
+                config_kwargs: dict[str, Any] = {
+                    "system_instruction": system_instruction,
+                    "response_mime_type": "application/json",
+                    "response_schema": schema,
+                    "safety_settings": SAFETY_SETTINGS,
+                }
+                thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
+                if thinking_kwargs:
+                    config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+                response = _call_with_failover(
+                    lambda c: c.models.generate_content(
+                        model=model,
+                        contents=payload_text,
+                        config=types.GenerateContentConfig(**config_kwargs),
+                    ),
+                    f"translate-chunk-{chunk_idx + 1}",
+                )
+                raw_text = getattr(response, "text", None) or ""
+                parsed_pages = parse_translation_response(raw_text)
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    for remaining in chunks[chunk_idx:]:
+                        failed_pages.update(remaining)
+                    return TranslationResult(
+                        translations=translations,
+                        completed_pages=completed_pages,
+                        failed_pages=failed_pages,
+                        mismatched_pages=mismatched_pages,
+                        cancelled=True,
+                    )
+                if key_pool is None:
+                    classified = classify_api_error(exc, redact_keys)
+                    log_api_error(classified, model=model, page=f"translate-chunk-{chunk_idx + 1}", api_key=redact_keys)
+                for remaining in chunks[chunk_idx:]:
+                    failed_pages.update(remaining)
+                if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
+                    friendly = format_friendly_api_error(exc, redact_keys)
+                else:
+                    friendly = _sanitize_error_message(exc, redact_keys) or str(exc)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                    error_message=friendly,
+                )
+
+            new_tail_pairs: list[tuple[str, str]] = []
+            for p in chunk_pages:
+                jp_items = ocr_results.get(p, [])
+                if p not in parsed_pages:
+                    failed_pages.add(p)
+                    continue
+                raw_vi_lines = parsed_pages[p]
+                aligned, exact = reconcile_page_translations(jp_items, raw_vi_lines)
+                translations[p] = aligned
+                completed_pages.add(p)
+                if not exact:
+                    mismatched_pages[p] = (len(jp_items), len(raw_vi_lines))
+                for jp_item, vi_line in zip(jp_items, aligned):
+                    jp_txt = str(jp_item.get("text", "")).strip()
+                    if jp_txt and vi_line.strip():
+                        new_tail_pairs.append((jp_txt, vi_line.strip()))
+
+            if new_tail_pairs:
+                context_tail = (context_tail + new_tail_pairs)[-TRANSLATION_CONTEXT_TAIL_LINES:]
+
+            if cancel_event is not None and cancel_event.is_set():
+                for remaining in chunks[chunk_idx + 1 :]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
+
+        return TranslationResult(
+            translations=translations,
+            completed_pages=completed_pages,
+            failed_pages=failed_pages,
+            mismatched_pages=mismatched_pages,
+        )
+    finally:
+        for c in clients_by_key.values():
+            if hasattr(c, "close"):
+                try:
+                    c.close()
+                except Exception:
+                    pass

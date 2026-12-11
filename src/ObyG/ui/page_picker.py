@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import queue
+import threading
 import tkinter as tk
 
 import customtkinter as ctk
@@ -27,6 +30,7 @@ from ObyG.ui.theme import (
 PICKER_COLUMNS = 5
 THUMB_SIZE = (140, 198)
 THUMBS_PER_TICK = 4
+THUMB_CACHE_MAX = 250
 PAGE_MENU_ROWS = 10           # pages shown before the drop-down list scrolls
 PAGE_MENU_WIDTH = 170
 THUMB_BOX_COLOR = (230, 40, 90)
@@ -191,23 +195,115 @@ class PagePickerMixin:
         self._load_thumbnails(window, buttons, list(self.image_files), 0)
         return "break"
 
-    def _load_thumbnails(self, window, buttons: list, files: list, start: int) -> None:
-        """Fill thumbnails a few at a time so a 200-page chapter does not freeze the window."""
+    def _get_thumb_cache(self) -> tuple[OrderedDict, threading.Lock]:
+        cache = self.__dict__.get("_thumb_cache")
+        lock = self.__dict__.get("_thumb_cache_lock")
+        if cache is None or lock is None:
+            cache = OrderedDict()
+            lock = threading.Lock()
+            self._thumb_cache = cache
+            self._thumb_cache_lock = lock
+        return cache, lock
+
+    def _clear_thumb_cache(self) -> None:
+        cache = self.__dict__.get("_thumb_cache")
+        lock = self.__dict__.get("_thumb_cache_lock")
+        if cache is not None and lock is not None:
+            with lock:
+                cache.clear()
+
+    def _load_thumbnails(self, window, buttons: list, files: list, start: int = 0) -> None:
+        """Decode and resize thumbnails on a background thread with an in-RAM LRU cache."""
         if not window.winfo_exists():
             return
-        for index in range(start, min(start + THUMBS_PER_TICK, len(files))):
+        gen = self.__dict__.get("_thumb_gen", 0) + 1
+        self._thumb_gen = gen
+        stop_event = threading.Event()
+        result_q: queue.Queue = queue.Queue()
+
+        show_overlay = bool(getattr(self, "is_edit_mode", False)) and bool(getattr(self, "show_box_overlay", True))
+        ocr_results = getattr(self, "ocr_results", {}) or {}
+        page_boxes: list[list | None] = []
+        page_sigs: list[tuple] = []
+        for idx in range(start, len(files)):
+            items = ocr_results.get(idx) if show_overlay else None
+            page_boxes.append(items)
+            if items:
+                page_sigs.append(tuple(
+                    (it.get("id", i + 1), tuple(it["box_2d"]))
+                    for i, it in enumerate(items)
+                    if isinstance(it, dict) and it.get("box_2d") is not None
+                ))
+            else:
+                page_sigs.append(())
+
+        def _on_destroy(_event=None) -> None:
+            if getattr(_event, "widget", None) is window:
+                stop_event.set()
+
+        window.bind("<Destroy>", _on_destroy, add="+")
+        cache, lock = self._get_thumb_cache()
+
+        def _worker() -> None:
             try:
-                with Image.open(files[index]) as raw:
-                    raw.draft("RGB", (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
-                    thumb = ImageOps.exif_transpose(raw).convert("RGB")
-                thumb.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
-                if getattr(self, "is_edit_mode", False) and getattr(self, "show_box_overlay", True):
-                    draw_boxes_on_thumbnail(thumb, self.ocr_results.get(index))
-                buttons[index].configure(image=ctk.CTkImage(light_image=thumb, dark_image=thumb, size=thumb.size))
-            except (OSError, ValueError, tk.TclError):
-                continue
-        if start + THUMBS_PER_TICK < len(files):
-            window.after(10, lambda: self._load_thumbnails(window, buttons, files, start + THUMBS_PER_TICK))
+                for offset, path in enumerate(files[start:]):
+                    if stop_event.is_set() or self.__dict__.get("_thumb_gen") != gen:
+                        break
+                    idx = start + offset
+                    sig = page_sigs[offset]
+                    try:
+                        mtime_ns = path.stat().st_mtime_ns if hasattr(path, "stat") else 0
+                    except OSError:
+                        mtime_ns = 0
+                    cache_key = (path, mtime_ns, show_overlay, sig)
+                    with lock:
+                        thumb = cache.get(cache_key)
+                        if thumb is not None:
+                            cache.move_to_end(cache_key)
+                    if thumb is None:
+                        try:
+                            with Image.open(path) as raw:
+                                raw.draft("RGB", (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
+                                thumb = ImageOps.exif_transpose(raw).convert("RGB")
+                            thumb.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+                            if show_overlay and page_boxes[offset]:
+                                draw_boxes_on_thumbnail(thumb, page_boxes[offset])
+                            with lock:
+                                cache[cache_key] = thumb
+                                cache.move_to_end(cache_key)
+                                while len(cache) > THUMB_CACHE_MAX:
+                                    cache.popitem(last=False)
+                        except (OSError, ValueError):
+                            continue
+                    result_q.put((idx, thumb))
+            finally:
+                result_q.put(None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self._drain_thumbnail_queue(window, buttons, result_q, gen, stop_event)
+
+    def _drain_thumbnail_queue(self, window, buttons: list, result_q: queue.Queue, gen: int, stop_event: threading.Event) -> None:
+        if stop_event.is_set() or self.__dict__.get("_thumb_gen") != gen or not window.winfo_exists():
+            stop_event.set()
+            return
+        done = False
+        applied = 0
+        while applied < THUMBS_PER_TICK * 2:
+            try:
+                item = result_q.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                done = True
+                break
+            idx, thumb = item
+            try:
+                buttons[idx].configure(image=ctk.CTkImage(light_image=thumb, dark_image=thumb, size=thumb.size))
+            except tk.TclError:
+                pass
+            applied += 1
+        if not done:
+            window.after(20, lambda: self._drain_thumbnail_queue(window, buttons, result_q, gen, stop_event))
 
     def _pick_page(self, index: int) -> None:
         if self.__dict__.get("is_running") is True and not self.__dict__.get("is_paused"):
