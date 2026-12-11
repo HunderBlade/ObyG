@@ -73,6 +73,8 @@ class SplitPaneMixin:
         self._split_drag_pending_ratio: float | None = None
         self._split_drag_geom: dict | None = None
         self._split_hovered = False
+        self._split_ghost_visible = False
+        self.split_ghost_line = None
 
         self.split_divider = ctk.CTkFrame(
             self,
@@ -89,15 +91,6 @@ class SplitPaneMixin:
             height=56,
             corner_radius=2,
             fg_color=BORDER,
-        )
-
-        # Native tk.Frame avoids CTk DPI scaling mismatch against raw winfo_* pixels.
-        self.split_ghost_line = tk.Frame(
-            self,
-            bg=resolve_color(BTN_PRIMARY),
-            width=SPLIT_GHOST_LINE_WIDTH_PX,
-            bd=0,
-            highlightthickness=0,
         )
 
         for widget in (self.split_divider, self.split_grip):
@@ -191,6 +184,34 @@ class SplitPaneMixin:
         self._split_hovered = False
         self._sync_split_divider_visual()
 
+    def _ensure_split_ghost_line(self):
+        ghost = self.__dict__.get("split_ghost_line")
+        if ghost is not None:
+            if not isinstance(ghost, tk.Misc):
+                return ghost
+            try:
+                if ghost.winfo_exists():
+                    return ghost
+            except tk.TclError:
+                pass
+        if not isinstance(self, tk.Misc):
+            return None
+        try:
+            ghost = tk.Toplevel(self)
+            ghost.withdraw()
+            ghost.overrideredirect(True)
+            for attr, val in (("-topmost", True), ("-alpha", 0.9), ("-disabled", True)):
+                try:
+                    ghost.attributes(attr, val)
+                except tk.TclError:
+                    pass
+            ghost.configure(bg=resolve_color(BTN_PRIMARY))
+            self.split_ghost_line = ghost
+            self._split_ghost_visible = False
+            return ghost
+        except tk.TclError:
+            return None
+
     def _capture_split_drag_geom(self) -> dict | None:
         panel_left = self.__dict__.get("panel_left")
         panel_right = self.__dict__.get("panel_right")
@@ -199,49 +220,46 @@ class SplitPaneMixin:
             return None
         try:
             left_rootx = panel_left.winfo_rootx()
+            top_rooty = panel_left.winfo_rooty() if hasattr(panel_left, "winfo_rooty") else 0
             right_edge = panel_right.winfo_rootx() + panel_right.winfo_width()
             divider_w = divider.winfo_width() if divider is not None else SPLIT_DIVIDER_WIDTH_PX
             if divider_w <= 0:
                 divider_w = SPLIT_DIVIDER_WIDTH_PX
-            left_x = panel_left.winfo_x() if hasattr(panel_left, "winfo_x") else 0
-            y = panel_left.winfo_y() if hasattr(panel_left, "winfo_y") else 0
             height = panel_left.winfo_height() if hasattr(panel_left, "winfo_height") else 0
         except (tk.TclError, AttributeError):
             return None
         available_width = right_edge - left_rootx - divider_w
         return {
             "left_rootx": left_rootx,
-            "left_x": left_x,
-            "y": y,
+            "top_rooty": top_rooty,
             "height": height,
             "divider_w": divider_w,
             "available_width": available_width,
         }
 
     def _place_split_ghost_line(self, ratio: float, geom: dict) -> None:
-        ghost = self.__dict__.get("split_ghost_line")
+        ghost = self._ensure_split_ghost_line()
         if ghost is None:
             return
-        ghost_center_x = geom["left_x"] + ratio * geom["available_width"] + (geom["divider_w"] / 2.0)
+        ghost_center_x = geom["left_rootx"] + ratio * geom["available_width"] + (geom["divider_w"] / 2.0)
         ghost_x = int(round(ghost_center_x - (SPLIT_GHOST_LINE_WIDTH_PX / 2.0)))
+        ghost_y = int(round(geom["top_rooty"]))
+        ghost_h = max(1, int(round(geom["height"])))
         try:
-            ghost.place(
-                x=ghost_x,
-                y=geom["y"],
-                width=SPLIT_GHOST_LINE_WIDTH_PX,
-                height=max(1, geom["height"]),
-            )
-            if isinstance(ghost, tk.Misc):
-                tk.Misc.tkraise(ghost)
+            ghost.geometry(f"{SPLIT_GHOST_LINE_WIDTH_PX}x{ghost_h}+{ghost_x}+{ghost_y}")
+            if not self.__dict__.get("_split_ghost_visible"):
+                ghost.deiconify()
+                self._split_ghost_visible = True
         except (tk.TclError, AttributeError):
             pass
 
     def _hide_split_ghost_line(self) -> None:
+        self._split_ghost_visible = False
         ghost = self.__dict__.get("split_ghost_line")
         if ghost is None:
             return
         try:
-            ghost.place_forget()
+            ghost.withdraw()
         except (tk.TclError, AttributeError):
             pass
 
@@ -255,7 +273,7 @@ class SplitPaneMixin:
         self._split_drag_pending_ratio = self._split_drag_start_ratio
         geom = self._capture_split_drag_geom()
         self._split_drag_geom = geom
-        ghost = self.__dict__.get("split_ghost_line")
+        ghost = self._ensure_split_ghost_line()
         if ghost is not None:
             try:
                 ghost.configure(bg=resolve_color(BTN_PRIMARY))
@@ -294,6 +312,7 @@ class SplitPaneMixin:
         if not getattr(self, "_split_drag_active", False):
             return
         self._split_drag_active = False
+        self._split_hovered = False
         self._hide_split_ghost_line()
         self._split_drag_geom = None
         pending = self.__dict__.get("_split_drag_pending_ratio")

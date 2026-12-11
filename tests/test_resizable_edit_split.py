@@ -39,6 +39,8 @@ class _DummyWidget:
     def __init__(self, rootx: int = 0, width: int = 0, x: int = 0, y: int = 0, height: int = 600):
         self.cfg: dict = {}
         self.placed: dict | None = None
+        self.geom: str | None = None
+        self.visible: bool = False
         self._rootx = rootx
         self._width = width
         self._x = x
@@ -54,8 +56,20 @@ class _DummyWidget:
     def place_forget(self) -> None:
         self.placed = None
 
+    def geometry(self, spec: str) -> None:
+        self.geom = spec
+
+    def deiconify(self) -> None:
+        self.visible = True
+
+    def withdraw(self) -> None:
+        self.visible = False
+
     def winfo_rootx(self) -> int:
         return self._rootx
+
+    def winfo_rooty(self) -> int:
+        return self._y
 
     def winfo_width(self) -> int:
         return self._width
@@ -212,7 +226,8 @@ class TestSplitPaneMixin(unittest.TestCase):
         host._on_split_enter()
         self.assertEqual(host.split_grip.cfg.get("fg_color"), BTN_PRIMARY)
         host._on_split_press()
-        self.assertIsNotNone(host.split_ghost_line.placed)
+        self.assertTrue(host.split_ghost_line.visible)
+        self.assertIsNotNone(host.split_ghost_line.geom)
         host._on_split_leave()
         self.assertEqual(host.split_grip.cfg.get("fg_color"), BTN_PRIMARY)
 
@@ -221,13 +236,15 @@ class TestSplitPaneMixin(unittest.TestCase):
         self.assertEqual(host.edit_split_ratio, 0.40)
         self.assertEqual(host.col_configs[0]["weight"], 400)
         self.assertEqual(host._split_drag_pending_ratio, 0.7333)
-        self.assertIsNotNone(host.split_ghost_line.placed)
-        self.assertGreater(host.split_ghost_line.placed["x"], 800)
+        self.assertTrue(host.split_ghost_line.visible)
+        ghost_x = int(host.split_ghost_line.geom.split("+")[1])
+        self.assertGreater(ghost_x, 800)
 
         # Release hides ghost line, applies new ratio once, and saves
         host._on_split_release()
         self.assertFalse(host._split_drag_active)
-        self.assertIsNone(host.split_ghost_line.placed)
+        self.assertFalse(host._split_hovered)
+        self.assertFalse(host.split_ghost_line.visible)
         self.assertEqual(host.edit_split_ratio, 0.7333)  # 1 - 320/1200 = 0.7333
         self.assertEqual(host.col_configs[0]["weight"], 733)
         self.assertEqual(host.col_configs[2]["weight"], 267)
