@@ -18,9 +18,10 @@ from ObyG.core.config import (
     SPLIT_WEIGHT_SCALE,
     normalize_edit_split_ratio,
 )
-from ObyG.ui.theme import BORDER, BTN_PRIMARY
+from ObyG.ui.theme import BORDER, BTN_PRIMARY, resolve_color
 
 SPLIT_SAVE_THRESHOLD = 0.001
+SPLIT_GHOST_LINE_WIDTH_PX = 3
 
 
 def compute_clamped_split_ratio(
@@ -69,6 +70,8 @@ class SplitPaneMixin:
         self._split_drag_start_ratio = normalize_edit_split_ratio(
             getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO)
         )
+        self._split_drag_pending_ratio: float | None = None
+        self._split_drag_geom: dict | None = None
         self._split_hovered = False
 
         self.split_divider = ctk.CTkFrame(
@@ -86,6 +89,15 @@ class SplitPaneMixin:
             height=56,
             corner_radius=2,
             fg_color=BORDER,
+        )
+
+        # Native tk.Frame avoids CTk DPI scaling mismatch against raw winfo_* pixels.
+        self.split_ghost_line = tk.Frame(
+            self,
+            bg=resolve_color(BTN_PRIMARY),
+            width=SPLIT_GHOST_LINE_WIDTH_PX,
+            bd=0,
+            highlightthickness=0,
         )
 
         for widget in (self.split_divider, self.split_grip):
@@ -179,6 +191,60 @@ class SplitPaneMixin:
         self._split_hovered = False
         self._sync_split_divider_visual()
 
+    def _capture_split_drag_geom(self) -> dict | None:
+        panel_left = self.__dict__.get("panel_left")
+        panel_right = self.__dict__.get("panel_right")
+        divider = self.__dict__.get("split_divider")
+        if panel_left is None or panel_right is None:
+            return None
+        try:
+            left_rootx = panel_left.winfo_rootx()
+            right_edge = panel_right.winfo_rootx() + panel_right.winfo_width()
+            divider_w = divider.winfo_width() if divider is not None else SPLIT_DIVIDER_WIDTH_PX
+            if divider_w <= 0:
+                divider_w = SPLIT_DIVIDER_WIDTH_PX
+            left_x = panel_left.winfo_x() if hasattr(panel_left, "winfo_x") else 0
+            y = panel_left.winfo_y() if hasattr(panel_left, "winfo_y") else 0
+            height = panel_left.winfo_height() if hasattr(panel_left, "winfo_height") else 0
+        except (tk.TclError, AttributeError):
+            return None
+        available_width = right_edge - left_rootx - divider_w
+        return {
+            "left_rootx": left_rootx,
+            "left_x": left_x,
+            "y": y,
+            "height": height,
+            "divider_w": divider_w,
+            "available_width": available_width,
+        }
+
+    def _place_split_ghost_line(self, ratio: float, geom: dict) -> None:
+        ghost = self.__dict__.get("split_ghost_line")
+        if ghost is None:
+            return
+        ghost_center_x = geom["left_x"] + ratio * geom["available_width"] + (geom["divider_w"] / 2.0)
+        ghost_x = int(round(ghost_center_x - (SPLIT_GHOST_LINE_WIDTH_PX / 2.0)))
+        try:
+            ghost.place(
+                x=ghost_x,
+                y=geom["y"],
+                width=SPLIT_GHOST_LINE_WIDTH_PX,
+                height=max(1, geom["height"]),
+            )
+            if isinstance(ghost, tk.Misc):
+                tk.Misc.tkraise(ghost)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _hide_split_ghost_line(self) -> None:
+        ghost = self.__dict__.get("split_ghost_line")
+        if ghost is None:
+            return
+        try:
+            ghost.place_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
     def _on_split_press(self, _event=None) -> None:
         if not getattr(self, "is_edit_mode", False):
             return
@@ -186,6 +252,17 @@ class SplitPaneMixin:
         self._split_drag_start_ratio = normalize_edit_split_ratio(
             getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO)
         )
+        self._split_drag_pending_ratio = self._split_drag_start_ratio
+        geom = self._capture_split_drag_geom()
+        self._split_drag_geom = geom
+        ghost = self.__dict__.get("split_ghost_line")
+        if ghost is not None:
+            try:
+                ghost.configure(bg=resolve_color(BTN_PRIMARY))
+            except (tk.TclError, AttributeError):
+                pass
+        if geom is not None:
+            self._place_split_ghost_line(self._split_drag_start_ratio, geom)
         self._sync_split_divider_visual()
 
     def _on_split_motion(self, event) -> None:
@@ -193,41 +270,44 @@ class SplitPaneMixin:
             self, "_split_drag_active", False
         ):
             return
-        panel_left = self.__dict__.get("panel_left")
-        panel_right = self.__dict__.get("panel_right")
-        divider = self.__dict__.get("split_divider")
-        if panel_left is None or panel_right is None:
-            return
-        try:
-            left_x = panel_left.winfo_rootx()
-            right_edge = panel_right.winfo_rootx() + panel_right.winfo_width()
-            divider_w = divider.winfo_width() if divider is not None else SPLIT_DIVIDER_WIDTH_PX
-            if divider_w <= 0:
-                divider_w = SPLIT_DIVIDER_WIDTH_PX
-        except (tk.TclError, AttributeError):
+        geom = self.__dict__.get("_split_drag_geom")
+        if geom is None:
+            geom = self._capture_split_drag_geom()
+            self._split_drag_geom = geom
+        if geom is None:
             return
 
-        available_width = right_edge - left_x - divider_w
-        pointer_x = float(event.x_root) - left_x - (divider_w / 2.0)
+        pointer_x = float(event.x_root) - geom["left_rootx"] - (geom["divider_w"] / 2.0)
+        fallback_ratio = getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO)
         new_ratio = compute_clamped_split_ratio(
             pointer_x=pointer_x,
-            available_width=available_width,
-            fallback_ratio=getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO),
+            available_width=geom["available_width"],
+            fallback_ratio=fallback_ratio,
         )
-        if abs(new_ratio - getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO)) < 0.0005:
+        pending = self.__dict__.get("_split_drag_pending_ratio")
+        if pending is not None and abs(new_ratio - pending) < 0.0005:
             return
-        self.edit_split_ratio = new_ratio
-        self._apply_panel_split_layout()
+        self._split_drag_pending_ratio = new_ratio
+        self._place_split_ghost_line(new_ratio, geom)
 
     def _on_split_release(self, _event=None) -> None:
         if not getattr(self, "_split_drag_active", False):
             return
         self._split_drag_active = False
-        self._sync_split_divider_visual()
+        self._hide_split_ghost_line()
+        self._split_drag_geom = None
+        pending = self.__dict__.get("_split_drag_pending_ratio")
+        self._split_drag_pending_ratio = None
         start_ratio = getattr(self, "_split_drag_start_ratio", DEFAULT_EDIT_SPLIT_RATIO)
         current_ratio = normalize_edit_split_ratio(
             getattr(self, "edit_split_ratio", DEFAULT_EDIT_SPLIT_RATIO)
         )
-        if abs(current_ratio - start_ratio) >= SPLIT_SAVE_THRESHOLD:
+        target_ratio = normalize_edit_split_ratio(pending if pending is not None else current_ratio)
+        if abs(target_ratio - current_ratio) >= 0.0005:
+            self.edit_split_ratio = target_ratio
+            self._apply_panel_split_layout()
+        else:
+            self._sync_split_divider_visual()
+        if abs(target_ratio - start_ratio) >= SPLIT_SAVE_THRESHOLD:
             if hasattr(self, "save_settings"):
                 self.save_settings()

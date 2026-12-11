@@ -140,6 +140,9 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         self._showing_placeholder = False
         self._state = "normal"
         self._bg_token: Any = BG_INPUT
+        self._last_display_lines: int | None = None
+        self._last_configure_width: int | None = None
+        self._sync_height_job: str | None = None
 
         resolved_fg = resolve_color(text_color)
         self._text = tk.Text(
@@ -166,7 +169,7 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         self._text.bind("<FocusIn>", self._on_focus_in, add="+")
         self._text.bind("<FocusOut>", self._on_focus_out, add="+")
         self._text.bind("<KeyRelease>", lambda _e: self._sync_height(), add="+")
-        self._text.bind("<Configure>", lambda _e: self._sync_height(), add="+")
+        self._text.bind("<Configure>", self._on_text_configure, add="+")
         # Prevent tk.Text from inserting literal newlines via Return/KP_Enter.
         self._text.bind("<Return>", lambda _e: "break")
         self._text.bind("<KP_Enter>", lambda _e: "break")
@@ -254,12 +257,39 @@ class AutoWrapTextEntry(ctk.CTkFrame):
             self._show_placeholder()
             self._sync_height()
 
+    def _on_text_configure(self, event) -> None:
+        width = getattr(event, "width", None)
+        if width is not None and width == self._last_configure_width:
+            return
+        self._last_configure_width = width
+        self._schedule_sync_height()
+
+    def _schedule_sync_height(self) -> None:
+        job = getattr(self, "_sync_height_job", None)
+        if job is not None:
+            try:
+                self._text.after_cancel(job)
+            except tk.TclError:
+                pass
+            self._sync_height_job = None
+        try:
+            self._sync_height_job = self._text.after_idle(self._run_scheduled_sync_height)
+        except tk.TclError:
+            self._sync_height_job = None
+
+    def _run_scheduled_sync_height(self) -> None:
+        self._sync_height_job = None
+        self._sync_height()
+
     def _sync_height(self) -> None:
         try:
             lines_info = self._text.count("1.0", "end", "displaylines")
             display_lines = max(1, int(lines_info[0])) if lines_info else 1
         except (tk.TclError, TypeError, ValueError, IndexError):
             display_lines = 1
+        if display_lines == getattr(self, "_last_display_lines", None):
+            return
+        self._last_display_lines = display_lines
         try:
             self._text.configure(height=display_lines)
         except tk.TclError:
@@ -358,6 +388,9 @@ class AutoWrapTextEntry(ctk.CTkFrame):
                 pass
         if "fg_color" in kwargs:
             self._sync_bg_from_parent()
+        if "font" in kwargs:
+            self._last_display_lines = None
+            self._schedule_sync_height()
 
     def cget(self, attribute_name: str) -> Any:
         if attribute_name == "text_color":

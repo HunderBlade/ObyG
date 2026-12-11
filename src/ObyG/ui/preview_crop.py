@@ -271,6 +271,8 @@ class PreviewCropMixin:
 
     def _rerender_after_resize(self) -> None:
         self._resize_debounce_id = None
+        if self.__dict__.get("_split_drag_active"):
+            return
         # a pending crop selection is drawn in canvas coordinates, so leave the page where it is then
         if self.image_files and not self.__dict__.get("is_crop_mode"):
             self.load_preview_image(self.current_img_index)

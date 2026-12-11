@@ -220,7 +220,7 @@ class RubyViewMixin:
         if self.__dict__.get("ruby_canvas") is None:
             self.ruby_canvas = tk.Canvas(self.frame_edit, bg=resolve_color(BG_INPUT), highlightthickness=0, cursor="xterm")
             for sequence, handler in (
-                ("<Configure>", lambda e: self.refresh_ruby_view()),
+                ("<Configure>", self._on_ruby_configure),
                 ("<Button-1>", self._on_ruby_click),
                 ("<B1-Motion>", self._on_ruby_drag),
                 ("<ButtonRelease-1>", self._on_ruby_release),
@@ -246,9 +246,32 @@ class RubyViewMixin:
         tk.Misc.tkraise(self.ruby_canvas)
         self.ruby_canvas.focus_set()
 
+    def _on_ruby_configure(self, _event=None) -> None:
+        if not self.__dict__.get("ruby_view_visible"):
+            return
+        timer = self.__dict__.get("_ruby_resize_timer")
+        if timer is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(timer)
+            except (tk.TclError, ValueError):
+                pass
+        if hasattr(self, "after"):
+            self._ruby_resize_timer = self.after(50, self._flush_ruby_resize)
+
+    def _flush_ruby_resize(self) -> None:
+        self._ruby_resize_timer = None
+        self.refresh_ruby_view()
+
     def _hide_ruby_view(self) -> None:
         if not self.__dict__.get("ruby_view_visible"):
             return
+        timer = self.__dict__.get("_ruby_resize_timer")
+        if timer is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(timer)
+            except (tk.TclError, ValueError):
+                pass
+        self._ruby_resize_timer = None
         self.ruby_view_visible = False
         self.update_idletasks()  # bring the table underneath up to date while it is still covered
         self.ruby_canvas.place_forget()

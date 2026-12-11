@@ -32,14 +32,18 @@ from ObyG.ui.split_pane import (  # noqa: E402
     ratio_to_grid_weights,
 )
 from ObyG.ui.theme import BORDER, BTN_PRIMARY  # noqa: E402
+from ObyG.ui.wrap_text import AutoWrapTextEntry  # noqa: E402
 
 
 class _DummyWidget:
-    def __init__(self, rootx: int = 0, width: int = 0):
+    def __init__(self, rootx: int = 0, width: int = 0, x: int = 0, y: int = 0, height: int = 600):
         self.cfg: dict = {}
         self.placed: dict | None = None
         self._rootx = rootx
         self._width = width
+        self._x = x
+        self._y = y
+        self._height = height
 
     def configure(self, **kwargs) -> None:
         self.cfg.update(kwargs)
@@ -56,6 +60,15 @@ class _DummyWidget:
     def winfo_width(self) -> int:
         return self._width
 
+    def winfo_x(self) -> int:
+        return self._x
+
+    def winfo_y(self) -> int:
+        return self._y
+
+    def winfo_height(self) -> int:
+        return self._height
+
 
 class _DummySplitHost(SplitPaneMixin, EditorPanelMixin):
     def __init__(self, total_available: int = 1200):
@@ -63,15 +76,21 @@ class _DummySplitHost(SplitPaneMixin, EditorPanelMixin):
         self.edit_split_ratio = DEFAULT_EDIT_SPLIT_RATIO
         self._split_drag_active = False
         self._split_drag_start_ratio = DEFAULT_EDIT_SPLIT_RATIO
+        self._split_drag_pending_ratio = None
+        self._split_drag_geom = None
         self._split_hovered = False
 
         self.col_configs: dict[int, dict] = {}
         self.split_divider = _DummyWidget(rootx=0, width=SPLIT_DIVIDER_WIDTH_PX)
         self.split_grip = _DummyWidget()
-        self.panel_left = _DummyWidget(rootx=16, width=600)
+        self.split_ghost_line = _DummyWidget()
+        self.panel_left = _DummyWidget(rootx=16, width=600, x=16, y=16, height=600)
         self.panel_right = _DummyWidget(
             rootx=16 + total_available + SPLIT_DIVIDER_WIDTH_PX - 600,
             width=600,
+            x=16 + total_available + SPLIT_DIVIDER_WIDTH_PX - 600,
+            y=16,
+            height=600,
         )
         self.save_calls = 0
 
@@ -193,18 +212,25 @@ class TestSplitPaneMixin(unittest.TestCase):
         host._on_split_enter()
         self.assertEqual(host.split_grip.cfg.get("fg_color"), BTN_PRIMARY)
         host._on_split_press()
+        self.assertIsNotNone(host.split_ghost_line.placed)
         host._on_split_leave()
         self.assertEqual(host.split_grip.cfg.get("fg_color"), BTN_PRIMARY)
 
-        # Drag to 75% (clamped)
+        # Drag to 75% (clamped): ghost line moves, but NO live grid reflow happens yet
         host._on_split_motion(_DummyEvent(2000))
+        self.assertEqual(host.edit_split_ratio, 0.40)
+        self.assertEqual(host.col_configs[0]["weight"], 400)
+        self.assertEqual(host._split_drag_pending_ratio, 0.7333)
+        self.assertIsNotNone(host.split_ghost_line.placed)
+        self.assertGreater(host.split_ghost_line.placed["x"], 800)
+
+        # Release hides ghost line, applies new ratio once, and saves
+        host._on_split_release()
+        self.assertFalse(host._split_drag_active)
+        self.assertIsNone(host.split_ghost_line.placed)
         self.assertEqual(host.edit_split_ratio, 0.7333)  # 1 - 320/1200 = 0.7333
         self.assertEqual(host.col_configs[0]["weight"], 733)
         self.assertEqual(host.col_configs[2]["weight"], 267)
-
-        # Release saves because ratio changed
-        host._on_split_release()
-        self.assertFalse(host._split_drag_active)
         self.assertEqual(host.save_calls, 1)
 
         # Press & release without movement does NOT save again
@@ -225,6 +251,49 @@ class TestSplitPaneMixin(unittest.TestCase):
         self.assertEqual(host.col_configs[2]["weight"], SETUP_RIGHT_WEIGHT)
         self.assertIsNone(host.split_grip.placed)
         self.assertEqual(host.edit_split_ratio, 0.7333)
+
+
+class TestAutoWrapTextConfigureOptimization(unittest.TestCase):
+    def test_sync_height_skips_redundant_configure_when_lines_unchanged(self) -> None:
+        class _FakeText:
+            def __init__(self) -> None:
+                self.lines = 2
+                self.configure_calls: list[dict] = []
+
+            def count(self, _start, _end, _option):
+                return (self.lines,)
+
+            def configure(self, **kwargs) -> None:
+                self.configure_calls.append(kwargs)
+
+        entry = AutoWrapTextEntry.__new__(AutoWrapTextEntry)
+        entry._text = _FakeText()
+        entry._last_display_lines = None
+
+        entry._sync_height()
+        entry._sync_height()
+        self.assertEqual(entry._text.configure_calls, [{"height": 2}])
+
+        entry._text.lines = 3
+        entry._sync_height()
+        self.assertEqual(entry._text.configure_calls, [{"height": 2}, {"height": 3}])
+
+    def test_on_text_configure_ignores_unchanged_width(self) -> None:
+        class _FakeEvent:
+            def __init__(self, width: int):
+                self.width = width
+
+        entry = AutoWrapTextEntry.__new__(AutoWrapTextEntry)
+        entry._last_configure_width = 240
+        scheduled: list[str] = []
+        entry._schedule_sync_height = lambda: scheduled.append("sync")
+
+        entry._on_text_configure(_FakeEvent(240))
+        self.assertEqual(scheduled, [])
+
+        entry._on_text_configure(_FakeEvent(300))
+        self.assertEqual(entry._last_configure_width, 300)
+        self.assertEqual(scheduled, ["sync"])
 
 
 if __name__ == "__main__":
