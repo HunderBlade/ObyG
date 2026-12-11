@@ -357,7 +357,15 @@ class AutoWrapTextEntry(tk.Frame):
                 if not self._showing_placeholder:
                     self._text.delete("1.0", tk.END)
                 if self._placeholder_text:
-                    self._show_placeholder()
+                    try:
+                        has_focus = self.focus_get() == self._text
+                    except tk.TclError:
+                        has_focus = False
+                    if has_focus:
+                        self._showing_placeholder = False
+                        self._text.configure(fg=resolve_color(self._text_color))
+                    else:
+                        self._show_placeholder()
             else:
                 if self._showing_placeholder:
                     self._showing_placeholder = False
@@ -437,7 +445,10 @@ class AutoWrapTextEntry(tk.Frame):
             except tk.TclError:
                 pass
         if "fg_color" in kwargs:
-            self._sync_bg_from_parent()
+            if self._fg_color in (None, "", "transparent"):
+                self._sync_bg_from_parent()
+            else:
+                self.set_row_bg(self._fg_color)
         if "font" in kwargs:
             self._last_display_lines = None
             self._schedule_sync_height()

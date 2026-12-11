@@ -99,11 +99,15 @@ class SplitPaneMixin:
             widget.bind("<ButtonPress-1>", self._on_split_press)
             widget.bind("<B1-Motion>", self._on_split_motion)
             widget.bind("<ButtonRelease-1>", self._on_split_release)
+        self.split_divider.bind("<FocusOut>", self._abort_split_drag, add="+")
+        self.split_divider.bind("<Unmap>", self._abort_split_drag, add="+")
 
         self._apply_panel_split_layout()
 
     def _apply_panel_split_layout(self) -> None:
         is_edit = bool(getattr(self, "is_edit_mode", False))
+        if not is_edit and getattr(self, "_split_drag_active", False):
+            self._abort_split_drag()
         if hasattr(self, "grid_columnconfigure"):
             try:
                 self.grid_columnconfigure(
@@ -262,6 +266,16 @@ class SplitPaneMixin:
             ghost.withdraw()
         except (tk.TclError, AttributeError):
             pass
+
+    def _abort_split_drag(self, _event=None) -> None:
+        if not getattr(self, "_split_drag_active", False) and not getattr(self, "_split_ghost_visible", False):
+            return
+        self._split_drag_active = False
+        self._split_hovered = False
+        self._split_drag_geom = None
+        self._split_drag_pending_ratio = None
+        self._hide_split_ghost_line()
+        self._sync_split_divider_visual()
 
     def _on_split_press(self, _event=None) -> None:
         if not getattr(self, "is_edit_mode", False):

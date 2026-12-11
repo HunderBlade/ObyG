@@ -8,6 +8,7 @@ then give each OCR item the clusters its rough box points at. No trained model i
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import threading
 from typing import Any
 
 from ObyG.core.config import normalize_box_2d
@@ -17,24 +18,40 @@ CLUTTER_MAX = 0.18         # max ink density around a component (excluding itsel
 MAX_WORK_PIXELS = 12_000_000
 CLUSTER_GAP = 0.9          # dilation (in character sizes) that joins characters into one cluster
 
-cv2 = None
-np = None
+_CV_LOCK = threading.Lock()
 _CV_LOADED = False
+_cv2_mod: Any = None
+_np_mod: Any = None
 
 
 def _ensure_cv2_np() -> tuple[Any, Any]:
-    global cv2, np, _CV_LOADED
-    if not _CV_LOADED:
-        _CV_LOADED = True
+    global _CV_LOADED, _cv2_mod, _np_mod
+    if _CV_LOADED:
+        return _cv2_mod, _np_mod
+    with _CV_LOCK:
+        if _CV_LOADED:
+            return _cv2_mod, _np_mod
         try:  # optional: without OpenCV the app keeps Gemini's boxes unchanged
             import cv2 as _cv2
             import numpy as _np
-            cv2 = _cv2
-            np = _np
+            _cv2_mod = _cv2
+            _np_mod = _np
         except Exception:  # pragma: no cover - exercised only when the dependency is missing
-            cv2 = None
-            np = None
-    return cv2, np
+            _cv2_mod = None
+            _np_mod = None
+        g = globals()
+        g["cv2"] = _cv2_mod
+        g["np"] = _np_mod
+        _CV_LOADED = True
+    return _cv2_mod, _np_mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "cv2":
+        return _ensure_cv2_np()[0]
+    if name == "np":
+        return _ensure_cv2_np()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def ink_refine_available() -> bool:

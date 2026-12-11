@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 import io
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Iterable, Sequence
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -308,14 +308,28 @@ def hit_test_box_2d(
     return best_idx
 
 
-@lru_cache(maxsize=8)
+_OVERLAY_FONT_TLS = threading.local()
+
+
 def _load_overlay_font(size: int = 13) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    cache: dict[int, Any] | None = getattr(_OVERLAY_FONT_TLS, "fonts", None)
+    if cache is None:
+        cache = {}
+        _OVERLAY_FONT_TLS.fonts = cache
+    cached = cache.get(size)
+    if cached is not None:
+        return cached
+    font: Any = None
     for font_name in ("segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"):
         try:
-            return ImageFont.truetype(font_name, size)
+            font = ImageFont.truetype(font_name, size)
+            break
         except OSError:
             continue
-    return ImageFont.load_default()
+    if font is None:
+        font = ImageFont.load_default()
+    cache[size] = font
+    return font
 
 
 def render_boxes_overlay(

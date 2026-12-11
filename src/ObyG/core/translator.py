@@ -104,29 +104,33 @@ def load_context_text_file(path: Path) -> str:
     return cleaned
 
 
+_LAZY_TRANSLATOR_LOCK = threading.Lock()
 _LAZY_TRANSLATOR_EXPORTS = frozenset({"TranslatedPagePayload", "TranslationBatchResponse"})
 
 
 def __getattr__(name: str) -> Any:
     if name not in _LAZY_TRANSLATOR_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from pydantic import BaseModel
-
-    class TranslatedPagePayload(BaseModel):
-        """One translated page returned by Gemini."""
-
-        page_index: int
-        lines: list[str]
-
-    class TranslationBatchResponse(BaseModel):
-        """Structured batch translation payload returned by Gemini."""
-
-        pages: list[TranslatedPagePayload]
-
     g = globals()
-    g["TranslatedPagePayload"] = TranslatedPagePayload
-    g["TranslationBatchResponse"] = TranslationBatchResponse
-    return g[name]
+    with _LAZY_TRANSLATOR_LOCK:
+        if name in g:
+            return g[name]
+        from pydantic import BaseModel
+
+        class TranslatedPagePayload(BaseModel):
+            """One translated page returned by Gemini."""
+
+            page_index: int
+            lines: list[str]
+
+        class TranslationBatchResponse(BaseModel):
+            """Structured batch translation payload returned by Gemini."""
+
+            pages: list[TranslatedPagePayload]
+
+        g["TranslatedPagePayload"] = TranslatedPagePayload
+        g["TranslationBatchResponse"] = TranslationBatchResponse
+        return g[name]
 
 
 @dataclass(frozen=True)
@@ -502,7 +506,7 @@ def translate_chapter(
                 from google.genai import types
                 from ObyG.core.prompts import SAFETY_SETTINGS
 
-                schema = __getattr__("TranslationBatchResponse")
+                schema = globals().get("TranslationBatchResponse") or __getattr__("TranslationBatchResponse")
                 config_kwargs: dict[str, Any] = {
                     "system_instruction": system_instruction,
                     "response_mime_type": "application/json",

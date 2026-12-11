@@ -287,6 +287,9 @@ class EditorPanelMixin:
         widget.bind("<Control-Shift-z>", lambda e: self._on_shortcut_redo())
         widget.bind("<Control-Up>", lambda e: self._on_shortcut_move_up())
         widget.bind("<Control-Down>", lambda e: self._on_shortcut_move_down())
+        # tk.Text binds <Control-t> to tk::TextTranspose by default; intercept on cells too.
+        widget.bind("<Control-t>", lambda e: self._on_shortcut_toggle_lang())
+        widget.bind("<Control-T>", lambda e: self._on_shortcut_toggle_lang())
         if widget is not self:
             return
         widget.bind("<Control-Delete>", lambda e: self._on_shortcut_delete_box(e))
@@ -298,8 +301,6 @@ class EditorPanelMixin:
         widget.bind("<Control-S>", lambda e: self._on_shortcut_save_draft())
         widget.bind("<Control-Shift-S>", lambda e: self._on_shortcut_save_as())
         widget.bind("<Control-Shift-s>", lambda e: self._on_shortcut_save_as())
-        widget.bind("<Control-t>", lambda e: self._on_shortcut_toggle_lang())
-        widget.bind("<Control-T>", lambda e: self._on_shortcut_toggle_lang())
         widget.bind("<Escape>", lambda e: self._on_shortcut_escape())
 
     def _on_shortcut_escape(self):
@@ -904,7 +905,8 @@ class EditorPanelMixin:
             for i in range(reuse_count):
                 row = self.edit_rows[i]
                 item = data_list[i]
-                row["item"] = item
+                row["id"] = int(item["id"])
+                row["box_2d"] = list(item["box_2d"]) if item.get("box_2d") is not None else None
                 lbl = row.get("lbl")
                 if lbl is not None:
                     try:

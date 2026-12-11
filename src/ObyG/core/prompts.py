@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from typing import Any
 
 from ObyG.core.config import (
@@ -269,6 +270,7 @@ def get_ocr_prompt(prompt_mode: str, is_region: bool = False) -> str:
     return REGION_OCR_PROMPT if is_region else PROMPT
 
 
+_LAZY_LOCK = threading.Lock()
 _LAZY_EXPORTS = frozenset({
     "OcrBoxItem",
     "SomColumn",
@@ -283,63 +285,66 @@ _LAZY_EXPORTS = frozenset({
 def __getattr__(name: str) -> Any:
     if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from google.genai import types
-    from pydantic import BaseModel
-
-    class OcrBoxItem(BaseModel):
-        """Structured OCR item with normalized [ymin, xmin, ymax, xmax] box_2d (0..1000) before text."""
-
-        box_2d: list[int]
-        text: str
-
-    class SomColumn(BaseModel):
-        """One column (or horizontal line) of a text block with the marks lying on it."""
-
-        marks: list[int]
-        text: str
-
-    class SomOcrItem(BaseModel):
-        """Set-of-Mark OCR item: marks, fallback box, text, the same text column by column, SFX flag."""
-
-        marks: list[int]
-        box_2d: list[int]
-        text: str
-        columns: list[SomColumn]
-        sfx: bool
-        incidental: bool
-
-    class RubyPair(BaseModel):
-        """One furigana annotation: the base characters and the small reading printed beside them."""
-
-        base: str
-        reading: str
-
-    class SomRubyOcrItem(SomOcrItem):
-        """Set-of-Mark item that also reports the furigana printed in the block."""
-
-        ruby: list[RubyPair]
-
-    class MultiRegionCropEntry(BaseModel):
-        """OCR result for one numbered crop region inside a multi-region request."""
-
-        region_index: int
-        texts: list[str]
-
-    safety_settings = [
-        types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
-        types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
-        types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
-        types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
-    ]
     g = globals()
-    g["OcrBoxItem"] = OcrBoxItem
-    g["SomColumn"] = SomColumn
-    g["SomOcrItem"] = SomOcrItem
-    g["RubyPair"] = RubyPair
-    g["SomRubyOcrItem"] = SomRubyOcrItem
-    g["MultiRegionCropEntry"] = MultiRegionCropEntry
-    g["SAFETY_SETTINGS"] = safety_settings
-    return g[name]
+    with _LAZY_LOCK:
+        if name in g:
+            return g[name]
+        from google.genai import types
+        from pydantic import BaseModel
+
+        class OcrBoxItem(BaseModel):
+            """Structured OCR item with normalized [ymin, xmin, ymax, xmax] box_2d (0..1000) before text."""
+
+            box_2d: list[int]
+            text: str
+
+        class SomColumn(BaseModel):
+            """One column (or horizontal line) of a text block with the marks lying on it."""
+
+            marks: list[int]
+            text: str
+
+        class SomOcrItem(BaseModel):
+            """Set-of-Mark OCR item: marks, fallback box, text, the same text column by column, SFX flag."""
+
+            marks: list[int]
+            box_2d: list[int]
+            text: str
+            columns: list[SomColumn]
+            sfx: bool
+            incidental: bool
+
+        class RubyPair(BaseModel):
+            """One furigana annotation: the base characters and the small reading printed beside them."""
+
+            base: str
+            reading: str
+
+        class SomRubyOcrItem(SomOcrItem):
+            """Set-of-Mark item that also reports the furigana printed in the block."""
+
+            ruby: list[RubyPair]
+
+        class MultiRegionCropEntry(BaseModel):
+            """OCR result for one numbered crop region inside a multi-region request."""
+
+            region_index: int
+            texts: list[str]
+
+        safety_settings = [
+            types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
+            types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
+            types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_NONE"),
+            types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_NONE"),
+        ]
+        g["OcrBoxItem"] = OcrBoxItem
+        g["SomColumn"] = SomColumn
+        g["SomOcrItem"] = SomOcrItem
+        g["RubyPair"] = RubyPair
+        g["SomRubyOcrItem"] = SomRubyOcrItem
+        g["MultiRegionCropEntry"] = MultiRegionCropEntry
+        g["SAFETY_SETTINGS"] = safety_settings
+        return g[name]
 
 
 def _clean_ocr_text_value(raw_val: Any) -> str:

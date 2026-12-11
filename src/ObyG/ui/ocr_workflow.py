@@ -511,8 +511,10 @@ class OcrWorkflowMixin:
         if hasattr(self, "_sync_overlay_toggle_button"):
             self._sync_overlay_toggle_button()
         self._skip_next_table_sync = True
-        self.load_preview_image(0)
-        self.__dict__.pop("_skip_next_table_sync", None)
+        try:
+            self.load_preview_image(0)
+        finally:
+            self.__dict__.pop("_skip_next_table_sync", None)
         self.populate_edit_table(0)
 
     # ================================

@@ -115,6 +115,9 @@ def classify_log_level(message: str) -> str:
     return "info"
 
 
+_LOG_INIT_LOCK = threading.Lock()
+
+
 class SettingsPanelMixin:
     """Mixin for main setup UI, API/model/prompt settings, logging, and file/folder loading."""
 
@@ -916,30 +919,65 @@ class SettingsPanelMixin:
         except (tk.TclError, AttributeError):
             pass
 
+    def _get_log_buffer(self) -> tuple[threading.Lock, list[tuple[str, bool]]]:
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is None or buf is None:
+            with _LOG_INIT_LOCK:
+                lock = self.__dict__.get("_log_buffer_lock")
+                buf = self.__dict__.get("_log_buffer")
+                if lock is None or buf is None:
+                    lock = threading.Lock()
+                    buf = []
+                    self._log_buffer_lock = lock
+                    self._log_buffer = buf
+        return lock, buf
+
+    def _discard_pending_logs(self) -> None:
+        job = self.__dict__.get("_log_flush_job")
+        if job is not None and hasattr(self, "after_cancel"):
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError, RuntimeError):
+                pass
+        self._log_flush_job = None
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is not None and buf is not None:
+            with lock:
+                buf.clear()
+
     def clear_log(self) -> None:
-        self.textbox.configure(state="normal")
-        self.textbox.delete("1.0", tk.END)
-        self.textbox.configure(state="disabled")
+        self._discard_pending_logs()
+        try:
+            self.textbox.configure(state="normal")
+            self.textbox.delete("1.0", tk.END)
+            self.textbox.configure(state="disabled")
+        except (tk.TclError, AttributeError):
+            pass
 
     def _append_log_batch(self, entries: list[tuple[str, bool]]) -> None:
         if not entries:
             return
-        self.textbox.configure(state="normal")
-        inner = getattr(self.textbox, "_textbox", None)
-        for message, clear in entries:
-            if clear:
-                self.textbox.delete("1.0", tk.END)
-            tag = classify_log_level(message)
-            if inner is not None:
-                inner.insert(tk.END, message + "\n", (tag,))
-            else:
-                self.textbox.insert(tk.END, message + "\n")
-        total_lines = int(self.textbox.index("end-1c").split(".")[0])
-        if total_lines > MAX_LOG_LINES:
-            excess = total_lines - MAX_LOG_LINES
-            self.textbox.delete("1.0", f"{excess + 1}.0")
-        self.textbox.see(tk.END)
-        self.textbox.configure(state="disabled")
+        try:
+            self.textbox.configure(state="normal")
+            inner = getattr(self.textbox, "_textbox", None)
+            for message, clear in entries:
+                if clear:
+                    self.textbox.delete("1.0", tk.END)
+                tag = classify_log_level(message)
+                if inner is not None:
+                    inner.insert(tk.END, message + "\n", (tag,))
+                else:
+                    self.textbox.insert(tk.END, message + "\n")
+            total_lines = int(self.textbox.index("end-1c").split(".")[0])
+            if total_lines > MAX_LOG_LINES:
+                excess = total_lines - MAX_LOG_LINES
+                self.textbox.delete("1.0", f"{excess + 1}.0")
+            self.textbox.see(tk.END)
+            self.textbox.configure(state="disabled")
+        except (tk.TclError, AttributeError, RuntimeError):
+            pass
 
     def _append_log(self, message, clear=False):
         self._append_log_batch([(message, clear)])
@@ -959,31 +997,36 @@ class SettingsPanelMixin:
 
     def log(self, message, clear=False):
         if threading.current_thread() is threading.main_thread() and (clear or not hasattr(self, "after")):
+            if clear:
+                self._discard_pending_logs()
             self._append_log(message, clear=clear)
             return
         if not hasattr(self, "after"):
             self._append_log(message, clear=clear)
             return
-        lock = self.__dict__.get("_log_buffer_lock")
-        buf = self.__dict__.get("_log_buffer")
-        if lock is None or buf is None:
-            lock = threading.Lock()
-            buf = []
-            self._log_buffer_lock = lock
-            self._log_buffer = buf
+        lock, buf = self._get_log_buffer()
         with lock:
             if clear:
                 buf.clear()
             buf.append((message, clear))
         if threading.current_thread() is threading.main_thread():
             if self.__dict__.get("_log_flush_job") is None:
-                self._log_flush_job = self.after(30, self._flush_log_buffer)
+                try:
+                    self._log_flush_job = self.after(30, self._flush_log_buffer)
+                except (tk.TclError, RuntimeError):
+                    pass
         else:
             def _ensure_flush() -> None:
                 if self.__dict__.get("_log_flush_job") is None:
-                    self._log_flush_job = self.after(30, self._flush_log_buffer)
+                    try:
+                        self._log_flush_job = self.after(30, self._flush_log_buffer)
+                    except (tk.TclError, RuntimeError):
+                        pass
 
-            self.after(0, _ensure_flush)
+            try:
+                self.after(0, _ensure_flush)
+            except (tk.TclError, RuntimeError):
+                pass
 
     # ================================
     # XỬ LÝ DỮ LIỆU ĐẦU VÀO

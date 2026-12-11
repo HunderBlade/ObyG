@@ -321,7 +321,10 @@ class RubyViewMixin:
         canvas.delete("all")
         if self.__dict__.get("_ruby_page") != self.current_img_index:
             self._ruby_page, self._ruby_selection = self.current_img_index, None
-        self._ruby_units, self._ruby_rows, self._ruby_numbers = [], [], []
+            self._ruby_select_all = False
+        self._ruby_units = []
+        self._ruby_rows: dict[int, tuple[float, float]] = {}
+        self._ruby_numbers: dict[int, tuple[float, float, float, float]] = {}
         self._ruby_vi_boxes: list[tuple[int, tuple[float, float, float, float]]] = []
         self._ruby_jp_clips: dict[int, tuple[float, float]] = {}
         scrolled = self.scroll_list._parent_canvas.canvasy(0)
@@ -362,7 +365,7 @@ class RubyViewMixin:
                 frame.winfo_x() + label.winfo_x() + label.winfo_width() / 2, top + label.winfo_y() + label.winfo_height() / 2,
                 text=label.cget("text"), fill=color_text_main, font=number, tags="number")
             x1, y1 = frame.winfo_x() + label.winfo_x(), top + label.winfo_y()
-            self._ruby_numbers.append((x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height()))
+            self._ruby_numbers[index] = (x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height())
             text = str(item.get("text", ""))
             plain = strip_ruby(text)
             jp_clip_left = frame.winfo_x() + jp_entry.winfo_x() + inner.winfo_x()
@@ -419,14 +422,16 @@ class RubyViewMixin:
                         width=avail_w, fill=vi_fill, font=vi_font, tags="rubyvi",
                     )
 
-            self._ruby_rows.append((top, bottom))
+            self._ruby_rows[index] = (top, bottom)
         self._ruby_fonts = [reading_font]  # keep the Tk font alive while the canvas uses it
         self._paint_ruby_selection()
         self._hover_ruby_number(self.__dict__.get("_ruby_hover", -1))
 
     def _ruby_row_at(self, event) -> int:
         y = self.ruby_canvas.canvasy(event.y)
-        for index, (top, bottom) in enumerate(self.__dict__.get("_ruby_rows", [])):
+        rows = self.__dict__.get("_ruby_rows", {})
+        it = rows.items() if isinstance(rows, dict) else enumerate(rows)
+        for index, (top, bottom) in it:
             if top <= y < bottom:
                 return index
         return -1
@@ -445,7 +450,9 @@ class RubyViewMixin:
         return min(range(len(units)), key=distance)
 
     def _ruby_number_at(self, event) -> int:
-        for index, (x1, y1, x2, y2) in enumerate(self.__dict__.get("_ruby_numbers", [])):
+        boxes = self.__dict__.get("_ruby_numbers", {})
+        it = boxes.items() if isinstance(boxes, dict) else enumerate(boxes)
+        for index, (x1, y1, x2, y2) in it:
             if x1 <= event.x < x2 and y1 <= event.y < y2:
                 return index
         return -1
@@ -457,8 +464,9 @@ class RubyViewMixin:
         return -1
 
     def _hover_ruby_number(self, index: int, in_vi: bool = False) -> None:
-        boxes = self.__dict__.get("_ruby_numbers", [])
-        self._ruby_hover = index if 0 <= index < len(boxes) else -1
+        boxes = self.__dict__.get("_ruby_numbers", {})
+        valid = index in boxes if isinstance(boxes, dict) else (0 <= index < len(boxes))
+        self._ruby_hover = index if valid else -1
         canvas = self.ruby_canvas
         canvas.delete("hover")
         if self._ruby_hover >= 0:
@@ -475,6 +483,7 @@ class RubyViewMixin:
             self._hover_ruby_number(index, in_vi=in_vi)
 
     def _on_ruby_click(self, event) -> None:
+        self._ruby_select_all = False
         number = self._ruby_number_at(event)
         self._ruby_dragged = self.edit_rows[number] if 0 <= number < len(self.edit_rows) else None
         if self._ruby_dragged is not None:
@@ -506,15 +515,26 @@ class RubyViewMixin:
         current = self._ruby_unit_at(event)
         if anchor < 0 or current < 0 or (current == anchor and abs(event.x - x) + abs(event.y - y) < 4):
             return
+        self._ruby_select_all = False
         self._ruby_selection = (anchor, current)
         self._paint_ruby_selection()
 
     def _paint_ruby_drop_line(self) -> None:
-        canvas, rows = self.ruby_canvas, self.__dict__.get("_ruby_rows", [])
+        canvas, rows = self.ruby_canvas, self.__dict__.get("_ruby_rows", {})
         canvas.delete("drop")
         state = self.__dict__.get("_drag_state") or {}
         slot, source = state.get("target_slot", -1), state.get("source_idx", -1)
-        if rows and 0 <= slot <= len(rows) and slot not in (source, source + 1):
+        if isinstance(rows, dict):
+            total_rows = len(getattr(self, "edit_rows", []))
+            if rows and 0 <= slot <= total_rows and slot not in (source, source + 1):
+                if slot in rows:
+                    y = rows[slot][0]
+                elif slot == total_rows and (total_rows - 1) in rows:
+                    y = rows[total_rows - 1][1]
+                else:
+                    return
+                canvas.create_line(0, y, canvas.winfo_width(), y, fill=resolve_color(TEXT_MAIN), width=2, tags="drop")
+        elif rows and 0 <= slot <= len(rows) and slot not in (source, source + 1):
             y = rows[slot][0] if slot < len(rows) else rows[-1][1]
             canvas.create_line(0, y, canvas.winfo_width(), y, fill=resolve_color(TEXT_MAIN), width=2, tags="drop")
 
@@ -546,6 +566,7 @@ class RubyViewMixin:
         canvas.tag_raise("rubytext")
 
     def select_all_ruby(self, _event=None) -> str:
+        self._ruby_select_all = True
         units = self.__dict__.get("_ruby_units", [])
         if units:
             self._ruby_selection = (0, len(units) - 1)
@@ -556,9 +577,34 @@ class RubyViewMixin:
         """Copy the highlighted text; without a highlight, the whole selected line."""
         units = self.__dict__.get("_ruby_units", [])
         chosen = self.__dict__.get("_ruby_selection")
+        if self.__dict__.get("_ruby_select_all"):
+            items = self._with_furigana(
+                self.current_img_index,
+                getattr(self, "ocr_results", {}).get(self.current_img_index, []),
+            )
+            if items:
+                full = "\n".join(
+                    str(it.get("text", "")) if furigana else strip_ruby(str(it.get("text", "")))
+                    for it in items
+                )
+                self.clipboard_clear()
+                self.clipboard_append(full)
+            return "break"
         if not chosen:
             line = [i for i, unit in enumerate(units) if unit[0] == self.selected_row_index]
-            chosen = (line[0], line[-1]) if line else None
+            if line:
+                chosen = (line[0], line[-1])
+            else:
+                items = self._with_furigana(
+                    self.current_img_index,
+                    getattr(self, "ocr_results", {}).get(self.current_img_index, []),
+                )
+                sel = getattr(self, "selected_row_index", -1)
+                if 0 <= sel < len(items):
+                    raw = str(items[sel].get("text", ""))
+                    self.clipboard_clear()
+                    self.clipboard_append(raw if furigana else strip_ruby(raw))
+                return "break"
         if chosen:
             self.clipboard_clear()
             self.clipboard_append(selected_text(units, chosen[0], chosen[1], furigana))

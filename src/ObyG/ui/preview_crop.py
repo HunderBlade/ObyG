@@ -165,10 +165,23 @@ class PreviewCropMixin:
     def zoom_out(self):
         self._zoom_to(self.zoom_percent - (10 if self.zoom_percent <= 200 else 25))
 
+    def _cancel_wheel_and_smooth_timers(self) -> None:
+        for attr in ("_wheel_zoom_timer", "_smooth_rerender_id"):
+            timer = self.__dict__.get(attr)
+            if timer is not None and hasattr(self, "after_cancel"):
+                try:
+                    self.after_cancel(timer)
+                except (tk.TclError, AttributeError):
+                    pass
+            self.__dict__[attr] = None
+        self._pending_wheel_zoom = None
+        self._pending_wheel_anchor = None
+
     def zoom_fit(self, _event=None):
         """Back to fit-to-height (also what page changes do)."""
         if not self.image_files:
             return
+        self._cancel_wheel_and_smooth_timers()
         self.manual_zoom = False
         self.load_preview_image(self.current_img_index)
 
@@ -313,6 +326,7 @@ class PreviewCropMixin:
         return cache, lock
 
     def _clear_preview_src_cache(self) -> None:
+        self._preview_cache_gen = self.__dict__.get("_preview_cache_gen", 0) + 1
         cache = self.__dict__.get("_preview_src_cache")
         lock = self.__dict__.get("_preview_src_lock")
         if cache is not None and lock is not None:
@@ -320,23 +334,26 @@ class PreviewCropMixin:
                 cache.clear()
         self._preview_src = None
 
-    def _load_preview_source(self, img_path) -> Image.Image:
+    def _load_preview_source(self, img_path, *, set_current: bool = True, expected_gen: int | None = None) -> Image.Image:
         """Return the EXIF-rotated RGB page using a bounded 5-page LRU cache."""
         cache, lock = self._get_preview_src_cache()
         with lock:
             hit = cache.get(img_path)
             if hit is not None:
                 cache.move_to_end(img_path)
-                self._preview_src = (img_path, hit)
+                if set_current:
+                    self._preview_src = (img_path, hit)
                 return hit
         with Image.open(img_path) as raw:
             src = ImageOps.exif_transpose(raw).convert("RGB")
         with lock:
-            cache[img_path] = src
-            cache.move_to_end(img_path)
-            while len(cache) > PREVIEW_SRC_CACHE_MAX:
-                cache.popitem(last=False)
-        self._preview_src = (img_path, src)
+            if expected_gen is None or expected_gen == self.__dict__.get("_preview_cache_gen", 0):
+                cache[img_path] = src
+                cache.move_to_end(img_path)
+                while len(cache) > PREVIEW_SRC_CACHE_MAX:
+                    cache.popitem(last=False)
+        if set_current:
+            self._preview_src = (img_path, src)
         return src
 
     def _prefetch_adjacent_page(self, index: int) -> None:
@@ -352,10 +369,11 @@ class PreviewCropMixin:
         if self.__dict__.get("_prefetch_inflight") == next_path:
             return
         self._prefetch_inflight = next_path
+        gen = self.__dict__.get("_preview_cache_gen", 0)
 
         def _worker() -> None:
             try:
-                self._load_preview_source(next_path)
+                self._load_preview_source(next_path, set_current=False, expected_gen=gen)
             except OSError:
                 pass
             finally:
@@ -828,12 +846,15 @@ class PreviewCropMixin:
         if self.is_edit_mode:
             self._flush_typing_snapshot()
             self.save_current_edit_text()
+        self._cancel_wheel_and_smooth_timers()
         self.current_img_index = index
         self.manual_zoom = False
         if self.is_edit_mode:
             self._skip_next_table_sync = True
-        self.load_preview_image(self.current_img_index)
-        self.__dict__.pop("_skip_next_table_sync", None)
+        try:
+            self.load_preview_image(self.current_img_index)
+        finally:
+            self.__dict__.pop("_skip_next_table_sync", None)
         if self.is_edit_mode:
             self.populate_edit_table(self.current_img_index)
 

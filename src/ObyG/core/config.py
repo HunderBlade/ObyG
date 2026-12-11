@@ -608,26 +608,50 @@ def _normalize_match_path(path_value: str | Path) -> str:
 
 
 _checkpoint_meta_lock = threading.Lock()
-_checkpoint_meta_cache: dict[Path, dict[str, Any]] = {}
+_checkpoint_meta_cache: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+
+
+def _checkpoint_cache_key(checkpoint_file: Path) -> Path:
+    try:
+        return checkpoint_file.resolve()
+    except OSError:
+        return checkpoint_file
 
 
 def _cache_checkpoint_meta(checkpoint_file: Path, meta: dict[str, Any]) -> None:
+    key = _checkpoint_cache_key(checkpoint_file)
     try:
-        key = checkpoint_file.resolve()
+        st = checkpoint_file.stat()
+        sig = (st.st_mtime_ns, st.st_size)
     except OSError:
-        key = checkpoint_file
+        return
     with _checkpoint_meta_lock:
-        _checkpoint_meta_cache[key] = dict(meta)
+        _checkpoint_meta_cache[key] = (sig[0], sig[1], dict(meta))
 
 
 def _get_cached_checkpoint_meta(checkpoint_file: Path) -> dict[str, Any] | None:
+    key = _checkpoint_cache_key(checkpoint_file)
     try:
-        key = checkpoint_file.resolve()
+        st = checkpoint_file.stat()
+        sig = (st.st_mtime_ns, st.st_size)
     except OSError:
-        key = checkpoint_file
+        with _checkpoint_meta_lock:
+            _checkpoint_meta_cache.pop(key, None)
+        return None
     with _checkpoint_meta_lock:
         hit = _checkpoint_meta_cache.get(key)
-        return dict(hit) if hit is not None else None
+        if hit is None:
+            return None
+        if (hit[0], hit[1]) != sig:
+            _checkpoint_meta_cache.pop(key, None)
+            return None
+        return dict(hit[2])
+
+
+def _invalidate_checkpoint_meta(checkpoint_file: Path) -> None:
+    key = _checkpoint_cache_key(checkpoint_file)
+    with _checkpoint_meta_lock:
+        _checkpoint_meta_cache.pop(key, None)
 
 
 def save_checkpoint(
@@ -720,7 +744,7 @@ def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
         data = json.loads(cp_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or data.get("version") != CHECKPOINT_VERSION:
         return None
     raw_pages = data.get("pages", {})
     if not isinstance(raw_pages, dict) or not raw_pages:
@@ -813,10 +837,12 @@ def clear_checkpoint(
     on_error: Callable[[str], None] | None = None,
 ) -> bool:
     """Remove checkpoint file if present."""
+    _invalidate_checkpoint_meta(checkpoint_file)
     if not checkpoint_file.exists():
         return True
     try:
         checkpoint_file.unlink()
+        _invalidate_checkpoint_meta(checkpoint_file)
         return True
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể xóa checkpoint {checkpoint_file.name}: {exc}")
