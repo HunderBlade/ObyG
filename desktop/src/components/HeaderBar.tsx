@@ -1,0 +1,101 @@
+import { BookOpen, FolderClock, Moon, Sun, Wifi, WifiOff } from "lucide-react";
+import type { ThemeMode } from "../types";
+
+interface Props {
+  isEditMode: boolean;
+  fileCount: number;
+  currentPageName?: string;
+  theme: ThemeMode;
+  connected: boolean;
+  disabled: boolean;
+  onToggleTheme: () => void;
+  onOpenSavedChapters: () => void;
+}
+
+export function HeaderBar({
+  isEditMode,
+  fileCount,
+  currentPageName,
+  theme,
+  connected,
+  disabled,
+  onToggleTheme,
+  onOpenSavedChapters,
+}: Props) {
+  return (
+    <header
+      className="h-12 shrink-0 px-4 flex items-center justify-between border-b"
+      style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <div
+          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm shrink-0"
+          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+        >
+          O
+        </div>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-semibold text-sm tracking-tight">ObyG</span>
+          <span
+            className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+            style={{
+              background: isEditMode ? "var(--row-selected)" : "var(--bg-hover)",
+              color: isEditMode ? "var(--accent)" : "var(--text-muted)",
+            }}
+          >
+            {isEditMode ? "Edit Mode" : "Setup & Batch OCR"}
+          </span>
+          {fileCount > 0 && (
+            <span className="text-xs truncate max-w-[260px]" style={{ color: "var(--text-muted)" }}>
+              • {fileCount} trang {currentPageName ? `(${currentPageName})` : ""}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <span
+          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded-md"
+          style={{ color: connected ? "var(--success)" : "var(--danger)" }}
+          title={connected ? "Đã kết nối local engine" : "Mất kết nối local engine"}
+        >
+          {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+          <span className="hidden sm:inline">{connected ? "Local Engine" : "Offline"}</span>
+        </span>
+
+        <button
+          type="button"
+          onClick={onOpenSavedChapters}
+          disabled={disabled}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-50 cursor-pointer"
+          style={{
+            background: "var(--bg-input)",
+            borderColor: "var(--border)",
+            color: "var(--text-main)",
+          }}
+        >
+          <FolderClock className="w-3.5 h-3.5" />
+          <span>Chương đã lưu</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === "dark" ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối"}
+          className="p-1.5 rounded-lg border transition-colors cursor-pointer"
+          style={{
+            background: "var(--bg-input)",
+            borderColor: "var(--border)",
+            color: "var(--text-main)",
+          }}
+        >
+          {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+
+        <span className="sr-only">
+          <BookOpen className="w-4 h-4" />
+        </span>
+      </div>
+    </header>
+  );
+}

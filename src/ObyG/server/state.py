@@ -1,0 +1,1122 @@
+"""Thread-safe application state & core orchestration for the WebView2 desktop UI."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+import copy
+from dataclasses import asdict
+from io import BytesIO
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Callable
+
+from PIL import Image, ImageOps
+
+from ObyG.core.api_errors import PER_KEY_FATAL_KINDS, classify_api_error
+from ObyG.core.batch_runner import OcrBatchRunner, PageResult, ProgressSnapshot, format_progress_status
+from ObyG.core.config import (
+    AppConfig,
+    CHECKPOINTS_DIR,
+    CONFIG_FILE,
+    DEFAULT_MAX_RETRY_DELAY_SEC,
+    DEFAULT_REQUEST_DELAY_SEC,
+    MAX_LOG_LINES,
+    MAX_PAGE_RETRIES,
+    RuntimeBatchConfig,
+    build_checkpoint_path,
+    build_ocr_key_pool,
+    clear_all_checkpoints,
+    clear_checkpoint,
+    find_checkpoint_by_exported_path,
+    is_sfx_prompt_mode,
+    list_saved_checkpoints,
+    load_checkpoint,
+    load_checkpoint_summary,
+    load_config,
+    mask_api_key,
+    normalize_api_mode,
+    normalize_edit_split_ratio,
+    normalize_editor_text_size,
+    normalize_honorifics_mode,
+    normalize_num_threads,
+    normalize_ocr_api_keys,
+    normalize_prompt_mode,
+    normalize_theme,
+    normalize_translation_mode,
+    normalize_translation_view_mode,
+    save_checkpoint,
+    save_config,
+    write_text_atomic,
+)
+from ObyG.core.editor_state import (
+    EditPageHistory,
+    EditSnapshot,
+    renumber_edit_items,
+)
+from ObyG.core.export import (
+    build_default_export_path,
+    derive_bilingual_export_paths,
+    folder_export_path,
+    format_chapter_export_text,
+    has_any_translation,
+)
+from ObyG.core.furigana import PageRuby, parse_segments, strip_ruby
+from ObyG.core.gemini_client import (
+    DEFAULT_FALLBACK_MODELS,
+    FatalOcrError,
+    ModelOption,
+    _sanitize_error_message,
+    build_thinking_config_kwargs,
+    create_genai_client,
+    fetch_available_models,
+    format_friendly_api_error,
+    is_fatal_api_error,
+    probe_api_key,
+)
+from ObyG.core.image_utils import (
+    OCR_TARGET_SIZE,
+    build_page_checkpoint_keys,
+    collect_image_files,
+    common_image_root,
+    enlarge_small_crop,
+    prepare_cropped_image_bytes,
+    prepare_image_bytes,
+    render_boxes_overlay,
+)
+from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool, check_api_keys_health, promote_healthy_primary
+from ObyG.core.prompts import (
+    REGION_RUBY_PROMPT,
+    build_multi_region_crop_prompt,
+    get_ocr_prompt,
+    parse_multi_region_response,
+    parse_ocr_response_items,
+    parse_ocr_response_texts,
+)
+from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.text_boxes import refine_boxes_with_ink
+from ObyG.core.translator import translate_chapter
+
+PREVIEW_CACHE_MAX = 5
+THUMB_CACHE_MAX = 250
+THUMB_SIZE = (140, 198)
+
+
+class ServerAppState:
+    """Thread-safe controller backing the REST + SSE API for the desktop UI."""
+
+    def __init__(
+        self,
+        config_file: Path = CONFIG_FILE,
+        checkpoints_dir: Path = CHECKPOINTS_DIR,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._config_file = Path(config_file)
+        self._checkpoints_dir = Path(checkpoints_dir)
+        self._config: AppConfig = load_config(self._config_file)
+
+        self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
+        self.image_files: list[Path] = []
+        self.current_img_index: int = 0
+        self.ocr_results: dict[int, list[dict[str, Any]]] = {}
+        self.original_ocr_results: dict[int, list[dict[str, Any]]] = {}
+        self.page_ruby: dict[int, PageRuby] = {}
+        self.edit_histories: dict[int, EditPageHistory] = {}
+
+        self.output_file: Path | None = None
+        self.folder_output_path: Path | None = None
+        self.saved_output_path: Path | None = None
+        self.active_checkpoint_file: Path | None = None
+
+        self.is_running: bool = False
+        self.is_paused: bool = False
+        self.is_translating: bool = False
+        self.is_reocr_running: bool = False
+        self.is_edit_mode: bool = False
+        self.progress_ratio: float = 0.0
+        self.status_text: str = "Sẵn sàng xử lý"
+
+        self._runner: OcrBatchRunner | None = None
+        self._translate_cancel_event: threading.Event | None = None
+        self._logs: list[str] = []
+
+        self._preview_cache: OrderedDict[Path, bytes] = OrderedDict()
+        self._thumb_cache: OrderedDict[tuple[Path, int, bool, tuple], bytes] = OrderedDict()
+
+        self._sub_lock = threading.Lock()
+        self._subscribers: set[queue.Queue[tuple[str, dict[str, Any]]]] = set()
+
+    # ------------------------------------------------------------------
+    # SSE Pub/Sub & Logging
+    # ------------------------------------------------------------------
+    def subscribe(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
+        q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=256)
+        with self._sub_lock:
+            self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
+        with self._sub_lock:
+            self._subscribers.discard(q)
+
+    def publish(self, event: str, payload: dict[str, Any]) -> None:
+        with self._sub_lock:
+            subs = list(self._subscribers)
+        for q in subs:
+            try:
+                q.put_nowait((event, payload))
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait((event, payload))
+                except queue.Empty:
+                    pass
+
+    def log(self, message: str, clear: bool = False) -> None:
+        with self._lock:
+            if clear:
+                self._logs.clear()
+            self._logs.append(message)
+            if len(self._logs) > MAX_LOG_LINES:
+                self._logs = self._logs[-MAX_LOG_LINES:]
+        self.publish("log", {"message": message, "clear": clear})
+
+    def clear_logs(self) -> None:
+        with self._lock:
+            self._logs.clear()
+        self.publish("log", {"message": "", "clear": True})
+
+    # ------------------------------------------------------------------
+    # Snapshot & Config
+    # ------------------------------------------------------------------
+    def has_active_job(self) -> bool:
+        with self._lock:
+            return bool(self.is_running or self.is_translating or self.is_reocr_running)
+
+    def _serialize_config(self) -> dict[str, Any]:
+        cfg = self._config
+        return {
+            "api_key": cfg.api_key,
+            "ocr_api_keys": list(cfg.ocr_api_keys),
+            "api_mode": cfg.api_mode,
+            "model": cfg.model,
+            "thinking_level": cfg.thinking_level,
+            "num_threads": cfg.num_threads,
+            "prompt_mode": cfg.prompt_mode,
+            "translation_mode": cfg.translation_mode,
+            "honorifics_mode": cfg.translation_honorifics,
+            "translation_view_mode": cfg.translation_view_mode,
+            "editor_text_size": cfg.editor_text_size,
+            "theme": cfg.theme,
+            "edit_split_ratio": cfg.edit_split_ratio,
+        }
+
+    def _serialize_models(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": m.name,
+                "display_name": m.name,
+                "supports_thinking": m.supports_thinking,
+                "thinking_levels": ["off", "minimal", "low", "medium", "high"],
+                "is_preview": "preview" in m.name.lower(),
+            }
+            for m in self.model_options.values()
+        ]
+
+    def _can_reopen_checkpoint(self) -> bool:
+        if not self.image_files:
+            return False
+        cp_file = build_checkpoint_path(self._checkpoints_dir, common_image_root(self.image_files))
+        summary = load_checkpoint_summary(cp_file)
+        return summary is not None and summary.page_count > 0
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            pages_summary = {
+                str(idx): len(items) for idx, items in self.ocr_results.items()
+            }
+            return {
+                "config": self._serialize_config(),
+                "models": self._serialize_models(),
+                "files": [
+                    {"index": i, "name": p.name, "path": str(p)}
+                    for i, p in enumerate(self.image_files)
+                ],
+                "current_img_index": self.current_img_index,
+                "is_running": self.is_running,
+                "is_paused": self.is_paused,
+                "is_translating": self.is_translating,
+                "is_reocr_running": self.is_reocr_running,
+                "is_edit_mode": self.is_edit_mode,
+                "progress_ratio": self.progress_ratio,
+                "status_text": self.status_text,
+                "can_reopen_checkpoint": self._can_reopen_checkpoint(),
+                "has_any_translation": has_any_translation(self.ocr_results),
+                "output_file": str(self.output_file) if self.output_file else "",
+                "saved_output_path": str(self.saved_output_path) if self.saved_output_path else "",
+                "pages_line_counts": pages_summary,
+                "logs": list(self._logs),
+            }
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            cfg = self._config
+            raw_keys = patch.get("ocr_api_keys")
+            raw_primary = patch.get("api_key", cfg.api_key)
+            if raw_keys is not None or "api_key" in patch:
+                keys = normalize_ocr_api_keys(raw_keys if raw_keys is not None else cfg.ocr_api_keys, raw_primary)
+                primary = str(raw_primary or "").strip() or (keys[0] if keys else "")
+            else:
+                keys = list(cfg.ocr_api_keys)
+                primary = cfg.api_key
+
+            new_cfg = AppConfig(
+                api_key=primary,
+                ocr_api_keys=tuple(keys),
+                api_mode=normalize_api_mode(patch.get("api_mode", cfg.api_mode)),
+                model=str(patch.get("model", cfg.model) or cfg.model).strip(),
+                thinking_level=str(patch.get("thinking_level", cfg.thinking_level) or cfg.thinking_level).strip(),
+                num_threads=normalize_num_threads(patch.get("num_threads", cfg.num_threads)),
+                prompt_mode=normalize_prompt_mode(patch.get("prompt_mode", cfg.prompt_mode)),
+                translation_mode=normalize_translation_mode(patch.get("translation_mode", cfg.translation_mode)),
+                translation_honorifics=normalize_honorifics_mode(
+                    patch.get("honorifics_mode", cfg.translation_honorifics)
+                ),
+                translation_view_mode=normalize_translation_view_mode(
+                    patch.get("translation_view_mode", cfg.translation_view_mode)
+                ),
+                editor_text_size=normalize_editor_text_size(patch.get("editor_text_size", cfg.editor_text_size)),
+                theme=normalize_theme(patch.get("theme", cfg.theme)),
+                edit_split_ratio=normalize_edit_split_ratio(patch.get("edit_split_ratio", cfg.edit_split_ratio)),
+            )
+            self._config = new_cfg
+            save_config(self._config_file, new_cfg)
+            data = self._serialize_config()
+        self.publish("config", data)
+        return data
+
+    # ------------------------------------------------------------------
+    # Models & Key Health
+    # ------------------------------------------------------------------
+    def refresh_models(self) -> list[dict[str, Any]]:
+        with self._lock:
+            api_key = self._config.api_key
+            api_mode = self._config.api_mode
+        if not api_key:
+            raise ValueError("Chưa nhập API Key.")
+        opts = fetch_available_models(api_key, api_mode=api_mode)
+        with self._lock:
+            self.model_options = {m.name: m for m in opts}
+            serialized = self._serialize_models()
+        self.publish("models", {"models": serialized})
+        return serialized
+
+    def check_keys_health(self, keys: list[str] | None = None) -> dict[str, Any]:
+        with self._lock:
+            cfg = self._config
+            target_keys = normalize_ocr_api_keys(keys if keys is not None else cfg.ocr_api_keys, cfg.api_key)
+            api_mode = cfg.api_mode
+        if not target_keys:
+            raise ValueError("Chưa có API Key để kiểm tra.")
+        results = check_api_keys_health(target_keys, lambda k: probe_api_key(k, api_mode=api_mode))
+        dead_set = {r.key for r in results if not r.ok and r.kind in PER_KEY_FATAL_KINDS}
+        new_keys = promote_healthy_primary(target_keys, dead_set)
+        if new_keys and new_keys != target_keys:
+            self.update_config({"api_key": new_keys[0], "ocr_api_keys": new_keys})
+        return {
+            "results": [
+                {
+                    "index": r.index,
+                    "label": r.label,
+                    "ok": r.ok,
+                    "kind": r.kind,
+                    "detail": r.detail,
+                }
+                for r in results
+            ],
+            "reordered_keys": new_keys,
+        }
+
+    # ------------------------------------------------------------------
+    # Files, Images & Thumbnails
+    # ------------------------------------------------------------------
+    def load_paths(self, paths: list[str]) -> dict[str, Any]:
+        extracted = collect_image_files(paths)
+        if not extracted:
+            raise ValueError("Không tìm thấy ảnh hợp lệ trong đường dẫn đã chọn.")
+        with self._lock:
+            self.image_files = extracted
+            self.current_img_index = 0
+            self.ocr_results.clear()
+            self.original_ocr_results.clear()
+            self.page_ruby.clear()
+            self.edit_histories.clear()
+            self.output_file = build_default_export_path(self.image_files)
+            self.folder_output_path = folder_export_path(paths, self.image_files)
+            self.saved_output_path = None
+            self.active_checkpoint_file = None
+            self.is_edit_mode = False
+            self.progress_ratio = 0.0
+            self.status_text = "Sẵn sàng xử lý"
+            self._preview_cache.clear()
+            self._thumb_cache.clear()
+        self.log(f"📁 Loaded {len(extracted)} files.", clear=True)
+        snap = self.get_snapshot()
+        self.publish("state", snap)
+        return snap
+
+    def get_image_bytes(self, index: int) -> tuple[bytes, str]:
+        with self._lock:
+            if not (0 <= index < len(self.image_files)):
+                raise IndexError("Page index out of range")
+            path = self.image_files[index]
+            hit = self._preview_cache.get(path)
+            if hit is not None:
+                self._preview_cache.move_to_end(path)
+                return hit, "image/jpeg"
+
+        with Image.open(path) as raw:
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            data = buf.getvalue()
+
+        with self._lock:
+            self._preview_cache[path] = data
+            self._preview_cache.move_to_end(path)
+            while len(self._preview_cache) > PREVIEW_CACHE_MAX:
+                self._preview_cache.popitem(last=False)
+        return data, "image/jpeg"
+
+    def get_thumbnail_bytes(self, index: int, show_overlay: bool = False) -> tuple[bytes, str]:
+        with self._lock:
+            if not (0 <= index < len(self.image_files)):
+                raise IndexError("Page index out of range")
+            path = self.image_files[index]
+            items = copy.deepcopy(self.ocr_results.get(index)) if show_overlay else None
+            try:
+                mtime_ns = path.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            sig = tuple(
+                (it.get("id", i + 1), tuple(it["box_2d"]))
+                for i, it in enumerate(items or [])
+                if isinstance(it, dict) and it.get("box_2d") is not None
+            )
+            key = (path, mtime_ns, bool(show_overlay), sig)
+            hit = self._thumb_cache.get(key)
+            if hit is not None:
+                self._thumb_cache.move_to_end(key)
+                return hit, "image/jpeg"
+
+        with Image.open(path) as raw:
+            raw.draft("RGB", (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))
+            thumb = ImageOps.exif_transpose(raw).convert("RGB")
+        thumb.thumbnail(THUMB_SIZE, Image.Resampling.LANCZOS)
+        if show_overlay and items:
+            thumb = render_boxes_overlay(thumb, items)
+        buf = BytesIO()
+        thumb.save(buf, format="JPEG", quality=85)
+        data = buf.getvalue()
+
+        with self._lock:
+            self._thumb_cache[key] = data
+            self._thumb_cache.move_to_end(key)
+            while len(self._thumb_cache) > THUMB_CACHE_MAX:
+                self._thumb_cache.popitem(last=False)
+        return data, "image/jpeg"
+
+    # ------------------------------------------------------------------
+    # OCR Helpers & Batch Runner
+    # ------------------------------------------------------------------
+    def _build_runtime_config(
+        self,
+        model_override: str | None = None,
+        thinking_override: str | None = None,
+    ) -> RuntimeBatchConfig:
+        cfg = self._config
+        model_name = model_override or cfg.model
+        opt = self.model_options.get(model_name)
+        supports_thinking = opt.supports_thinking if opt else True
+        thinking = thinking_override or cfg.thinking_level
+        return RuntimeBatchConfig(
+            api_key=cfg.api_key,
+            ocr_api_keys=tuple(cfg.ocr_api_keys),
+            api_mode=cfg.api_mode,
+            model=model_name,
+            thinking_level=thinking,
+            supports_thinking=supports_thinking,
+            num_threads=cfg.num_threads,
+            prompt_mode=cfg.prompt_mode,
+        )
+
+    def _build_edit_items_from_parsed(self, parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
+        if image_path is not None and parsed_items:
+            parsed_items = refine_boxes_with_ink(image_path, parsed_items)
+        out: list[dict] = []
+        for idx, item in enumerate(parsed_items, start=1):
+            entry: dict[str, Any] = {"id": idx, "text": str(item.get("text", ""))}
+            if item.get("box_2d") is not None:
+                entry["box_2d"] = list(item["box_2d"])
+            out.append(entry)
+        return out
+
+    def _call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
+        from google.genai import types
+        from ObyG.core.prompts import SAFETY_SETTINGS
+
+        config_kwargs: dict[str, Any] = {
+            "temperature": 0.0,
+            "response_mime_type": "application/json",
+            "response_schema": schema,
+            "safety_settings": SAFETY_SETTINGS,
+        }
+        thinking_kwargs = build_thinking_config_kwargs(cfg.thinking_level, cfg.supports_thinking)
+        if thinking_kwargs:
+            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+        try:
+            response = client.models.generate_content(
+                model=cfg.model,
+                contents=contents,
+                config=types.GenerateContentConfig(**config_kwargs),
+            )
+        except Exception as exc:
+            if is_fatal_api_error(exc):
+                raise FatalOcrError(_sanitize_error_message(exc, cfg.api_key)) from exc
+            raise
+        raw_text = getattr(response, "text", None) or ""
+        if not raw_text.strip():
+            raise ValueError("Empty response from Gemini")
+        return raw_text
+
+    def _prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
+        from google.genai import types
+        from ObyG.core.prompts import OcrBoxItem
+
+        if marks_supported(cfg.prompt_mode):
+            request = build_request(
+                image_path,
+                OCR_TARGET_SIZE,
+                furigana=True,
+                include_sfx=is_sfx_prompt_mode(cfg.prompt_mode),
+            )
+            if request is not None:
+                def _parse_marked(text: str):
+                    save_raw_response(self._checkpoints_dir.parent / "debug", image_path, text)
+                    items, has_invalid = request.parse(text)
+                    return self._build_edit_items_from_parsed(items), has_invalid
+
+                return request.contents, request.schema, _parse_marked
+
+        img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
+        image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+
+        def _parse_plain(text: str):
+            items, has_invalid = parse_ocr_response_items(text)
+            return self._build_edit_items_from_parsed(items, image_path), has_invalid
+
+        plain_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=False)
+        if marks_supported(cfg.prompt_mode):
+            plain_prompt += REGION_RUBY_PROMPT
+        return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
+
+    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
+        from google import genai
+
+        contents, schema, parse = self._prepare_page_request(image_path, cfg)
+        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+        try:
+            items: list[dict] = []
+            for box_attempt in range(2):
+                raw_text = self._call_gemini(client, cfg, contents, schema)
+                items, has_invalid = parse(raw_text)
+                if not items or not has_invalid:
+                    break
+                if box_attempt == 0:
+                    self.log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
+            return items
+        finally:
+            if hasattr(client, "close"):
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    def _take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        ruby = PageRuby()
+        cleaned = ruby.take(items)
+        self.page_ruby[page_index] = ruby
+        return cleaned
+
+    def _with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        ruby = self.page_ruby.get(page_index)
+        return ruby.restore(items) if ruby is not None else items
+
+    def _persist_checkpoint(self) -> None:
+        with self._lock:
+            if not self.image_files:
+                return
+            cp_file = self.active_checkpoint_file or build_checkpoint_path(
+                self._checkpoints_dir, common_image_root(self.image_files)
+            )
+            self.active_checkpoint_file = cp_file
+            page_keys = build_page_checkpoint_keys(self.image_files)
+            pages_payload: dict[str, list[dict[str, Any]]] = {}
+            for idx in sorted(self.ocr_results.keys()):
+                if 0 <= idx < len(page_keys):
+                    pages_payload[page_keys[idx]] = self._with_furigana(
+                        idx, copy.deepcopy(self.ocr_results[idx])
+                    )
+            source_dir = str(common_image_root(self.image_files))
+            chapter_name = common_image_root(self.image_files).name
+            exported = [str(self.saved_output_path)] if self.saved_output_path else None
+        save_checkpoint(
+            cp_file,
+            pages_payload,
+            source_dir=source_dir,
+            chapter_name=chapter_name,
+            exported_paths=exported,
+        )
+
+    def start_batch_ocr(self) -> dict[str, Any]:
+        with self._lock:
+            if self.is_running or self.is_translating:
+                raise RuntimeError("Đang có tác vụ xử lý khác đang chạy.")
+            if not self.image_files:
+                raise ValueError("Chưa chọn ảnh để OCR.")
+            cfg = self._build_runtime_config()
+            if not cfg.api_key and not cfg.ocr_api_keys:
+                raise ValueError("Chưa nhập API Key.")
+            key_pool = ApiKeyPool(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+            files = list(self.image_files)
+            cp_file = build_checkpoint_path(self._checkpoints_dir, common_image_root(files))
+            clear_checkpoint(cp_file)
+            self.active_checkpoint_file = cp_file
+            self.ocr_results.clear()
+            self.original_ocr_results.clear()
+            self.page_ruby.clear()
+            self.edit_histories.clear()
+            self.is_running = True
+            self.is_paused = False
+            self.is_edit_mode = False
+            self.progress_ratio = 0.0
+            self.status_text = f"Đang khởi tạo {len(files)} trang..."
+
+        self.publish("state", self.get_snapshot())
+
+        def _on_progress(snap: ProgressSnapshot) -> None:
+            with self._lock:
+                self.progress_ratio = snap.ratio
+                self.status_text = format_progress_status(snap)
+            self.publish("progress", {
+                "ratio": snap.ratio,
+                "completed": snap.completed,
+                "total": snap.total,
+                "active": snap.active,
+                "status_text": self.status_text,
+            })
+
+        def _on_page_started(task) -> None:
+            with self._lock:
+                if not self.is_paused and self.is_running:
+                    self.current_img_index = task.index
+            self.publish("page_started", {"index": task.index})
+
+        def _on_page_completed(res: PageResult) -> None:
+            if res.items is not None:
+                items = copy.deepcopy(res.items)
+                with self._lock:
+                    self.ocr_results[res.index] = items
+                    self.original_ocr_results[res.index] = copy.deepcopy(items)
+                self.publish("page_updated", {"index": res.index, "line_count": len(items)})
+
+        def _on_complete(results: dict[int, PageResult]) -> None:
+            with self._lock:
+                self.is_running = False
+                self.is_paused = False
+                self._runner = None
+                for idx, res in results.items():
+                    if res.items is not None:
+                        cleaned = self._take_furigana(idx, copy.deepcopy(res.items))
+                        self.ocr_results[idx] = cleaned
+                        self.original_ocr_results[idx] = copy.deepcopy(cleaned)
+                self.progress_ratio = 1.0
+                self.status_text = f"Hoàn tất OCR ({len(self.ocr_results)}/{len(self.image_files)} trang)"
+            self._persist_checkpoint()
+            self.publish("job_done", {"kind": "ocr", "snapshot": self.get_snapshot()})
+
+        def _on_fatal(exc: Exception) -> None:
+            self.log(f"❌ Lỗi nghiêm trọng: {exc}")
+            with self._lock:
+                self.is_running = False
+                self.is_paused = False
+                self._runner = None
+                self.status_text = f"Dừng do lỗi: {exc}"
+            self.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": self.get_snapshot()})
+
+        runner = OcrBatchRunner(
+            image_files=files,
+            initial_config=cfg,
+            ocr_page_fn=self._ocr_single_page,
+            on_log=self.log,
+            on_progress_snapshot=_on_progress,
+            on_page_started=_on_page_started,
+            on_page_completed=_on_page_completed,
+            on_complete=_on_complete,
+            on_fatal_error=_on_fatal,
+            checkpoint_file=cp_file,
+            clear_on_complete=False,
+            page_keys=build_page_checkpoint_keys(files),
+            key_pool=key_pool,
+        )
+        with self._lock:
+            self._runner = runner
+        runner.start()
+        return {"started": True}
+
+    def pause_ocr(self) -> dict[str, Any]:
+        with self._lock:
+            runner = self._runner
+            if runner is None or not self.is_running:
+                return {"paused": False}
+            self.is_paused = True
+            self.status_text = "Đang tạm dừng..."
+        runner.pause()
+        self.publish("state", self.get_snapshot())
+        return {"paused": True}
+
+    def resume_ocr(self) -> dict[str, Any]:
+        with self._lock:
+            runner = self._runner
+            if runner is None or not self.is_running:
+                return {"resumed": False}
+            cfg = self._build_runtime_config()
+            self.is_paused = False
+            self.status_text = "Đang tiếp tục OCR..."
+        runner.resume(cfg)
+        self.publish("state", self.get_snapshot())
+        return {"resumed": True}
+
+    def cancel_ocr(self) -> dict[str, Any]:
+        with self._lock:
+            runner = self._runner
+            self.is_running = False
+            self.is_paused = False
+            self._runner = None
+            self.status_text = "Đã hủy tác vụ OCR"
+        if runner is not None and hasattr(runner, "cancel"):
+            try:
+                runner.cancel()
+            except Exception:
+                pass
+        self.publish("state", self.get_snapshot())
+        return {"cancelled": True}
+
+    # ------------------------------------------------------------------
+    # Edit Mode, Undo/Redo, Re-OCR & Translation
+    # ------------------------------------------------------------------
+    def _ensure_page_history(self, index: int) -> EditPageHistory:
+        hist = self.edit_histories.get(index)
+        if hist is None:
+            hist = EditPageHistory()
+            items = self._with_furigana(index, self.ocr_results.get(index, []))
+            hist.reset(EditSnapshot.from_items(items, selected_row=0 if items else -1, cursor_pos=0))
+            self.edit_histories[index] = hist
+        return hist
+
+    def enter_edit_mode(self, index: int | None = None) -> dict[str, Any]:
+        with self._lock:
+            if not self.image_files:
+                raise ValueError("Chưa có ảnh để chỉnh sửa.")
+            self.is_edit_mode = True
+            if index is not None and 0 <= index < len(self.image_files):
+                self.current_img_index = index
+            cur = self.current_img_index
+            self._ensure_page_history(cur)
+        snap = self.get_snapshot()
+        self.publish("state", snap)
+        return snap
+
+    def exit_edit_mode(self) -> dict[str, Any]:
+        with self._lock:
+            self.is_edit_mode = False
+        self._persist_checkpoint()
+        snap = self.get_snapshot()
+        self.publish("state", snap)
+        return snap
+
+    def get_edit_page(self, index: int) -> dict[str, Any]:
+        with self._lock:
+            if not (0 <= index < len(self.image_files)):
+                raise IndexError("Page index out of range")
+            self.current_img_index = index
+            items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+            hist = self._ensure_page_history(index)
+            return {
+                "index": index,
+                "items": items,
+                "can_undo": hist.can_undo,
+                "can_redo": hist.can_redo,
+            }
+
+    def update_edit_page(
+        self,
+        index: int,
+        items: list[dict[str, Any]],
+        record_history: bool = True,
+        selected_row: int = 0,
+        cursor_pos: int = 0,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if not (0 <= index < len(self.image_files)):
+                raise IndexError("Page index out of range")
+            cleaned = renumber_edit_items(items)
+            self.page_ruby.pop(index, None)
+            self.ocr_results[index] = cleaned
+            hist = self._ensure_page_history(index)
+            if record_history:
+                hist.push(EditSnapshot.from_items(cleaned, selected_row=selected_row, cursor_pos=cursor_pos))
+            res = {
+                "index": index,
+                "items": copy.deepcopy(cleaned),
+                "can_undo": hist.can_undo,
+                "can_redo": hist.can_redo,
+            }
+        self.publish("page_updated", {"index": index, "line_count": len(cleaned)})
+        return res
+
+    def undo_page(self, index: int) -> dict[str, Any]:
+        with self._lock:
+            hist = self._ensure_page_history(index)
+            snap = hist.undo()
+            if snap is not None:
+                items = snap.to_items()
+                self.page_ruby.pop(index, None)
+                self.ocr_results[index] = items
+            else:
+                items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+            return {
+                "index": index,
+                "items": items,
+                "selected_row": snap.selected_row if snap else 0,
+                "cursor_pos": snap.cursor_pos if snap else 0,
+                "can_undo": hist.can_undo,
+                "can_redo": hist.can_redo,
+            }
+
+    def redo_page(self, index: int) -> dict[str, Any]:
+        with self._lock:
+            hist = self._ensure_page_history(index)
+            snap = hist.redo()
+            if snap is not None:
+                items = snap.to_items()
+                self.page_ruby.pop(index, None)
+                self.ocr_results[index] = items
+            else:
+                items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+            return {
+                "index": index,
+                "items": items,
+                "selected_row": snap.selected_row if snap else 0,
+                "cursor_pos": snap.cursor_pos if snap else 0,
+                "can_undo": hist.can_undo,
+                "can_redo": hist.can_redo,
+            }
+
+    def reset_page(self, index: int) -> dict[str, Any]:
+        with self._lock:
+            orig = copy.deepcopy(self.original_ocr_results.get(index, []))
+            self.page_ruby.pop(index, None)
+            self.ocr_results[index] = orig
+            hist = self._ensure_page_history(index)
+            hist.push(EditSnapshot.from_items(orig, selected_row=0 if orig else -1, cursor_pos=0))
+            return {
+                "index": index,
+                "items": copy.deepcopy(orig),
+                "can_undo": hist.can_undo,
+                "can_redo": hist.can_redo,
+            }
+
+    def reocr_page(
+        self,
+        index: int,
+        regions: list[list[int]] | None = None,
+        model: str | None = None,
+        thinking: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if not (0 <= index < len(self.image_files)):
+                raise IndexError("Page index out of range")
+            if self.is_reocr_running:
+                raise RuntimeError("Đang chạy Re-OCR.")
+            self.is_reocr_running = True
+            img_path = self.image_files[index]
+            cfg = self._build_runtime_config(model_override=model, thinking_override=thinking)
+            if not cfg.api_key:
+                self.is_reocr_running = False
+                raise ValueError("Chưa nhập API Key.")
+        self.publish("state", self.get_snapshot())
+
+        try:
+            if regions:
+                from google import genai
+                from google.genai import types
+                from ObyG.core.prompts import MultiRegionCropEntry
+
+                region_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=True)
+                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+                new_items: list[dict[str, Any]] = []
+                try:
+                    if len(regions) > 1:
+                        batch_contents: list[Any] = []
+                        parts: list[Any] = []
+                        for i, box in enumerate(regions, start=1):
+                            raw_b, mime = prepare_cropped_image_bytes(img_path, box)
+                            part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
+                            parts.append(part)
+                            batch_contents.extend([f"REGION {i}:", part])
+                        batch_contents.append(build_multi_region_crop_prompt(region_prompt, len(regions)))
+                        raw_txt = self._call_gemini(client, cfg, batch_contents, list[MultiRegionCropEntry])
+                        parsed = parse_multi_region_response(raw_txt, len(regions))
+                        for idx_b, box in enumerate(regions):
+                            texts = parsed.get(idx_b)
+                            if texts is None:
+                                r_txt = self._call_gemini(client, cfg, [parts[idx_b], region_prompt], list[str])
+                                texts = parse_ocr_response_texts(r_txt)
+                            for t in texts:
+                                new_items.append({"text": t, "box_2d": list(box)})
+                    else:
+                        box = regions[0]
+                        raw_b, mime = prepare_cropped_image_bytes(img_path, box)
+                        part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
+                        r_txt = self._call_gemini(client, cfg, [part, region_prompt], list[str])
+                        for t in parse_ocr_response_texts(r_txt):
+                            new_items.append({"text": t, "box_2d": list(box)})
+                finally:
+                    if hasattr(client, "close"):
+                        client.close()
+
+                with self._lock:
+                    existing = list(self.ocr_results.get(index, []))
+                    merged = renumber_edit_items(existing + new_items)
+                    self.page_ruby.pop(index, None)
+                    self.ocr_results[index] = merged
+                    hist = self._ensure_page_history(index)
+                    hist.push(EditSnapshot.from_items(merged, selected_row=max(0, len(merged) - 1), cursor_pos=0))
+                    res_items = copy.deepcopy(merged)
+            else:
+                full_items = self._ocr_single_page(img_path, cfg)
+                with self._lock:
+                    cleaned = self._take_furigana(index, copy.deepcopy(full_items))
+                    self.ocr_results[index] = cleaned
+                    self.original_ocr_results[index] = copy.deepcopy(cleaned)
+                    hist = self._ensure_page_history(index)
+                    hist.push(EditSnapshot.from_items(cleaned, selected_row=0 if cleaned else -1, cursor_pos=0))
+                    res_items = self._with_furigana(index, copy.deepcopy(cleaned))
+        finally:
+            with self._lock:
+                self.is_reocr_running = False
+            self._persist_checkpoint()
+            self.publish("state", self.get_snapshot())
+
+        return {"index": index, "items": res_items}
+
+    def start_translation(
+        self,
+        scope: str = "chapter",
+        page_index: int | None = None,
+        context_text: str = "",
+        honorifics_mode: str | None = None,
+        model: str | None = None,
+        thinking: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self.is_translating or self.is_running:
+                raise RuntimeError("Đang có tác vụ xử lý khác đang chạy.")
+            if not self.ocr_results:
+                raise ValueError("Chưa có dữ liệu OCR để dịch.")
+            cfg = self._build_runtime_config(model_override=model, thinking_override=thinking)
+            if not cfg.api_key:
+                raise ValueError("Chưa nhập API Key.")
+            key_pool = ApiKeyPool(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+            hon = normalize_honorifics_mode(honorifics_mode or self._config.translation_honorifics)
+            target_pages = [page_index] if scope == "page" and page_index is not None else sorted(self.ocr_results.keys())
+            snapshot_results = {
+                p: self._with_furigana(p, copy.deepcopy(self.ocr_results[p]))
+                for p in target_pages
+                if p in self.ocr_results
+            }
+            cancel_ev = threading.Event()
+            self._translate_cancel_event = cancel_ev
+            self.is_translating = True
+            self.status_text = "Đang dịch..."
+        self.publish("state", self.get_snapshot())
+
+        def _worker() -> None:
+            from google import genai
+
+            client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+            try:
+                res = translate_chapter(
+                    client=client,
+                    model=cfg.model,
+                    thinking_level=cfg.thinking_level,
+                    supports_thinking=cfg.supports_thinking,
+                    ocr_results=snapshot_results,
+                    target_pages=target_pages,
+                    cancel_event=cancel_ev,
+                    api_key=cfg.api_key,
+                    honorifics_mode=hon,
+                    custom_context=context_text,
+                    key_pool=key_pool,
+                    client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
+                    on_status=lambda s: self.publish("progress", {"status_text": s}),
+                    on_log=self.log,
+                )
+                with self._lock:
+                    for p, vi_lines in res.translations.items():
+                        cur = self.ocr_results.get(p, [])
+                        for i, vi in enumerate(vi_lines):
+                            if i < len(cur):
+                                cur[i]["vi_text"] = vi
+                        self.edit_histories.pop(p, None)
+                    self.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
+            except Exception as exc:
+                self.log(f"❌ Lỗi dịch: {exc}")
+                with self._lock:
+                    self.status_text = f"Lỗi dịch: {exc}"
+            finally:
+                if hasattr(client, "close"):
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                with self._lock:
+                    self.is_translating = False
+                    self._translate_cancel_event = None
+                self._persist_checkpoint()
+                self.publish("job_done", {"kind": "translate", "snapshot": self.get_snapshot()})
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"started": True}
+
+    def cancel_translation(self) -> dict[str, Any]:
+        with self._lock:
+            ev = self._translate_cancel_event
+        if ev is not None:
+            ev.set()
+        return {"cancelling": True}
+
+    # ------------------------------------------------------------------
+    # Export & Checkpoints
+    # ------------------------------------------------------------------
+    def _export_to_path(self, dest: Path) -> list[str]:
+        with self._lock:
+            files = list(self.image_files)
+            results = {
+                idx: self._with_furigana(idx, copy.deepcopy(items))
+                for idx, items in self.ocr_results.items()
+            }
+        has_trans = has_any_translation(results)
+        jp_text = format_chapter_export_text(files, results, field="text")
+        written: list[str] = []
+        if has_trans:
+            jp_path, vi_path = derive_bilingual_export_paths(dest)
+            vi_text = format_chapter_export_text(files, results, field="vi_text")
+            write_text_atomic(jp_path, jp_text)
+            write_text_atomic(vi_path, vi_text)
+            written = [str(jp_path), str(vi_path)]
+        else:
+            write_text_atomic(dest, jp_text)
+            written = [str(dest)]
+        with self._lock:
+            self.saved_output_path = Path(written[0])
+        self._persist_checkpoint()
+        return written
+
+    def save_draft_export(self) -> dict[str, Any]:
+        self._persist_checkpoint()
+        dest = self.saved_output_path or self.folder_output_path or self.output_file
+        if dest is None:
+            raise ValueError("Chưa có đường dẫn xuất file.")
+        written = self._export_to_path(dest)
+        self.log(f"💾 Đã lưu nháp: {', '.join(Path(p).name for p in written)}")
+        return {"paths": written}
+
+    def export_chapter(self, dest_path: str | None = None) -> dict[str, Any]:
+        dest = Path(dest_path) if dest_path else (self.saved_output_path or self.folder_output_path or self.output_file)
+        if dest is None:
+            raise ValueError("Chưa có đường dẫn xuất file.")
+        written = self._export_to_path(dest)
+        self.log(f"✅ Đã xuất file: {', '.join(Path(p).name for p in written)}")
+        return {"paths": written}
+
+    def list_checkpoints(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "checkpoint_file": str(s.checkpoint_file),
+                "chapter_name": s.chapter_name,
+                "source_dir": s.source_dir,
+                "page_count": s.page_count,
+                "updated_at": s.updated_at,
+                "has_translation": s.has_translation,
+                "exported_paths": list(s.exported_paths),
+            }
+            for s in list_saved_checkpoints(self._checkpoints_dir)
+        ]
+
+    def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
+        cp_file = Path(checkpoint_path)
+        cp = load_checkpoint(cp_file)
+        if not cp.pages:
+            raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+        if not cp.source_dir or not Path(cp.source_dir).exists():
+            raise ValueError("Thư mục ảnh gốc của checkpoint không còn tồn tại.")
+        files = collect_image_files([cp.source_dir])
+        if not files:
+            raise ValueError("Không tìm thấy ảnh trong thư mục gốc của checkpoint.")
+        page_keys = build_page_checkpoint_keys(files)
+        with self._lock:
+            self.image_files = files
+            self.current_img_index = 0
+            self.ocr_results.clear()
+            self.original_ocr_results.clear()
+            self.page_ruby.clear()
+            self.edit_histories.clear()
+            self._preview_cache.clear()
+            self._thumb_cache.clear()
+            self.active_checkpoint_file = cp_file
+            self.output_file = build_default_export_path(files)
+            self.folder_output_path = folder_export_path([cp.source_dir], files)
+            self.saved_output_path = Path(cp.exported_paths[0]) if cp.exported_paths else None
+            for idx, key in enumerate(page_keys):
+                raw_items = cp.pages.get(key) or cp.pages.get(files[idx].name)
+                if raw_items is not None:
+                    cleaned = self._take_furigana(idx, copy.deepcopy(raw_items))
+                    self.ocr_results[idx] = cleaned
+                    self.original_ocr_results[idx] = copy.deepcopy(cleaned)
+            self.is_edit_mode = True
+            self.status_text = f"Đã mở lại Edit Mode ({len(self.ocr_results)} trang)"
+        snap = self.get_snapshot()
+        self.publish("state", snap)
+        return snap
+
+    def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
+        cp_file = find_checkpoint_by_exported_path(self._checkpoints_dir, txt_path)
+        if cp_file is None or not cp_file.exists():
+            raise ValueError(
+                "Không tìm thấy checkpoint local tương ứng với file .txt này. "
+                "Hãy chọn lại thư mục ảnh gốc hoặc mở từ danh sách chương đã lưu."
+            )
+        return self.open_checkpoint(str(cp_file))
+
+    def delete_checkpoint(self, checkpoint_path: str) -> bool:
+        return clear_checkpoint(Path(checkpoint_path))
+
+    def clear_all_checkpoints(self) -> int:
+        return clear_all_checkpoints(self._checkpoints_dir)
+
+    def shutdown(self) -> None:
+        self.cancel_ocr()
+        self.cancel_translation()

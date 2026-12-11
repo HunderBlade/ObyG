@@ -49,3 +49,7 @@ docs/PLAN-*.md
 AGENTS.md
 .docs/
 graphify-out/
+
+# Modern desktop frontend build/deps
+desktop/node_modules/
+desktop/dist/
