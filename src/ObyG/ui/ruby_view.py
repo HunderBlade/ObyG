@@ -59,16 +59,21 @@ def selected_text(units: list, first: int, last: int, furigana: bool = True) -> 
 
 
 def place_units(text: str, measure) -> list[tuple[float, float, str, str | None]]:
-    """(x, width, base, reading) of an annotated line. x comes from the plain text alone, so adding the
-    readings never moves a character; plain stretches are split so each character can be selected."""
+    """(x, width, base, reading) of an annotated line. x comes from advancing per-unit widths
+    without changing positions for ruby readings; plain stretches are split per character."""
     units: list[tuple[str, str | None]] = []
     for base, reading in parse_segments(text):
         units.extend([(base, reading)] if reading is not None else [(char, None) for char in base])
-    placed, before = [], ""
+    placed: list[tuple[float, float, str, str | None]] = []
+    width_cache: dict[str, float] = {}
+    x = 0.0
     for base, reading in units:
-        x = measure(before)
-        before += base
-        placed.append((x, measure(before) - x, base, reading))
+        w = width_cache.get(base)
+        if w is None:
+            w = float(measure(base))
+            width_cache[base] = w
+        placed.append((x, w, base, reading))
+        x += w
     return placed
 
 
@@ -273,7 +278,6 @@ class RubyViewMixin:
                 pass
         self._ruby_resize_timer = None
         self.ruby_view_visible = False
-        self.update_idletasks()  # bring the table underneath up to date while it is still covered
         self.ruby_canvas.place_forget()
         self.ruby_canvas.delete("all")  # nothing old to flash the next time it is shown
         self.update_idletasks()
@@ -298,7 +302,9 @@ class RubyViewMixin:
             return
         self._ruby_drawing = True
         try:
-            self.update_idletasks()  # rows rebuilt a moment ago have no geometry yet
+            edit_rows = getattr(self, "edit_rows", [])
+            if edit_rows and edit_rows[0]["frame"].winfo_height() <= 1:
+                self.update_idletasks()  # rows rebuilt a moment ago have no geometry yet
             self._draw_ruby_rows()
         finally:
             self._ruby_drawing = False
@@ -319,24 +325,42 @@ class RubyViewMixin:
         self._ruby_vi_boxes: list[tuple[int, tuple[float, float, float, float]]] = []
         self._ruby_jp_clips: dict[int, tuple[float, float]] = {}
         scrolled = self.scroll_list._parent_canvas.canvasy(0)
+        raw_canvas_h = canvas.winfo_height()
+        canvas_h = max(1, raw_canvas_h) if isinstance(raw_canvas_h, (int, float)) else 10_000
+        color_row_selected = resolve_color(ROW_SELECTED)
+        color_text_main = resolve_color(TEXT_MAIN)
+        color_text_muted = resolve_color(TEXT_MUTED)
+        ruby_line_h = int(canvas.tk.call("font", "metrics", reading_font, "-linespace"))
+        font_metrics_cache: dict[str, int] = {}
+        char_width_caches: dict[str, dict[str, float]] = {}
         items = self._with_furigana(self.current_img_index, getattr(self, "ocr_results", {}).get(self.current_img_index, []))
         for index, (item, row) in enumerate(zip(items, getattr(self, "edit_rows", []))):
             frame, label = row["frame"], row["lbl"]
+            top = frame.winfo_y() - scrolled
+            bottom = top + frame.winfo_height()
+            if bottom < -40 or top > canvas_h + 40:
+                continue
             jp_entry = row.get("jp_entry") or row["entry"]
             vi_entry = row.get("vi_entry")
             inner = jp_entry._entry
             # the widgets' own font descriptions: a Font object built from them rounds to another size
             base, number = inner.cget("font"), label._label.cget("font")
-            measure = lambda text, font=base: int(canvas.tk.call("font", "measure", font, text))
-            top = frame.winfo_y() - scrolled
-            bottom = top + frame.winfo_height()
+            fw_cache = char_width_caches.setdefault(str(base), {})
+
+            def measure(text, font=base, cache=fw_cache):
+                w = cache.get(text)
+                if w is None:
+                    w = int(canvas.tk.call("font", "measure", font, text))
+                    cache[text] = w
+                return w
+
             selected = index == self.selected_row_index
             if selected:
                 canvas.create_rectangle(
-                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=resolve_color(ROW_SELECTED))
+                    frame.winfo_x(), top, frame.winfo_x() + frame.winfo_width(), bottom, width=0, fill=color_row_selected)
             canvas.create_text(
                 frame.winfo_x() + label.winfo_x() + label.winfo_width() / 2, top + label.winfo_y() + label.winfo_height() / 2,
-                text=label.cget("text"), fill=resolve_color(TEXT_MAIN), font=number, tags="number")
+                text=label.cget("text"), fill=color_text_main, font=number, tags="number")
             x1, y1 = frame.winfo_x() + label.winfo_x(), top + label.winfo_y()
             self._ruby_numbers.append((x1, y1, x1 + label.winfo_width(), y1 + label.winfo_height()))
             text = str(item.get("text", ""))
@@ -345,23 +369,26 @@ class RubyViewMixin:
             jp_clip_right = jp_clip_left + inner.winfo_width()
             self._ruby_jp_clips[index] = (jp_clip_left, jp_clip_right)
             avail_jp_w = max(0.0, jp_clip_right - jp_clip_left - 2)
-            base_line_h = int(canvas.tk.call("font", "metrics", base, "-linespace"))
-            ruby_line_h = int(canvas.tk.call("font", "metrics", reading_font, "-linespace"))
+            base_line_h = font_metrics_cache.get(str(base))
+            if base_line_h is None:
+                base_line_h = int(canvas.tk.call("font", "metrics", base, "-linespace"))
+                font_metrics_cache[str(base)] = base_line_h
             line_step = max(base_line_h + ruby_line_h, int(round(base_line_h * 1.4)))
             half = base_line_h / 2
             first_middle = top + jp_entry.winfo_y() + inner.winfo_y() + half + ruby_line_h * 0.65
             placed = place_units(text, measure)
+            ruby_fill = color_text_main if selected else color_text_muted
             for line_idx, local_x, unit_width, chunk, ruby in wrap_ruby_units(placed, avail_jp_w):
                 u_left = jp_clip_left + 1 + local_x
                 u_right = u_left + unit_width
                 middle = first_middle + line_idx * line_step
                 u_top = middle - half - ruby_line_h
                 u_bottom = middle + half
-                canvas.create_text(u_left, middle, text=chunk, anchor="w", fill=resolve_color(TEXT_MAIN), font=base, tags="rubytext")
+                canvas.create_text(u_left, middle, text=chunk, anchor="w", fill=color_text_main, font=base, tags="rubytext")
                 if ruby:
                     canvas.create_text(
                         u_left + unit_width / 2, middle - half + 3 * scale, text=ruby, anchor="s",
-                        fill=resolve_color(TEXT_MAIN if selected else TEXT_MUTED), font=reading_font, tags="rubytext")
+                        fill=ruby_fill, font=reading_font, tags="rubytext")
                 self._ruby_units.append((index, (u_left, u_top, u_right, u_bottom), chunk, ruby))
 
             if vi_entry is not None and vi_entry is not jp_entry:

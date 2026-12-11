@@ -116,7 +116,7 @@ class _TextEntryAdapter:
         return self._t.winfo_height()
 
 
-class AutoWrapTextEntry(ctk.CTkFrame):
+class AutoWrapTextEntry(tk.Frame):
     """Word-wrapping text cell whose stored value is always single-line (no embedded newlines)."""
 
     def __init__(
@@ -125,13 +125,16 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         font: tuple | None = None,
         fg_color: Any = "transparent",
         border_width: int = 0,
+        corner_radius: int = 0,
         text_color: Any = TEXT_MAIN,
         height: int = 34,
         placeholder_text: str = "",
         placeholder_text_color: Any = TEXT_MUTED,
         **kwargs,
     ) -> None:
-        super().__init__(master, fg_color=fg_color, border_width=border_width, corner_radius=0, **kwargs)
+        tk_kwargs = {k: v for k, v in kwargs.items() if k not in ("fg_color", "border_width", "corner_radius")}
+        super().__init__(master, bd=0, highlightthickness=0, **tk_kwargs)
+        self._fg_color = fg_color
         self._font = font
         self._text_color = text_color
         self._placeholder_text = placeholder_text or ""
@@ -143,6 +146,13 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         self._last_display_lines: int | None = None
         self._last_configure_width: int | None = None
         self._sync_height_job: str | None = None
+        self._appearance_registered = False
+        if hasattr(ctk, "AppearanceModeTracker"):
+            try:
+                ctk.AppearanceModeTracker.add(self._set_appearance_mode, self)
+                self._appearance_registered = True
+            except Exception:
+                pass
 
         resolved_fg = resolve_color(text_color)
         self._text = tk.Text(
@@ -168,7 +178,7 @@ class AutoWrapTextEntry(ctk.CTkFrame):
 
         self._text.bind("<FocusIn>", self._on_focus_in, add="+")
         self._text.bind("<FocusOut>", self._on_focus_out, add="+")
-        self._text.bind("<KeyRelease>", lambda _e: self._sync_height(), add="+")
+        self._text.bind("<KeyRelease>", lambda _e: self._schedule_sync_height(), add="+")
         self._text.bind("<Configure>", self._on_text_configure, add="+")
         # Prevent tk.Text from inserting literal newlines via Return/KP_Enter.
         self._text.bind("<Return>", lambda _e: "break")
@@ -176,7 +186,16 @@ class AutoWrapTextEntry(ctk.CTkFrame):
 
         if self._placeholder_text:
             self._show_placeholder()
-        self._sync_height()
+        self._schedule_sync_height()
+
+    def destroy(self) -> None:
+        if getattr(self, "_appearance_registered", False) and hasattr(ctk, "AppearanceModeTracker"):
+            try:
+                ctk.AppearanceModeTracker.remove(self._set_appearance_mode)
+            except Exception:
+                pass
+            self._appearance_registered = False
+        super().destroy()
 
     def _sync_bg_from_parent(self) -> None:
         bg = None
@@ -191,25 +210,30 @@ class AutoWrapTextEntry(ctk.CTkFrame):
                 pass
             parent = getattr(parent, "master", None)
         self._bg_token = bg if (bg and bg != "transparent") else BG_INPUT
+        resolved = resolve_color(self._bg_token)
         try:
-            self._text.configure(bg=resolve_color(self._bg_token))
+            super().configure(bg=resolved)
+            self._text.configure(bg=resolved)
         except tk.TclError:
             pass
 
     def set_row_bg(self, bg_color: Any) -> None:
         """Match textbox background with the enclosing edit row (BG_INPUT or ROW_SELECTED)."""
         self._bg_token = BG_INPUT if (not bg_color or bg_color == "transparent") else bg_color
+        resolved = resolve_color(self._bg_token)
         try:
-            self._text.configure(bg=resolve_color(self._bg_token))
+            super().configure(bg=resolved)
+            self._text.configure(bg=resolved)
         except tk.TclError:
             pass
 
     def _set_appearance_mode(self, mode_string: str) -> None:
-        super()._set_appearance_mode(mode_string)
         color = resolve_color(self._placeholder_text_color if self._showing_placeholder else self._text_color)
+        bg_resolved = resolve_color(self._bg_token)
         try:
+            super().configure(bg=bg_resolved)
             self._text.configure(
-                bg=resolve_color(self._bg_token),
+                bg=bg_resolved,
                 fg=color,
                 insertbackground=resolve_color(self._text_color),
             )
@@ -320,7 +344,31 @@ class AutoWrapTextEntry(ctk.CTkFrame):
                 self._text.configure(state="disabled")
         except tk.TclError:
             pass
-        self._sync_height()
+        self._schedule_sync_height()
+
+    def set_text(self, text: str) -> None:
+        """Replace full text in a single pass with one coalesced height sync."""
+        cleaned = str(text or "").replace("\r", "").replace("\n", " ")
+        prev_state = self._state
+        try:
+            if prev_state == "disabled":
+                self._text.configure(state="normal")
+            if not cleaned:
+                if not self._showing_placeholder:
+                    self._text.delete("1.0", tk.END)
+                if self._placeholder_text:
+                    self._show_placeholder()
+            else:
+                if self._showing_placeholder:
+                    self._showing_placeholder = False
+                    self._text.configure(fg=resolve_color(self._text_color))
+                self._text.delete("1.0", tk.END)
+                self._text.insert("1.0", cleaned)
+            if prev_state == "disabled":
+                self._text.configure(state="disabled")
+        except tk.TclError:
+            pass
+        self._schedule_sync_height()
 
     def delete(self, first: Any, last: Any = None) -> None:
         if self._showing_placeholder:
@@ -345,7 +393,7 @@ class AutoWrapTextEntry(ctk.CTkFrame):
                     self._show_placeholder()
             except tk.TclError:
                 pass
-        self._sync_height()
+        self._schedule_sync_height()
 
     def index(self, idx: Any) -> int:
         return self._entry.index(idx)
@@ -374,10 +422,12 @@ class AutoWrapTextEntry(ctk.CTkFrame):
         if "font" in kwargs:
             self._font = kwargs["font"]
             text_kwargs["font"] = self._font
+        if "fg_color" in kwargs:
+            self._fg_color = kwargs["fg_color"]
+            if self._fg_color and self._fg_color != "transparent":
+                frame_kwargs["bg"] = resolve_color(self._fg_color)
         for k, v in kwargs.items():
-            if k not in ("state", "text_color", "font", "fg_color", "border_width"):
-                frame_kwargs[k] = v
-            elif k in ("fg_color", "border_width"):
+            if k not in ("state", "text_color", "font", "fg_color", "border_width", "corner_radius"):
                 frame_kwargs[k] = v
         if frame_kwargs:
             super().configure(**frame_kwargs)
@@ -393,6 +443,8 @@ class AutoWrapTextEntry(ctk.CTkFrame):
             self._schedule_sync_height()
 
     def cget(self, attribute_name: str) -> Any:
+        if attribute_name == "fg_color":
+            return self._fg_color
         if attribute_name == "text_color":
             return self._text_color
         if attribute_name == "state":

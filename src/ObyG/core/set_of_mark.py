@@ -21,8 +21,6 @@ from ObyG.core.prompts import (
     RUBY_PROMPT,
     SOM_PROMPT,
     SOM_PROMPT_SFX,
-    SomOcrItem,
-    SomRubyOcrItem,
     format_sfx_text,
     parse_ocr_response_items,
 )
@@ -143,6 +141,9 @@ def build_request(
 ) -> OcrRequest | None:
     """Prepare the two-image request for a page, or None when no candidate column was found."""
     from google.genai import types
+    from ObyG.core.prompts import SomOcrItem, SomRubyOcrItem
+
+    tb._ensure_cv2_np()
 
     rgb_img, orientation = _open_rgb_with_orientation(image_path)
 

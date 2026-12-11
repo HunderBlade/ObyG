@@ -11,9 +11,6 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
-from google import genai
-from google.genai import types
-
 from ObyG.core.batch_runner import (
     OcrBatchRunner,
     PageResult,
@@ -74,10 +71,7 @@ from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_respo
 from ObyG.core.furigana import parse_segments
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.prompts import (
-    MultiRegionCropEntry,
-    OcrBoxItem,
     REGION_RUBY_PROMPT,
-    SAFETY_SETTINGS,
     build_multi_region_crop_prompt,
     get_ocr_prompt,
     parse_multi_region_response,
@@ -100,6 +94,9 @@ def _count_ruby_items(items: list[dict]) -> int:
 
 def _call_gemini(client, cfg: RuntimeBatchConfig, contents, schema) -> str:
     """Execute one Gemini generate_content request, translating fatal errors and rejecting blank text."""
+    from google.genai import types
+    from ObyG.core.prompts import SAFETY_SETTINGS
+
     config_kwargs = {
         "temperature": 0.0,
         "response_mime_type": "application/json",
@@ -334,6 +331,9 @@ class OcrWorkflowMixin:
 
                 return request.contents, request.schema, _parse_marked
 
+        from google.genai import types
+        from ObyG.core.prompts import OcrBoxItem
+
         img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
         image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
 
@@ -347,6 +347,8 @@ class OcrWorkflowMixin:
         return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
 
     def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig):
+        from google import genai
+
         contents, schema, parse = self._prepare_page_request(image_path, cfg)
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
 
@@ -508,7 +510,9 @@ class OcrWorkflowMixin:
             self.btn_crop_ocr.configure(state="normal" if self.image_files else "disabled")
         if hasattr(self, "_sync_overlay_toggle_button"):
             self._sync_overlay_toggle_button()
+        self._skip_next_table_sync = True
         self.load_preview_image(0)
+        self.__dict__.pop("_skip_next_table_sync", None)
         self.populate_edit_table(0)
 
     # ================================
@@ -693,6 +697,8 @@ class OcrWorkflowMixin:
                     try:
                         client = clients_by_key.get(slot.key)
                         if client is None:
+                            from google import genai
+
                             client = create_genai_client(slot.key, api_mode=cfg.api_mode, genai_module=genai)
                             clients_by_key[slot.key] = client
                         val = call_fn(client, call_cfg)
@@ -755,6 +761,9 @@ class OcrWorkflowMixin:
                     total_boxes = len(active_boxes)
                     if total_boxes >= 2:
                         _update_reocr_status(f"Đang OCR gộp {total_boxes} ô...")
+                        from google.genai import types
+                        from ObyG.core.prompts import MultiRegionCropEntry
+
                         batch_contents: list = []
                         region_parts: list = []
                         for region_num, box in enumerate(active_boxes, start=1):
@@ -786,6 +795,8 @@ class OcrWorkflowMixin:
                                 raw_texts = parse_ocr_response_texts(raw_text)
                                 box_results.append((box, [{"id": i + 1, "text": t} for i, t in enumerate(raw_texts)]))
                     else:
+                        from google.genai import types
+
                         for box in active_boxes:
                             img_bytes, mime_type = prepare_cropped_image_bytes(img_path, box)
                             image_part = types.Part.from_bytes(data=enlarge_small_crop(img_bytes), mime_type=mime_type)

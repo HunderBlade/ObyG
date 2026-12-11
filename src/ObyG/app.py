@@ -118,8 +118,11 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self._setup_edit_shortcuts()
         self.load_settings()
         if is_frozen_executable():
-            cleanup_stale_installers()
-            self.after(1500, lambda: self.check_updates_async(manual=False))
+            def _deferred_maintenance() -> None:
+                cleanup_stale_installers()
+                self.check_updates_async(manual=False)
+
+            self.after(1500, _deferred_maintenance)
 
 
 def main():

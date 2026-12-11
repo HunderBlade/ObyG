@@ -46,6 +46,7 @@ from ObyG.core.config import (
     clear_checkpoint,
     list_saved_checkpoints,
     load_checkpoint,
+    load_checkpoint_summary,
     load_config,
     mask_api_key,
     normalize_api_mode,
@@ -455,7 +456,8 @@ class SettingsPanelMixin:
             if base_state != "disabled" and getattr(self, "image_files", None):
                 cp_file = build_checkpoint_path(CHECKPOINTS_DIR, common_image_root(self.image_files))
                 if cp_file.exists():
-                    has_cp = bool(load_checkpoint(cp_file).pages)
+                    summary = load_checkpoint_summary(cp_file)
+                    has_cp = summary is not None and summary.page_count > 0
             try:
                 btn_reopen.configure(state="normal" if has_cp else "disabled")
             except (tk.TclError, AttributeError):
@@ -919,16 +921,19 @@ class SettingsPanelMixin:
         self.textbox.delete("1.0", tk.END)
         self.textbox.configure(state="disabled")
 
-    def _append_log(self, message, clear=False):
+    def _append_log_batch(self, entries: list[tuple[str, bool]]) -> None:
+        if not entries:
+            return
         self.textbox.configure(state="normal")
-        if clear:
-            self.textbox.delete("1.0", tk.END)
-        tag = classify_log_level(message)
         inner = getattr(self.textbox, "_textbox", None)
-        if inner is not None:
-            inner.insert(tk.END, message + "\n", (tag,))
-        else:
-            self.textbox.insert(tk.END, message + "\n")
+        for message, clear in entries:
+            if clear:
+                self.textbox.delete("1.0", tk.END)
+            tag = classify_log_level(message)
+            if inner is not None:
+                inner.insert(tk.END, message + "\n", (tag,))
+            else:
+                self.textbox.insert(tk.END, message + "\n")
         total_lines = int(self.textbox.index("end-1c").split(".")[0])
         if total_lines > MAX_LOG_LINES:
             excess = total_lines - MAX_LOG_LINES
@@ -936,11 +941,49 @@ class SettingsPanelMixin:
         self.textbox.see(tk.END)
         self.textbox.configure(state="disabled")
 
+    def _append_log(self, message, clear=False):
+        self._append_log_batch([(message, clear)])
+
+    def _flush_log_buffer(self) -> None:
+        self._log_flush_job = None
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is None or buf is None:
+            return
+        with lock:
+            if not buf:
+                return
+            entries = list(buf)
+            buf.clear()
+        self._append_log_batch(entries)
+
     def log(self, message, clear=False):
-        if threading.current_thread() is threading.main_thread():
+        if threading.current_thread() is threading.main_thread() and (clear or not hasattr(self, "after")):
             self._append_log(message, clear=clear)
+            return
+        if not hasattr(self, "after"):
+            self._append_log(message, clear=clear)
+            return
+        lock = self.__dict__.get("_log_buffer_lock")
+        buf = self.__dict__.get("_log_buffer")
+        if lock is None or buf is None:
+            lock = threading.Lock()
+            buf = []
+            self._log_buffer_lock = lock
+            self._log_buffer = buf
+        with lock:
+            if clear:
+                buf.clear()
+            buf.append((message, clear))
+        if threading.current_thread() is threading.main_thread():
+            if self.__dict__.get("_log_flush_job") is None:
+                self._log_flush_job = self.after(30, self._flush_log_buffer)
         else:
-            self.after(0, lambda m=message, c=clear: self._append_log(m, clear=c))
+            def _ensure_flush() -> None:
+                if self.__dict__.get("_log_flush_job") is None:
+                    self._log_flush_job = self.after(30, self._flush_log_buffer)
+
+            self.after(0, _ensure_flush)
 
     # ================================
     # XỬ LÝ DỮ LIỆU ĐẦU VÀO
@@ -975,6 +1018,10 @@ class SettingsPanelMixin:
 
         self.image_files = extracted_files
         self.current_img_index = 0
+        if hasattr(self, "_clear_preview_src_cache"):
+            self._clear_preview_src_cache()
+        if hasattr(self, "_clear_thumb_cache"):
+            self._clear_thumb_cache()
         self.ocr_results.clear()
         self.original_ocr_results.clear()
         self.output_file = build_default_export_path(self.image_files)

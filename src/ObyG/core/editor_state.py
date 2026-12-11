@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable
 
-from ObyG.core.prompts import normalize_box_2d
+from ObyG.core.config import normalize_box_2d
 
 MOVE_UP_ICON = "↑"
 MOVE_DOWN_ICON = "↓"

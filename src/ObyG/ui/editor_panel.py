@@ -277,6 +277,8 @@ class EditorPanelMixin:
         self._bind_edit_shortcuts_to_widget(self)
 
     def _bind_edit_shortcuts_to_widget(self, widget) -> None:
+        # tk.Text handles/swallows Ctrl-Z/Y/Shift-Z/Up/Down internally, so bind those on cells too;
+        # all other global shortcuts already bubble up to the root window (`widget is self`).
         widget.bind("<Control-z>", lambda e: self._on_shortcut_undo())
         widget.bind("<Control-Z>", lambda e: self._on_shortcut_undo())
         widget.bind("<Control-y>", lambda e: self._on_shortcut_redo())
@@ -285,6 +287,8 @@ class EditorPanelMixin:
         widget.bind("<Control-Shift-z>", lambda e: self._on_shortcut_redo())
         widget.bind("<Control-Up>", lambda e: self._on_shortcut_move_up())
         widget.bind("<Control-Down>", lambda e: self._on_shortcut_move_down())
+        if widget is not self:
+            return
         widget.bind("<Control-Delete>", lambda e: self._on_shortcut_delete_box(e))
         widget.bind("<Control-KP_Delete>", lambda e: self._on_shortcut_delete_box(e))
         widget.bind("<Control-BackSpace>", lambda e: self._on_shortcut_delete_box(e))
@@ -646,11 +650,17 @@ class EditorPanelMixin:
         vi_entry = row.get("vi_entry")
         if jp_entry is not None and vi_entry is not None:
             if jp_entry.get() != jp_text:
-                jp_entry.delete(0, tk.END)
-                jp_entry.insert(0, jp_text)
+                if hasattr(jp_entry, "set_text"):
+                    jp_entry.set_text(jp_text)
+                else:
+                    jp_entry.delete(0, tk.END)
+                    jp_entry.insert(0, jp_text)
             if vi_entry.get() != vi_text:
-                vi_entry.delete(0, tk.END)
-                vi_entry.insert(0, vi_text)
+                if hasattr(vi_entry, "set_text"):
+                    vi_entry.set_text(vi_text)
+                else:
+                    vi_entry.delete(0, tk.END)
+                    vi_entry.insert(0, vi_text)
             return
         target_val = vi_text if (
             self._effective_translation_view_mode() == TRANSLATION_VIEW_TOGGLE
@@ -659,8 +669,11 @@ class EditorPanelMixin:
         ) else jp_text
         entry = row["entry"]
         if entry.get() != target_val:
-            entry.delete(0, tk.END)
-            entry.insert(0, target_val)
+            if hasattr(entry, "set_text"):
+                entry.set_text(target_val)
+            else:
+                entry.delete(0, tk.END)
+                entry.insert(0, target_val)
 
     def _get_active_entry_for_row(self, row: dict, field: str | None = None):
         target_field = field or _safe_attr(self, "selected_field", "text")
@@ -868,18 +881,61 @@ class EditorPanelMixin:
     # ================================
     def populate_edit_table(self, index, select_default: bool = True):
         self._drag_indicator = None
-        for widget in self.scroll_list.winfo_children():
-            widget.destroy()
+        data_list = self.ocr_results.get(index, [])
+        layout_key = (
+            self._effective_translation_view_mode(),
+            bool(getattr(self, "show_vi_in_toggle", False)) and self._is_translation_ui_enabled(),
+            getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE),
+        )
+        can_reuse = (
+            bool(self.edit_rows)
+            and self.__dict__.get("_edit_table_layout_key") == layout_key
+            and len(data_list) > 0
+        )
 
-        self.edit_rows = []
         self.selected_row_index = -1
         self.selected_row_indices = set()
         self._selection_anchor_index = None
+        self._last_highlighted_indices = set()
         self._drag_state = None
 
-        data_list = self.ocr_results.get(index, [])
-        for i, item in enumerate(data_list):
-            self.add_row_ui(i, item)
+        if can_reuse:
+            reuse_count = min(len(self.edit_rows), len(data_list))
+            for i in range(reuse_count):
+                row = self.edit_rows[i]
+                item = data_list[i]
+                row["item"] = item
+                lbl = row.get("lbl")
+                if lbl is not None:
+                    try:
+                        lbl.configure(text=str(item["id"]), fg_color="transparent", text_color=TEXT_MAIN)
+                    except (tk.TclError, AttributeError):
+                        pass
+                self._write_row_texts(row, str(item.get("text", "")), str(item.get("vi_text", "")))
+                EditorPanelMixin._set_row_bg(row, "transparent")
+            if len(data_list) > reuse_count:
+                for i in range(reuse_count, len(data_list)):
+                    self.add_row_ui(i, data_list[i])
+            elif len(self.edit_rows) > len(data_list):
+                for row in self.edit_rows[len(data_list):]:
+                    try:
+                        row["frame"].destroy()
+                    except (tk.TclError, AttributeError):
+                        pass
+                self.edit_rows = self.edit_rows[:len(data_list)]
+            try:
+                canvas = getattr(self.scroll_list, "_parent_canvas", None)
+                if canvas is not None:
+                    canvas.yview_moveto(0.0)
+            except (tk.TclError, AttributeError):
+                pass
+        else:
+            for widget in self.scroll_list.winfo_children():
+                widget.destroy()
+            self.edit_rows = []
+            for i, item in enumerate(data_list):
+                self.add_row_ui(i, item)
+            self._edit_table_layout_key = layout_key
 
         self._get_page_history(index)
         self._sync_ruby_view()
@@ -1125,8 +1181,14 @@ class EditorPanelMixin:
     def _refresh_row_selection_visuals(self) -> None:
         edit_rows = _safe_attr(self, "edit_rows", [])
         selected = set(EditorPanelMixin._get_selected_indices(self))
+        prev = self.__dict__.get("_last_highlighted_indices")
         multi = len(selected) > 1
-        for i, row in enumerate(edit_rows):
+        if prev is None or multi or len(prev) > 1:
+            indices_to_update = range(len(edit_rows))
+        else:
+            indices_to_update = (prev | selected) & set(range(len(edit_rows)))
+        for i in indices_to_update:
+            row = edit_rows[i]
             is_sel = i in selected
             EditorPanelMixin._set_row_bg(row, ROW_SELECTED if is_sel else "transparent")
             lbl = row.get("lbl")
@@ -1138,6 +1200,7 @@ class EditorPanelMixin:
                         lbl.configure(fg_color="transparent", text_color=TEXT_MAIN)
                 except (tk.TclError, AttributeError):
                     pass
+        self._last_highlighted_indices = set(selected)
 
     def _set_multi_selection(
         self,
@@ -1545,7 +1608,9 @@ class EditorPanelMixin:
             canvas = getattr(self.scroll_list, "_parent_canvas", None)
             if canvas is None:
                 return
-            self.scroll_list.update_idletasks()
+            row_frame = self.edit_rows[index]["frame"]
+            if row_frame.winfo_height() <= 1:
+                self.scroll_list.update_idletasks()
             bbox = canvas.bbox("all")
             if not bbox:
                 return
@@ -1554,7 +1619,6 @@ class EditorPanelMixin:
             if total_height <= 0 or viewport_height <= 0 or total_height <= viewport_height:
                 return
 
-            row_frame = self.edit_rows[index]["frame"]
             row_top = row_frame.winfo_y()
             row_bottom = row_top + row_frame.winfo_height()
             top_frac, bottom_frac = canvas.yview()

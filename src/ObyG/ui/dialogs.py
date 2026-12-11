@@ -304,9 +304,11 @@ def choose_saved_chapter_dialog(
                 font=FONT_BODY,
             ).pack(pady=40)
             return
+        row_widgets: list[ctk.CTkFrame] = []
         for summary in items:
             row = ctk.CTkFrame(scroll, fg_color=BG_PANEL, corner_radius=CORNER_SM)
             row.pack(fill="x", padx=6, pady=4)
+            row_widgets.append(row)
 
             info = ctk.CTkFrame(row, fg_color="transparent")
             info.pack(side="left", expand=True, fill="x", padx=10, pady=6)
@@ -333,9 +335,18 @@ def choose_saved_chapter_dialog(
                 anchor="w",
             ).pack(fill="x")
 
-            def _do_delete(s=summary) -> None:
+            def _do_delete(s=summary, r=row) -> None:
                 if delete_one_fn(s):
-                    _render_rows()
+                    if r in row_widgets:
+                        row_widgets.remove(r)
+                    r.destroy()
+                    if not row_widgets:
+                        ctk.CTkLabel(
+                            scroll,
+                            text="Chưa có chương nào được lưu checkpoint local.",
+                            text_color=TEXT_MUTED,
+                            font=FONT_BODY,
+                        ).pack(pady=40)
 
             ctk.CTkButton(
                 row,

@@ -10,9 +10,6 @@ import threading
 import time
 from typing import Any, Callable, Sequence
 
-from google.genai import types
-from pydantic import BaseModel
-
 from ObyG.core.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
 from ObyG.core.config import (
     DEFAULT_HONORIFICS_MODE,
@@ -28,7 +25,7 @@ from ObyG.core.gemini_client import (
     is_fatal_api_error,
 )
 from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
-from ObyG.core.prompts import SAFETY_SETTINGS, dedupe_sfx_prefix, format_sfx_text
+from ObyG.core.prompts import dedupe_sfx_prefix, format_sfx_text
 
 TRANSLATION_CHUNK_MAX_PAGES = 40
 TRANSLATION_CONTEXT_TAIL_LINES = 15
@@ -107,17 +104,29 @@ def load_context_text_file(path: Path) -> str:
     return cleaned
 
 
-class TranslatedPagePayload(BaseModel):
-    """One translated page returned by Gemini."""
-
-    page_index: int
-    lines: list[str]
+_LAZY_TRANSLATOR_EXPORTS = frozenset({"TranslatedPagePayload", "TranslationBatchResponse"})
 
 
-class TranslationBatchResponse(BaseModel):
-    """Structured batch translation payload returned by Gemini."""
+def __getattr__(name: str) -> Any:
+    if name not in _LAZY_TRANSLATOR_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from pydantic import BaseModel
 
-    pages: list[TranslatedPagePayload]
+    class TranslatedPagePayload(BaseModel):
+        """One translated page returned by Gemini."""
+
+        page_index: int
+        lines: list[str]
+
+    class TranslationBatchResponse(BaseModel):
+        """Structured batch translation payload returned by Gemini."""
+
+        pages: list[TranslatedPagePayload]
+
+    g = globals()
+    g["TranslatedPagePayload"] = TranslatedPagePayload
+    g["TranslationBatchResponse"] = TranslationBatchResponse
+    return g[name]
 
 
 @dataclass(frozen=True)
@@ -277,6 +286,9 @@ def _summarize_full_chapter_context(
     if custom_context.strip():
         prompt_parts.append("CONTEXT DO NGƯỜI DÙNG CUNG CẤP:\n" + custom_context.strip())
     prompt_parts.append("TOÀN BỘ NỘI DUNG FILE:\n" + json.dumps({"pages": pages_dump}, ensure_ascii=False))
+    from google.genai import types
+    from ObyG.core.prompts import SAFETY_SETTINGS
+
     config_kwargs: dict[str, Any] = {
         "system_instruction": GLOBAL_CONTEXT_SUMMARY_PROMPT,
         "safety_settings": SAFETY_SETTINGS,
@@ -487,10 +499,14 @@ def translate_chapter(
 
             payload_text = _build_chunk_prompt_payload(ocr_results, chunk_pages, context_tail)
             try:
+                from google.genai import types
+                from ObyG.core.prompts import SAFETY_SETTINGS
+
+                schema = __getattr__("TranslationBatchResponse")
                 config_kwargs: dict[str, Any] = {
                     "system_instruction": system_instruction,
                     "response_mime_type": "application/json",
-                    "response_schema": TranslationBatchResponse,
+                    "response_schema": schema,
                     "safety_settings": SAFETY_SETTINGS,
                 }
                 thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)

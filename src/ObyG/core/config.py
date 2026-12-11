@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 from typing import Any, Callable, Iterable
 
 MIN_THREADS = 1
@@ -606,6 +607,29 @@ def _normalize_match_path(path_value: str | Path) -> str:
     return os.path.normcase(os.path.normpath(resolved))
 
 
+_checkpoint_meta_lock = threading.Lock()
+_checkpoint_meta_cache: dict[Path, dict[str, Any]] = {}
+
+
+def _cache_checkpoint_meta(checkpoint_file: Path, meta: dict[str, Any]) -> None:
+    try:
+        key = checkpoint_file.resolve()
+    except OSError:
+        key = checkpoint_file
+    with _checkpoint_meta_lock:
+        _checkpoint_meta_cache[key] = dict(meta)
+
+
+def _get_cached_checkpoint_meta(checkpoint_file: Path) -> dict[str, Any] | None:
+    try:
+        key = checkpoint_file.resolve()
+    except OSError:
+        key = checkpoint_file
+    with _checkpoint_meta_lock:
+        hit = _checkpoint_meta_cache.get(key)
+        return dict(hit) if hit is not None else None
+
+
 def save_checkpoint(
     checkpoint_file: Path,
     pages: dict[str, list[dict[str, Any]]],
@@ -618,13 +642,23 @@ def save_checkpoint(
 ) -> bool:
     """Atomically write checkpoint pages + metadata via temp file + os.replace."""
     existing_meta: dict[str, Any] = {}
-    if checkpoint_file.exists():
-        try:
-            prev_data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
-            if isinstance(prev_data, dict) and isinstance(prev_data.get("meta"), dict):
-                existing_meta = prev_data["meta"]
-        except (OSError, json.JSONDecodeError):
-            existing_meta = {}
+    need_existing_meta = (
+        source_dir is None
+        or not isinstance(chapter_name, str)
+        or not chapter_name.strip()
+        or exported_paths is None
+    )
+    if need_existing_meta:
+        cached_meta = _get_cached_checkpoint_meta(checkpoint_file)
+        if cached_meta is not None:
+            existing_meta = cached_meta
+        elif checkpoint_file.exists():
+            try:
+                prev_data = json.loads(checkpoint_file.read_text(encoding="utf-8"))
+                if isinstance(prev_data, dict) and isinstance(prev_data.get("meta"), dict):
+                    existing_meta = prev_data["meta"]
+            except (OSError, json.JSONDecodeError):
+                existing_meta = {}
 
     eff_source_dir = (
         str(source_dir).strip()
@@ -670,10 +704,61 @@ def save_checkpoint(
     }
     try:
         write_text_atomic(checkpoint_file, json.dumps(payload, ensure_ascii=False))
+        _cache_checkpoint_meta(checkpoint_file, payload["meta"])
         return True
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể lưu checkpoint {checkpoint_file.name}: {exc}")
         return False
+
+
+def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
+    """Fast metadata-only summary reader that skips per-item OCR validation."""
+    cp_file = Path(checkpoint_file)
+    if not cp_file.exists():
+        return None
+    try:
+        data = json.loads(cp_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_pages = data.get("pages", {})
+    if not isinstance(raw_pages, dict) or not raw_pages:
+        return None
+    page_count = sum(1 for v in raw_pages.values() if isinstance(v, list))
+    if page_count == 0:
+        return None
+    meta = data.get("meta", {}) if isinstance(data.get("meta"), dict) else {}
+    _cache_checkpoint_meta(cp_file, meta)
+    source_dir = str(meta.get("source_dir", "") or "").strip()
+    chapter_name = str(meta.get("chapter_name", "") or "").strip()
+    raw_exp = meta.get("exported_paths", [])
+    exported_paths = [p.strip() for p in raw_exp if isinstance(p, str) and p.strip()] if isinstance(raw_exp, list) else []
+    updated_at = str(meta.get("updated_at", "") or "").strip()
+    if not updated_at:
+        try:
+            mtime = cp_file.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        updated_at = datetime.fromtimestamp(mtime).isoformat(timespec="seconds") if mtime > 0 else ""
+    has_translation = meta.get("has_translation")
+    if not isinstance(has_translation, bool):
+        has_translation = any(
+            isinstance(item, dict) and isinstance(item.get("vi_text"), str) and item.get("vi_text", "").strip() != ""
+            for items in raw_pages.values()
+            if isinstance(items, list)
+            for item in items
+        )
+    name = chapter_name or (Path(source_dir).name if source_dir else cp_file.stem)
+    return CheckpointSummary(
+        checkpoint_file=cp_file,
+        chapter_name=name,
+        source_dir=source_dir,
+        page_count=page_count,
+        updated_at=updated_at,
+        has_translation=bool(has_translation),
+        exported_paths=exported_paths,
+    )
 
 
 def list_saved_checkpoints(checkpoints_dir: Path) -> list[CheckpointSummary]:
@@ -683,27 +768,14 @@ def list_saved_checkpoints(checkpoints_dir: Path) -> list[CheckpointSummary]:
         return []
     entries: list[tuple[float, str, CheckpointSummary]] = []
     for cp_file in root.glob("*.json"):
-        cp = load_checkpoint(cp_file)
-        if not cp.pages:
+        summary = load_checkpoint_summary(cp_file)
+        if summary is None:
             continue
         try:
             mtime = cp_file.stat().st_mtime
         except OSError:
             mtime = 0.0
-        updated = cp.updated_at or (
-            datetime.fromtimestamp(mtime).isoformat(timespec="seconds") if mtime > 0 else ""
-        )
-        name = cp.chapter_name or (Path(cp.source_dir).name if cp.source_dir else cp_file.stem)
-        summary = CheckpointSummary(
-            checkpoint_file=cp_file,
-            chapter_name=name,
-            source_dir=cp.source_dir,
-            page_count=len(cp.pages),
-            updated_at=updated,
-            has_translation=cp.has_translation,
-            exported_paths=cp.exported_paths,
-        )
-        entries.append((mtime, updated, summary))
+        entries.append((mtime, summary.updated_at, summary))
     entries.sort(key=lambda row: (row[1], row[0]), reverse=True)
     return [row[2] for row in entries]
 

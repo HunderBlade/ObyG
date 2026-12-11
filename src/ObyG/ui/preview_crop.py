@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
 import tkinter as tk
 
 import customtkinter as ctk
@@ -11,7 +13,6 @@ from ObyG.core.image_utils import (
     box_2d_to_display_rect,
     hit_test_box_2d,
     map_canvas_rect_to_image_box,
-    render_boxes_overlay,
 )
 from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.theme import (
@@ -35,6 +36,12 @@ from ObyG.ui.theme import (
 )
 
 OVERLAY_REFRESH_DEBOUNCE_MS = 35
+PREVIEW_SRC_CACHE_MAX = 5
+OVERLAY_TAG = "box_overlay"
+OVERLAY_NORMAL_COLOR = "#22C55E"
+OVERLAY_NORMAL_BADGE = "#16A34A"
+OVERLAY_SELECTED_COLOR = "#3B82F6"
+OVERLAY_SELECTED_BADGE = "#2563EB"
 ZOOM_MIN, ZOOM_MAX = 10, 500
 TILE_PIXELS = 12_000_000      # a page shown larger than this is drawn only around the visible area
 TILE_MARGIN = 0.5             # extra screen widths/heights drawn around the view, so panning stays smooth
@@ -252,8 +259,26 @@ class PreviewCropMixin:
             self.img_canvas.yview_scroll(int(-delta / 20) or (-1 if delta > 0 else 1), "units")
             return "break"
         factor = WHEEL_ZOOM_STEP ** (delta / 120.0)
-        self._zoom_to(self.zoom_percent * factor, anchor_xy=(event.x, event.y), fast=True)
+        base_zoom = self.__dict__.get("_pending_wheel_zoom")
+        if base_zoom is None:
+            base_zoom = self.zoom_percent
+        self._pending_wheel_zoom = max(ZOOM_MIN, min(ZOOM_MAX, base_zoom * factor))
+        self._pending_wheel_anchor = (event.x, event.y)
+        if hasattr(self, "after"):
+            if self.__dict__.get("_wheel_zoom_timer") is None:
+                self._wheel_zoom_timer = self.after(16, self._flush_wheel_zoom)
+        else:
+            self._flush_wheel_zoom()
         return "break"
+
+    def _flush_wheel_zoom(self) -> None:
+        self._wheel_zoom_timer = None
+        target = self.__dict__.get("_pending_wheel_zoom")
+        anchor = self.__dict__.get("_pending_wheel_anchor")
+        self._pending_wheel_zoom = None
+        self._pending_wheel_anchor = None
+        if target is not None:
+            self._zoom_to(target, anchor_xy=anchor, fast=True)
 
     def _on_canvas_pan_start(self, event) -> None:
         self.img_canvas.scan_mark(event.x, event.y)
@@ -277,15 +302,67 @@ class PreviewCropMixin:
         if self.image_files and not self.__dict__.get("is_crop_mode"):
             self.load_preview_image(self.current_img_index)
 
+    def _get_preview_src_cache(self) -> tuple[OrderedDict, threading.Lock]:
+        cache = self.__dict__.get("_preview_src_cache")
+        lock = self.__dict__.get("_preview_src_lock")
+        if cache is None or lock is None:
+            cache = OrderedDict()
+            lock = threading.Lock()
+            self._preview_src_cache = cache
+            self._preview_src_lock = lock
+        return cache, lock
+
+    def _clear_preview_src_cache(self) -> None:
+        cache = self.__dict__.get("_preview_src_cache")
+        lock = self.__dict__.get("_preview_src_lock")
+        if cache is not None and lock is not None:
+            with lock:
+                cache.clear()
+        self._preview_src = None
+
     def _load_preview_source(self, img_path) -> Image.Image:
-        """Return the EXIF-rotated RGB page, cached so zooming does not re-read the file."""
-        cached = self.__dict__.get("_preview_src")
-        if cached is not None and cached[0] == img_path:
-            return cached[1]
+        """Return the EXIF-rotated RGB page using a bounded 5-page LRU cache."""
+        cache, lock = self._get_preview_src_cache()
+        with lock:
+            hit = cache.get(img_path)
+            if hit is not None:
+                cache.move_to_end(img_path)
+                self._preview_src = (img_path, hit)
+                return hit
         with Image.open(img_path) as raw:
             src = ImageOps.exif_transpose(raw).convert("RGB")
+        with lock:
+            cache[img_path] = src
+            cache.move_to_end(img_path)
+            while len(cache) > PREVIEW_SRC_CACHE_MAX:
+                cache.popitem(last=False)
         self._preview_src = (img_path, src)
         return src
+
+    def _prefetch_adjacent_page(self, index: int) -> None:
+        files = self.__dict__.get("image_files") or []
+        next_idx = index + 1
+        if not (0 <= next_idx < len(files)):
+            return
+        next_path = files[next_idx]
+        cache, lock = self._get_preview_src_cache()
+        with lock:
+            if next_path in cache:
+                return
+        if self.__dict__.get("_prefetch_inflight") == next_path:
+            return
+        self._prefetch_inflight = next_path
+
+        def _worker() -> None:
+            try:
+                self._load_preview_source(next_path)
+            except OSError:
+                pass
+            finally:
+                if self.__dict__.get("_prefetch_inflight") == next_path:
+                    self._prefetch_inflight = None
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # ---------------------------------------------------------
     # Very large zoom: only the part around the view is drawn
@@ -330,9 +407,11 @@ class PreviewCropMixin:
         self.current_tk_img = ImageTk.PhotoImage(self._preview_base_pil)
         canvas.coords(self._preview_canvas_img_id, off_x + x1, off_y + y1)
         canvas.itemconfigure(self._preview_canvas_img_id, image=self.current_tk_img)
-        self._overlay_render_key = None
         if self.__dict__.get("is_edit_mode"):
-            self.refresh_preview_overlay(scroll_to_selected=False)
+            try:
+                canvas.tag_raise(OVERLAY_TAG)
+            except (tk.TclError, AttributeError):
+                pass
         if resample != Image.Resampling.LANCZOS and hasattr(self, "after"):
             self._tile_smooth_timer = self.after(
                 SMOOTH_RERENDER_MS, lambda: self._render_tile(Image.Resampling.LANCZOS)
@@ -373,17 +452,34 @@ class PreviewCropMixin:
     def _follow_processing(self, index: int) -> None:
         if not self._pages_locked() or not (0 <= index < len(self.image_files)):
             return
+        self._pending_follow_index = index
+        if self.__dict__.get("_follow_timer") is None and hasattr(self, "after"):
+            self._follow_timer = self.after(80, self._flush_follow_processing)
+        elif not hasattr(self, "after"):
+            self._flush_follow_processing()
+
+    def _flush_follow_processing(self) -> None:
+        self._follow_timer = None
+        if not self._pages_locked():
+            return
+        index = self.__dict__.get("_pending_follow_index")
+        if index is None or not (0 <= index < len(self.image_files)):
+            return
         self.current_img_index = index
         self.load_preview_image(index)
 
     def load_preview_image(self, index, fast: bool = False, place_view=None):
         """Show page index. place_view() scrolls to the part wanted once the page has its size; a very large
         page is drawn only after that, so the screen is never painted with the wrong part (a blank flash)."""
+        skip_table_sync = bool(self.__dict__.pop("_skip_next_table_sync", False))
         if not self.image_files:
             return
         self._cancel_overlay_debounce()
         self._cancel_tile_smooth_timer()
         self._overlay_render_key = None
+        self._overlay_boxes_key = None
+        self._overlay_active_idx = -1
+        self._overlay_canvas_items = {}
         img_path = self.image_files[index]
         self.lbl_page.configure(text=f"{index + 1} / {len(self.image_files)}  ▾")
 
@@ -445,8 +541,10 @@ class PreviewCropMixin:
         self._clear_pending_crop_ui()
 
         self._sync_page_nav(index)
+        if not fast:
+            self._prefetch_adjacent_page(index)
 
-        if self.is_edit_mode:
+        if self.is_edit_mode and not skip_table_sync:
             if not self.edit_rows:
                 self.populate_edit_table(index)
             else:
@@ -488,29 +586,23 @@ class PreviewCropMixin:
 
     def _compute_overlay_render_key(
         self,
-        base_pil: Image.Image,
+        displayed_size: tuple[int, int] | None,
+        offset: tuple[float, float],
         items: list[dict],
-        selected_index: int,
         show_overlay: bool,
     ):
-        if not show_overlay or not items:
-            return (id(base_pil), False, -1, ())
+        if not show_overlay or not items or not displayed_size:
+            return (False, None, (0.0, 0.0), ())
         box_entries = tuple(
             (idx, item.get("id", idx + 1), tuple(item["box_2d"]))
             for idx, item in enumerate(items)
             if item.get("box_2d") is not None
         )
-        active_idx = (
-            selected_index
-            if 0 <= selected_index < len(items) and items[selected_index].get("box_2d") is not None
-            else -1
-        )
-        return (id(base_pil), True, active_idx, box_entries)
+        return (True, tuple(displayed_size), tuple(offset), box_entries)
 
     def _schedule_preview_overlay_refresh(self, scroll_to_selected: bool = False) -> None:
         if (
-            self.__dict__.get("_preview_base_pil") is None
-            or self.__dict__.get("_preview_canvas_img_id") is None
+            self.__dict__.get("_preview_canvas_img_id") is None
             or "img_canvas" not in self.__dict__
         ):
             return
@@ -523,37 +615,103 @@ class PreviewCropMixin:
         else:
             self.refresh_preview_overlay(scroll_to_selected=scroll_to_selected)
 
+    def _apply_overlay_item_style(self, item_ids: tuple[int, int, int], selected: bool) -> None:
+        canvas = self.img_canvas
+        rect_id, badge_bg_id, badge_txt_id = item_ids
+        outline = OVERLAY_SELECTED_COLOR if selected else OVERLAY_NORMAL_COLOR
+        badge = OVERLAY_SELECTED_BADGE if selected else OVERLAY_NORMAL_BADGE
+        width = 3 if selected else 2
+        canvas.itemconfigure(rect_id, outline=outline, width=width)
+        canvas.itemconfigure(badge_bg_id, fill=badge, outline=badge)
+        if selected:
+            canvas.tag_raise(rect_id)
+            canvas.tag_raise(badge_bg_id)
+            canvas.tag_raise(badge_txt_id)
+
     def refresh_preview_overlay(self, scroll_to_selected: bool = False) -> None:
         self._cancel_overlay_debounce()
-        base_pil = self.__dict__.get("_preview_base_pil")
+        canvas = self.__dict__.get("img_canvas")
         canvas_img_id = self.__dict__.get("_preview_canvas_img_id")
-        if base_pil is None or canvas_img_id is None or "img_canvas" not in self.__dict__:
+        if canvas is None or canvas_img_id is None:
             return
 
+        meta = getattr(self, "preview_meta", {}) or {}
+        displayed_size = meta.get("displayed_size")
+        offset = meta.get("offset", (0.0, 0.0))
         items = getattr(self, "ocr_results", {}).get(getattr(self, "current_img_index", 0), [])
         sel_idx = getattr(self, "selected_row_index", -1)
         show_overlay = bool(getattr(self, "is_edit_mode", False)) and bool(getattr(self, "show_box_overlay", True))
+        active_idx = (
+            sel_idx
+            if show_overlay and 0 <= sel_idx < len(items) and items[sel_idx].get("box_2d") is not None
+            else -1
+        )
 
-        render_key = self._compute_overlay_render_key(base_pil, items, sel_idx, show_overlay)
-        if render_key != self.__dict__.get("_overlay_render_key"):
-            if show_overlay and items:
-                tile = self.__dict__.get("_tile")
-                if tile is None:
-                    rendered = render_boxes_overlay(base_pil, items, selected_index=sel_idx)
-                else:
-                    rendered = render_boxes_overlay(
-                        base_pil, items, selected_index=sel_idx,
-                        displayed_size=self.preview_meta["displayed_size"], offset=(-tile[0], -tile[1]),
-                    )
-            else:
-                rendered = base_pil
+        boxes_key = self._compute_overlay_render_key(displayed_size, offset, items, show_overlay)
+        prev_key = self.__dict__.get("_overlay_boxes_key")
+        prev_active = self.__dict__.get("_overlay_active_idx", -1)
+        canvas_items: dict[int, tuple[int, int, int]] = self.__dict__.get("_overlay_canvas_items") or {}
 
+        if boxes_key != prev_key:
             try:
-                self.current_tk_img = ImageTk.PhotoImage(rendered)
-                self.img_canvas.itemconfigure(canvas_img_id, image=self.current_tk_img)
-                self._overlay_render_key = render_key
+                canvas.delete(OVERLAY_TAG)
             except (tk.TclError, AttributeError):
                 return
+            canvas_items = {}
+            if boxes_key[0] and displayed_size:
+                off_x, off_y = offset
+                disp_w, disp_h = displayed_size
+                for idx, item in enumerate(items):
+                    box_2d = item.get("box_2d")
+                    if box_2d is None:
+                        continue
+                    rect = box_2d_to_display_rect(box_2d, (disp_w, disp_h), offset=(off_x, off_y))
+                    if rect is None:
+                        continue
+                    x1, y1, x2, y2 = rect
+                    selected = idx == active_idx
+                    outline = OVERLAY_SELECTED_COLOR if selected else OVERLAY_NORMAL_COLOR
+                    badge = OVERLAY_SELECTED_BADGE if selected else OVERLAY_NORMAL_BADGE
+                    width = 3 if selected else 2
+                    rect_id = canvas.create_rectangle(
+                        x1, y1, x2, y2,
+                        outline=outline,
+                        width=width,
+                        tags=(OVERLAY_TAG, f"box_rect_{idx}"),
+                    )
+                    label_text = str(item.get("id", idx + 1))
+                    badge_w = max(16, len(label_text) * 7 + 8)
+                    badge_h = 16
+                    bx1 = max(off_x, min(off_x + disp_w - badge_w, x1))
+                    by1 = y1 - badge_h if (y1 - badge_h) >= off_y else y1
+                    badge_bg_id = canvas.create_rectangle(
+                        bx1, by1, bx1 + badge_w, by1 + badge_h,
+                        fill=badge,
+                        outline=badge,
+                        tags=(OVERLAY_TAG, f"box_badge_{idx}"),
+                    )
+                    badge_txt_id = canvas.create_text(
+                        bx1 + badge_w / 2.0, by1 + badge_h / 2.0,
+                        text=label_text,
+                        fill="#FFFFFF",
+                        font=(FONT_FAMILY_UI, 9, "bold"),
+                        tags=(OVERLAY_TAG, f"box_label_{idx}"),
+                    )
+                    canvas_items[idx] = (rect_id, badge_bg_id, badge_txt_id)
+                if active_idx in canvas_items:
+                    self._apply_overlay_item_style(canvas_items[active_idx], selected=True)
+            self._overlay_canvas_items = canvas_items
+            self._overlay_boxes_key = boxes_key
+            self._overlay_active_idx = active_idx
+        elif active_idx != prev_active:
+            try:
+                if prev_active in canvas_items:
+                    self._apply_overlay_item_style(canvas_items[prev_active], selected=False)
+                if active_idx in canvas_items:
+                    self._apply_overlay_item_style(canvas_items[active_idx], selected=True)
+            except (tk.TclError, AttributeError):
+                return
+            self._overlay_active_idx = active_idx
 
         if scroll_to_selected and show_overlay and 0 <= sel_idx < len(items):
             self._scroll_preview_to_box(items[sel_idx].get("box_2d"))
@@ -672,7 +830,10 @@ class PreviewCropMixin:
             self.save_current_edit_text()
         self.current_img_index = index
         self.manual_zoom = False
+        if self.is_edit_mode:
+            self._skip_next_table_sync = True
         self.load_preview_image(self.current_img_index)
+        self.__dict__.pop("_skip_next_table_sync", None)
         if self.is_edit_mode:
             self.populate_edit_table(self.current_img_index)
 
