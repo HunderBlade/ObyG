@@ -136,6 +136,16 @@ class TestLocalServerApi(unittest.TestCase):
         finally:
             self.state.unsubscribe(sub_q)
 
+    def test_desktop_module_imports_and_jsbridge_init(self) -> None:
+        from ObyG.desktop import JsBridge
+
+        bridge = JsBridge(self.state)
+        self.assertEqual(bridge.pick_folder(), [])
+        self.assertEqual(bridge.pick_images(), [])
+        self.assertEqual(bridge.pick_open_txt(), "")
+        self.assertEqual(bridge.pick_save_txt(), "")
+        self.assertEqual(bridge.pick_context_file(), {"name": "", "content": ""})
+
 
 if __name__ == "__main__":
     unittest.main()

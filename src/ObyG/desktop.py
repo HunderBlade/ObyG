@@ -8,8 +8,15 @@ import sys
 import webview
 from webview.dom import DOMEventHandler
 
-from ObyG.core.image_utils import IMAGE_EXTENSIONS
+from ObyG.core.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
 from ObyG.server import ObyGLocalServer, ServerAppState
+
+
+def _dialog_kind(name: str):
+    file_dialog = getattr(webview, "FileDialog", None)
+    if file_dialog is not None and hasattr(file_dialog, name):
+        return getattr(file_dialog, name)
+    return getattr(webview, f"{name}_DIALOG")
 
 
 class JsBridge:
@@ -25,7 +32,7 @@ class JsBridge:
     def pick_folder(self) -> list[str]:
         if self._window is None:
             return []
-        res = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        res = self._window.create_file_dialog(_dialog_kind("FOLDER"))
         return list(res) if res else []
 
     def pick_images(self) -> list[str]:
@@ -33,7 +40,7 @@ class JsBridge:
             return []
         exts = ";".join(f"*{ext}" for ext in sorted(IMAGE_EXTENSIONS))
         res = self._window.create_file_dialog(
-            webview.OPEN_DIALOG,
+            _dialog_kind("OPEN"),
             allow_multiple=True,
             file_types=(f"Images ({exts})", "All files (*.*)"),
         )
@@ -43,7 +50,7 @@ class JsBridge:
         if self._window is None:
             return ""
         res = self._window.create_file_dialog(
-            webview.OPEN_DIALOG,
+            _dialog_kind("OPEN"),
             allow_multiple=False,
             file_types=("Text files (*.txt)", "All files (*.*)"),
         )
@@ -53,7 +60,7 @@ class JsBridge:
         if self._window is None:
             return ""
         res = self._window.create_file_dialog(
-            webview.SAVE_DIALOG,
+            _dialog_kind("SAVE"),
             save_filename=default_name,
             file_types=("Text files (*.txt)",),
         )
@@ -65,7 +72,7 @@ class JsBridge:
         if self._window is None:
             return {"name": "", "content": ""}
         res = self._window.create_file_dialog(
-            webview.OPEN_DIALOG,
+            _dialog_kind("OPEN"),
             allow_multiple=False,
             file_types=("Text files (*.txt;*.md)", "All files (*.*)"),
         )
