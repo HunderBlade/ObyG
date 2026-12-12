@@ -1,0 +1,126 @@
+"""Unit tests for the local ONNX comic/manga text & bubble detector."""
+
+from __future__ import annotations
+
+import numpy as np
+from PIL import Image
+
+from ObyG.core.onnx_detector import (
+    DetectedBox,
+    letterbox_image,
+    merge_and_group_detections,
+    nms_boxes,
+    pad_box_for_furigana,
+    postprocess_rtdetr,
+    postprocess_yolo11,
+    sort_boxes_reading_order,
+    unletterbox_boxes,
+)
+
+
+def test_letterbox_and_unletterbox_round_trip() -> None:
+    img = Image.new("RGB", (800, 1200), (255, 255, 255))
+    tensor, ratio, pad = letterbox_image(img, target_size=1024)
+    assert tensor.shape == (1, 3, 1024, 1024)
+    assert tensor.dtype == np.float32
+    assert 0.0 <= float(tensor.min()) <= float(tensor.max()) <= 1.0
+
+    # Original box [100, 200, 300, 600] -> forward -> unletterbox
+    orig = np.array([[100.0, 200.0, 300.0, 600.0]], dtype=np.float32)
+    px, py = pad
+    scaled = np.array(
+        [[orig[0, 0] * ratio + px, orig[0, 1] * ratio + py, orig[0, 2] * ratio + px, orig[0, 3] * ratio + py]],
+        dtype=np.float32,
+    )
+    recovered = unletterbox_boxes(scaled, ratio, pad, (800, 1200))
+    assert np.allclose(recovered, orig, atol=1.0)
+
+
+def test_nms_boxes_suppresses_overlapping() -> None:
+    boxes = np.array(
+        [
+            [10.0, 10.0, 100.0, 100.0],
+            [14.0, 12.0, 102.0, 98.0],  # high IoU with 0
+            [200.0, 200.0, 260.0, 280.0],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.9, 0.7, 0.8], dtype=np.float32)
+    keep = nms_boxes(boxes, scores, iou_threshold=0.5)
+    assert keep == [0, 2]
+
+
+def test_postprocess_rtdetr_splits_classes_and_filters_conf() -> None:
+    labels = np.array([[0, 1, 2, 1]], dtype=np.int64)
+    boxes = np.array(
+        [
+            [[10, 10, 200, 300], [30, 30, 120, 250], [400, 50, 480, 220], [500, 500, 550, 550]],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([[0.85, 0.90, 0.75, 0.20]], dtype=np.float32)
+
+    bubbles, texts = postprocess_rtdetr(labels, boxes, scores, conf_threshold=0.4)
+    assert len(bubbles) == 1
+    assert bubbles[0][:4] == (10.0, 10.0, 200.0, 300.0)
+    assert len(texts) == 2
+    assert texts[0].kind == "text_bubble"
+    assert texts[1].kind == "text_free"
+
+
+def test_postprocess_yolo11_parses_1x5xN() -> None:
+    # Two candidates: one high-conf at center (512, 512) size 100x200, one low-conf
+    out = np.zeros((1, 5, 3), dtype=np.float32)
+    out[0, :, 0] = [512.0, 512.0, 100.0, 200.0, 0.88]
+    out[0, :, 1] = [515.0, 512.0, 98.0, 198.0, 0.65]  # overlaps 0
+    out[0, :, 2] = [100.0, 100.0, 50.0, 50.0, 0.15]  # below threshold
+
+    dets = postprocess_yolo11(out, ratio=1.0, pad=(0.0, 0.0), orig_size=(1024, 1024), conf_threshold=0.35)
+    assert len(dets) == 1
+    d = dets[0]
+    assert d.kind == "text_yolo"
+    assert abs(d.x1 - 462.0) < 1e-3
+    assert abs(d.y1 - 412.0) < 1e-3
+    assert abs(d.x2 - 562.0) < 1e-3
+    assert abs(d.y2 - 612.0) < 1e-3
+
+
+def test_merge_and_group_detections_merges_nms_and_assigns_bubbles() -> None:
+    bubbles = [(50.0, 50.0, 300.0, 400.0, 0.9)]
+    rtdetr_texts = [
+        DetectedBox(80.0, 90.0, 160.0, 320.0, 0.85, "text_bubble"),
+        DetectedBox(500.0, 100.0, 580.0, 300.0, 0.80, "text_free"),
+    ]
+    yolo_texts = [
+        DetectedBox(82.0, 92.0, 158.0, 318.0, 0.92, "text_yolo"),  # overlaps first -> wins NMS
+        DetectedBox(200.0, 100.0, 260.0, 300.0, 0.78, "text_yolo"),  # inside same bubble
+    ]
+    merged = merge_and_group_detections(bubbles, rtdetr_texts, yolo_texts, page_w=800, page_h=1200)
+    assert len(merged) == 3
+    in_bubble = [b for b in merged if b.bubble_box is not None]
+    assert len(in_bubble) == 2
+    assert all(b.bubble_box == (50.0, 50.0, 300.0, 400.0) for b in in_bubble)
+
+
+def test_pad_box_for_furigana_clamps_to_bubble_and_page() -> None:
+    padded = pad_box_for_furigana(
+        (100.0, 100.0, 200.0, 300.0),
+        page_w=800,
+        page_h=1200,
+        bubble_box=(90.0, 80.0, 210.0, 320.0),
+    )
+    assert padded[0] >= 90.0
+    assert padded[1] >= 80.0
+    assert padded[2] <= 210.0
+    assert padded[3] <= 320.0
+    assert padded[2] - padded[0] > 100.0
+
+
+def test_sort_boxes_reading_order_manga_right_to_left_top_to_bottom() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    left_box = DetectedBox(100.0, 100.0, 200.0, 300.0, 0.9, "text_bubble")
+    right_box = DetectedBox(550.0, 120.0, 650.0, 320.0, 0.9, "text_bubble")
+    lower_box = DetectedBox(550.0, 700.0, 650.0, 900.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([left_box, lower_box, right_box], gray)
+    assert ordered == [right_box, left_box, lower_box]

@@ -100,7 +100,7 @@ from ObyG.core.prompts import (
     parse_ocr_response_items,
     parse_ocr_response_texts,
 )
-from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
+from ObyG.core.local_ocr_pipeline import build_local_ocr_request, local_detector_supported, save_raw_response
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.translation_policy import resolve_translation_policy
 from ObyG.core.translator import translate_chapter
@@ -574,20 +574,20 @@ class ServerAppState:
         from google.genai import types
         from ObyG.core.prompts import OcrBoxItem
 
-        if marks_supported(cfg.prompt_mode):
-            request = build_request(
+        if local_detector_supported(cfg.prompt_mode):
+            request = build_local_ocr_request(
                 image_path,
                 OCR_TARGET_SIZE,
                 furigana=True,
                 include_sfx=is_sfx_prompt_mode(cfg.prompt_mode),
             )
             if request is not None:
-                def _parse_marked(text: str):
+                def _parse_local(text: str):
                     save_raw_response(self._checkpoints_dir.parent / "debug", image_path, text)
                     items, has_invalid = request.parse(text)
                     return self._build_edit_items_from_parsed(items), has_invalid
 
-                return request.contents, request.schema, _parse_marked
+                return request.contents, request.schema, _parse_local
 
         img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
         image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
@@ -597,7 +597,7 @@ class ServerAppState:
             return self._build_edit_items_from_parsed(items, image_path), has_invalid
 
         plain_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=False)
-        if marks_supported(cfg.prompt_mode):
+        if local_detector_supported(cfg.prompt_mode):
             plain_prompt += REGION_RUBY_PROMPT
         return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
 

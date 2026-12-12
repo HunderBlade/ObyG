@@ -29,7 +29,6 @@ from ObyG.core.prompts import (
     get_ocr_prompt,
     parse_ocr_response_texts,
 )
-from ObyG.core import set_of_mark, som_types
 
 
 class TestConfigPersistence(unittest.TestCase):
@@ -362,13 +361,6 @@ class TestOcrBatchRunner(unittest.TestCase):
             with Image.open(io.BytesIO(out_bytes)) as prepared:
                 self.assertEqual(prepared.size, (200, 400))
 
-            req = set_of_mark.build_request(img_path, target_size=900)
-            if req is not None:
-                clean_part = req.contents[1]
-                clean_bytes = clean_part.inline_data.data
-                with Image.open(io.BytesIO(clean_bytes)) as som_clean:
-                    self.assertEqual(som_clean.size, (200, 400))
-
     def test_is_fatal_api_error_ignores_incidental_numbers_in_transient_messages(self) -> None:
         self.assertFalse(is_fatal_api_error(RuntimeError("Request timed out after 400ms")))
         self.assertFalse(is_fatal_api_error(RuntimeError("503 Service Unavailable (req-404)")))
@@ -390,10 +382,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIn("400", format_friendly_api_error(RuntimeError("HTTP 400 Bad Request")))
         self.assertIn("404", format_friendly_api_error(RuntimeError("HTTP 404 Not Found")))
         self.assertIn("401/403", format_friendly_api_error(RuntimeError("HTTP 403 Forbidden")))
-
-    def test_som_types_consolidates_dot_regex_without_any_dots(self) -> None:
-        self.assertTrue(hasattr(som_types, "_HAS_DOTS"))
-        self.assertFalse(hasattr(som_types, "_ANY_DOTS"))
 
 
 if __name__ == "__main__":

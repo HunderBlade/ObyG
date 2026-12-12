@@ -212,6 +212,22 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 """
 
 
+CROP_OCR_PROMPT = r"""
+Task: Read the Japanese manga text in each numbered crop image (1..N) in order.
+- Each crop is preceded by its numeric label `[Crop #id]`.
+- Return one JSON object per crop: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
+- Read vertical Japanese columns right-to-left, top-to-bottom within each crop; join wrapped lines into a single string with no internal newlines.
+- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate or invent text.
+- If a crop contains only blank space, artwork, or unreadable noise, return `"text": ""`.
+- FURIGANA: put small printed phonetic readings into `ruby` (`{"base": "漢字", "reading": "かんじ"}`) only when actually printed beside the characters; never guess from memory. Keep `text` free of furigana.
+"""
+
+
+CROP_OCR_SFX_ADDON = r"""
+- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` and transcribe its exact kana/characters in `text` (without `[SFX]` prefix).
+"""
+
+
 PROMPT_JP_SFX = r"""
 Task: Extract 100% of readable story text AND hand-drawn sound effects (SFX / onomatopoeia / drawn screams) from this manga page in strict Japanese manga reading order.
 
@@ -278,6 +294,7 @@ _LAZY_EXPORTS = frozenset({
     "RubyPair",
     "SomRubyOcrItem",
     "MultiRegionCropEntry",
+    "CropOcrItem",
     "SAFETY_SETTINGS",
 })
 
@@ -331,6 +348,14 @@ def __getattr__(name: str) -> Any:
             region_index: int
             texts: list[str]
 
+        class CropOcrItem(BaseModel):
+            """OCR result for a single numbered crop image produced by the local ONNX detector."""
+
+            id: int
+            text: str
+            ruby: list[RubyPair] = []
+            is_sfx: bool = False
+
         safety_settings = [
             types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
             types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
@@ -343,6 +368,7 @@ def __getattr__(name: str) -> Any:
         g["RubyPair"] = RubyPair
         g["SomRubyOcrItem"] = SomRubyOcrItem
         g["MultiRegionCropEntry"] = MultiRegionCropEntry
+        g["CropOcrItem"] = CropOcrItem
         g["SAFETY_SETTINGS"] = safety_settings
         return g[name]
 

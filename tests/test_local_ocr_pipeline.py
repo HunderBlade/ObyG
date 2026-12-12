@@ -1,0 +1,83 @@
+"""Tests for the local ONNX crop-based OCR pipeline."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+
+from ObyG.core.config import PROMPT_MODE_MANGA_JP_EN, PROMPT_MODE_MANGA_JP_SFX, PROMPT_MODE_MANGA_VI
+from ObyG.core.local_ocr_pipeline import (
+    LocalOcrRequest,
+    build_local_ocr_request,
+    local_detector_supported,
+)
+from ObyG.core.onnx_detector import DetectedBox
+
+
+def test_local_detector_supported_modes() -> None:
+    with patch("ObyG.core.local_ocr_pipeline.onnx_detector_available", return_value=True):
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is True
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_SFX) is True
+        assert local_detector_supported(PROMPT_MODE_MANGA_VI) is False
+
+    with patch("ObyG.core.local_ocr_pipeline.onnx_detector_available", return_value=False):
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is False
+
+
+def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> None:
+    img_path = tmp_path / "blank.png"
+    Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
+
+    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=[]):
+        req = build_local_ocr_request(img_path, target_size=900)
+    assert req is None
+
+
+def test_build_local_ocr_request_crops_and_parses_with_ruby_and_sfx(tmp_path: Path) -> None:
+    img_path = tmp_path / "page.png"
+    Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
+
+    detected = [
+        DetectedBox(500.0, 100.0, 700.0, 400.0, 0.92, "text_bubble", bubble_box=(480.0, 80.0, 720.0, 420.0)),
+        DetectedBox(100.0, 600.0, 300.0, 800.0, 0.85, "text_free", bubble_box=None),
+    ]
+
+    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=True)
+
+    assert isinstance(req, LocalOcrRequest)
+    assert len(req.boxes) == 2
+    assert len(req.contents) == 5  # [label1, img1, label2, img2, prompt]
+
+    raw_response = json.dumps(
+        [
+            {
+                "id": 1,
+                "text": "漢字だ",
+                "ruby": [{"base": "漢字", "reading": "かんじ"}],
+                "is_sfx": False,
+            },
+            {
+                "id": 2,
+                "text": "ドゴォォ",
+                "ruby": [],
+                "is_sfx": True,
+            },
+            {
+                "id": 3,  # out-of-range id should be ignored
+                "text": "ノイズ",
+                "ruby": [],
+                "is_sfx": False,
+            },
+        ]
+    )
+    items, has_invalid = req.parse(raw_response)
+    assert has_invalid is False
+    assert len(items) == 2
+    assert items[0]["text"] == "漢字《かんじ》だ"
+    assert items[0]["box_2d"] == [100, 500, 400, 700]
+    assert items[1]["text"] == "[SFX] ドゴォォ"
+    assert items[1]["box_2d"] == [600, 100, 800, 300]
