@@ -39,6 +39,7 @@ from ObyG.core.config import (
     load_config,
     mask_api_key,
     normalize_api_mode,
+    normalize_bilingual_export_mode,
     normalize_edit_split_ratio,
     normalize_editor_font_px,
     normalize_editor_text_size,
@@ -61,8 +62,10 @@ from ObyG.core.editor_state import (
 from ObyG.core.export import (
     build_default_export_path,
     derive_bilingual_export_paths,
+    derive_interleaved_export_path,
     folder_export_path,
     format_chapter_export_text,
+    format_chapter_interleaved_export_text,
     has_any_translation,
 )
 from ObyG.core.furigana import PageRuby, parse_segments, strip_ruby
@@ -261,6 +264,11 @@ class ServerAppState:
             "editor_text_size": cfg.editor_text_size,
             "editor_font_px": cfg.editor_font_px,
             "export_furigana": bool(cfg.export_furigana),
+            "bilingual_export_mode": cfg.bilingual_export_mode,
+            "export_jp_prefix": cfg.export_jp_prefix,
+            "export_vi_prefix": cfg.export_vi_prefix,
+            "export_pair_separator": cfg.export_pair_separator,
+            "export_include_line_numbers": bool(cfg.export_include_line_numbers),
             "theme": cfg.theme,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
@@ -357,6 +365,21 @@ class ServerAppState:
                 editor_text_size=normalize_editor_text_size(patch.get("editor_text_size", cfg.editor_text_size)),
                 editor_font_px=normalize_editor_font_px(patch.get("editor_font_px", cfg.editor_font_px)),
                 export_furigana=bool(patch.get("export_furigana", cfg.export_furigana)),
+                bilingual_export_mode=normalize_bilingual_export_mode(
+                    patch.get("bilingual_export_mode", cfg.bilingual_export_mode)
+                ),
+                export_jp_prefix=str(patch.get("export_jp_prefix", cfg.export_jp_prefix))
+                if patch.get("export_jp_prefix") is not None
+                else cfg.export_jp_prefix,
+                export_vi_prefix=str(patch.get("export_vi_prefix", cfg.export_vi_prefix))
+                if patch.get("export_vi_prefix") is not None
+                else cfg.export_vi_prefix,
+                export_pair_separator=str(patch.get("export_pair_separator", cfg.export_pair_separator))
+                if patch.get("export_pair_separator") is not None
+                else cfg.export_pair_separator,
+                export_include_line_numbers=bool(
+                    patch.get("export_include_line_numbers", cfg.export_include_line_numbers)
+                ),
                 theme=normalize_theme(patch.get("theme", cfg.theme)),
                 edit_split_ratio=normalize_edit_split_ratio(patch.get("edit_split_ratio", cfg.edit_split_ratio)),
             )
@@ -1174,6 +1197,11 @@ class ServerAppState:
         with self._lock:
             files = list(self.image_files)
             export_furi = bool(self._config.export_furigana)
+            bilingual_mode = normalize_bilingual_export_mode(self._config.bilingual_export_mode)
+            jp_prefix = self._config.export_jp_prefix
+            vi_prefix = self._config.export_vi_prefix
+            pair_sep = self._config.export_pair_separator
+            include_nums = bool(self._config.export_include_line_numbers)
             results = {
                 idx: (
                     self._with_furigana(idx, copy.deepcopy(items))
@@ -1186,11 +1214,24 @@ class ServerAppState:
         jp_text = format_chapter_export_text(files, results, field="text")
         written: list[str] = []
         if has_trans:
-            jp_path, vi_path = derive_bilingual_export_paths(dest)
-            vi_text = format_chapter_export_text(files, results, field="vi_text")
-            write_text_atomic(jp_path, jp_text)
-            write_text_atomic(vi_path, vi_text)
-            written = [str(jp_path), str(vi_path)]
+            if bilingual_mode in ("separate", "all"):
+                jp_path, vi_path = derive_bilingual_export_paths(dest)
+                vi_text = format_chapter_export_text(files, results, field="vi_text")
+                write_text_atomic(jp_path, jp_text)
+                write_text_atomic(vi_path, vi_text)
+                written.extend([str(jp_path), str(vi_path)])
+            if bilingual_mode in ("interleaved", "all"):
+                bi_path = derive_interleaved_export_path(dest)
+                bi_text = format_chapter_interleaved_export_text(
+                    files,
+                    results,
+                    jp_prefix=jp_prefix,
+                    vi_prefix=vi_prefix,
+                    pair_separator=pair_sep,
+                    include_line_numbers=include_nums,
+                )
+                write_text_atomic(bi_path, bi_text)
+                written.append(str(bi_path))
         else:
             write_text_atomic(dest, jp_text)
             written = [str(dest)]

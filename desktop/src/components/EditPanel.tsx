@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Settings,
   Trash2,
   Undo2,
   X,
@@ -111,6 +112,7 @@ interface Props {
   onSaveDraft: () => void;
   onSaveAndClose: () => void;
   onCancelEdit: () => void;
+  onOpenExportSettings: () => void;
 }
 
 export function EditPanel({
@@ -142,6 +144,7 @@ export function EditPanel({
   onSaveDraft,
   onSaveAndClose,
   onCancelEdit,
+  onOpenExportSettings,
 }: Props) {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
@@ -472,6 +475,16 @@ export function EditPanel({
                 : "Chưa xuất .txt"}
             </span>
           )}
+          <button
+            type="button"
+            onClick={onOpenExportSettings}
+            disabled={isBusy}
+            className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
+            style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+            title="Cài đặt xuất file so le / typeset"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             onClick={async () => {

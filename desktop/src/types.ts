@@ -1,6 +1,7 @@
 export type ThemeMode = "light" | "dark";
 export type EditorTextSize = "small" | "medium" | "large";
 export type TranslationViewMode = "toggle" | "split3" | "interleaved";
+export type BilingualExportMode = "separate" | "interleaved" | "all";
 
 export type WorkspacePhase = "empty" | "ready" | "editing";
 export type JobKind =
@@ -66,6 +67,11 @@ export interface AppConfig {
   editor_text_size: EditorTextSize;
   editor_font_px: number;
   export_furigana?: boolean;
+  bilingual_export_mode?: BilingualExportMode;
+  export_jp_prefix?: string;
+  export_vi_prefix?: string;
+  export_pair_separator?: string;
+  export_include_line_numbers?: boolean;
   theme: ThemeMode;
   edit_split_ratio: number;
 }

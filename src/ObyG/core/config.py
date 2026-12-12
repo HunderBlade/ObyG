@@ -71,6 +71,18 @@ TRANSLATION_VIEW_MODES = (
     TRANSLATION_VIEW_INTERLEAVED,
 )
 DEFAULT_TRANSLATION_VIEW_MODE = TRANSLATION_VIEW_TOGGLE
+EXPORT_BILINGUAL_SEPARATE = "separate"
+EXPORT_BILINGUAL_INTERLEAVED = "interleaved"
+EXPORT_BILINGUAL_ALL = "all"
+EXPORT_BILINGUAL_MODES = (
+    EXPORT_BILINGUAL_SEPARATE,
+    EXPORT_BILINGUAL_INTERLEAVED,
+    EXPORT_BILINGUAL_ALL,
+)
+DEFAULT_BILINGUAL_EXPORT_MODE = EXPORT_BILINGUAL_ALL
+DEFAULT_EXPORT_JP_PREFIX = "// "
+DEFAULT_EXPORT_VI_PREFIX = ""
+DEFAULT_EXPORT_PAIR_SEPARATOR = "blank"
 TRANSLATION_VIEW_LABELS = {
     TRANSLATION_VIEW_TOGGLE: "Đổi JP/VI",
     TRANSLATION_VIEW_SPLIT3: "3 cột",
@@ -172,6 +184,11 @@ class AppConfig:
     ocr_api_keys: tuple[str, ...] = ()
     editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
     editor_font_px: int = DEFAULT_EDITOR_FONT_PX
+    bilingual_export_mode: str = DEFAULT_BILINGUAL_EXPORT_MODE
+    export_jp_prefix: str = DEFAULT_EXPORT_JP_PREFIX
+    export_vi_prefix: str = DEFAULT_EXPORT_VI_PREFIX
+    export_pair_separator: str = DEFAULT_EXPORT_PAIR_SEPARATOR
+    export_include_line_numbers: bool = False
 
 
 @dataclass(frozen=True)
@@ -315,6 +332,15 @@ def normalize_translation_view_mode(value: Any) -> str:
         if lowered in TRANSLATION_VIEW_MODES:
             return lowered
     return DEFAULT_TRANSLATION_VIEW_MODE
+
+
+def normalize_bilingual_export_mode(value: Any) -> str:
+    """Return a valid bilingual export mode ('separate', 'interleaved', 'all')."""
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in EXPORT_BILINGUAL_MODES:
+            return lowered
+    return DEFAULT_BILINGUAL_EXPORT_MODE
 
 
 def normalize_translation_mode(value: Any) -> str:
@@ -498,6 +524,11 @@ def load_config(
             data.get("editor_font_px"),
             fallback_text_size=legacy_size,
         ),
+        bilingual_export_mode=normalize_bilingual_export_mode(data.get("bilingual_export_mode")),
+        export_jp_prefix=data.get("export_jp_prefix") if isinstance(data.get("export_jp_prefix"), str) else DEFAULT_EXPORT_JP_PREFIX,
+        export_vi_prefix=data.get("export_vi_prefix") if isinstance(data.get("export_vi_prefix"), str) else DEFAULT_EXPORT_VI_PREFIX,
+        export_pair_separator=data.get("export_pair_separator") if isinstance(data.get("export_pair_separator"), str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
+        export_include_line_numbers=data.get("export_include_line_numbers") is True,
     )
 
 
@@ -543,6 +574,11 @@ def save_config(
         "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
         "editor_font_px": normalize_editor_font_px(config.editor_font_px),
+        "bilingual_export_mode": normalize_bilingual_export_mode(config.bilingual_export_mode),
+        "export_jp_prefix": config.export_jp_prefix if isinstance(config.export_jp_prefix, str) else DEFAULT_EXPORT_JP_PREFIX,
+        "export_vi_prefix": config.export_vi_prefix if isinstance(config.export_vi_prefix, str) else DEFAULT_EXPORT_VI_PREFIX,
+        "export_pair_separator": config.export_pair_separator if isinstance(config.export_pair_separator, str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
+        "export_include_line_numbers": bool(config.export_include_line_numbers),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

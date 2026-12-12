@@ -59,6 +59,12 @@ export function ImageViewer({
   const pendingCrops = tool.mode === "crop" ? tool.pending : [];
   const draftCrop = tool.mode === "crop" ? tool.draft : null;
 
+  const removeCropAt = (index: number) => {
+    setTool((t) =>
+      t.mode === "crop" ? { ...t, pending: t.pending.filter((_, idx) => idx !== index) } : t
+    );
+  };
+
   const fitZoom = () => {
     const vp = viewportRef.current;
     if (!vp || !naturalSize.h || !naturalSize.w) return;
@@ -322,50 +328,58 @@ export function ImageViewer({
             />
 
             {/* Crisp SVG Box Overlay */}
-            {isEditMode && showBoxOverlay && naturalSize.w > 0 && (
+            {isEditMode && (showBoxOverlay || cropMode) && naturalSize.w > 0 && (
               <svg
                 viewBox="0 0 1000 1000"
                 preserveAspectRatio="none"
                 className="absolute inset-0 w-full h-full pointer-events-none"
               >
-                {items.map((item, idx) => {
-                  const b = item.box_2d;
-                  if (!b || b.length !== 4) return null;
-                  const [ymin, xmin, ymax, xmax] = b;
-                  const sel = idx === selectedRowIndex;
-                  const color = sel ? "#3B82F6" : "#22C55E";
-                  return (
-                    <g key={`${idx}-${item.id}`} className="pointer-events-auto cursor-pointer" onClick={() => onSelectRow(idx)}>
-                      <rect
-                        x={xmin}
-                        y={ymin}
-                        width={Math.max(1, xmax - xmin)}
-                        height={Math.max(1, ymax - ymin)}
-                        fill={sel ? "rgba(59,130,246,0.14)" : "rgba(34,197,94,0.08)"}
-                        stroke={color}
-                        strokeWidth={sel ? 4 : 2.5}
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    </g>
-                  );
-                })}
+                {showBoxOverlay &&
+                  items.map((item, idx) => {
+                    const b = item.box_2d;
+                    if (!b || b.length !== 4) return null;
+                    const [ymin, xmin, ymax, xmax] = b;
+                    const sel = idx === selectedRowIndex;
+                    const color = sel ? "#3B82F6" : "#22C55E";
+                    return (
+                      <g key={`${idx}-${item.id}`} className="pointer-events-auto cursor-pointer" onClick={() => onSelectRow(idx)}>
+                        <rect
+                          x={xmin}
+                          y={ymin}
+                          width={Math.max(1, xmax - xmin)}
+                          height={Math.max(1, ymax - ymin)}
+                          fill={sel ? "rgba(59,130,246,0.14)" : "rgba(34,197,94,0.08)"}
+                          stroke={color}
+                          strokeWidth={sel ? 4 : 2.5}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </g>
+                    );
+                  })}
 
-                {pendingCrops.map((b, i) => (
-                  <rect
-                    key={`crop-${i}`}
-                    x={b[1]}
-                    y={b[0]}
-                    width={b[3] - b[1]}
-                    height={b[2] - b[0]}
-                    fill="rgba(245,158,11,0.18)"
-                    stroke="#F59E0B"
-                    strokeWidth={3}
-                    strokeDasharray="6 4"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ))}
+                {cropMode &&
+                  pendingCrops.map((b, i) => (
+                    <rect
+                      key={`crop-${i}`}
+                      x={b[1]}
+                      y={b[0]}
+                      width={b[3] - b[1]}
+                      height={b[2] - b[0]}
+                      fill="rgba(245,158,11,0.18)"
+                      stroke="#F59E0B"
+                      strokeWidth={3}
+                      strokeDasharray="6 4"
+                      vectorEffect="non-scaling-stroke"
+                      className="pointer-events-auto cursor-pointer"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        removeCropAt(i);
+                      }}
+                    />
+                  ))}
 
-                {draftCrop && (
+                {cropMode && draftCrop && (
                   <rect
                     x={Math.min(draftCrop.x1, draftCrop.x2)}
                     y={Math.min(draftCrop.y1, draftCrop.y2)}
@@ -380,33 +394,68 @@ export function ImageViewer({
               </svg>
             )}
 
-            {/* HTML crisp box number badges */}
-            {isEditMode && showBoxOverlay && naturalSize.w > 0 && (
+            {/* HTML crisp box number badges & crop deletion badges */}
+            {isEditMode && (showBoxOverlay || cropMode) && naturalSize.w > 0 && (
               <div className="absolute inset-0 pointer-events-none">
-                {items.map((item, idx) => {
-                  const b = item.box_2d;
-                  if (!b || b.length !== 4) return null;
-                  const sel = idx === selectedRowIndex;
-                  return (
-                    <button
-                      key={`badge-${idx}-${item.id}`}
-                      type="button"
-                      onClick={(e) => {
+                {showBoxOverlay &&
+                  items.map((item, idx) => {
+                    const b = item.box_2d;
+                    if (!b || b.length !== 4) return null;
+                    const sel = idx === selectedRowIndex;
+                    return (
+                      <button
+                        key={`badge-${idx}-${item.id}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectRow(idx);
+                        }}
+                        style={{
+                          left: `${b[1] / 10}%`,
+                          top: `${Math.max(0, b[0] / 10)}%`,
+                          transform: b[0] > 35 ? "translateY(-100%)" : "none",
+                          background: sel ? "#2563EB" : "#16A34A",
+                        }}
+                        className="absolute pointer-events-auto px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow cursor-pointer"
+                      >
+                        {item.id}
+                      </button>
+                    );
+                  })}
+
+                {cropMode &&
+                  pendingCrops.map((b, i) => (
+                    <div
+                      key={`crop-badge-${i}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
                         e.stopPropagation();
-                        onSelectRow(idx);
+                        removeCropAt(i);
                       }}
                       style={{
                         left: `${b[1] / 10}%`,
                         top: `${Math.max(0, b[0] / 10)}%`,
                         transform: b[0] > 35 ? "translateY(-100%)" : "none",
-                        background: sel ? "#2563EB" : "#16A34A",
+                        background: "#D97706",
                       }}
-                      className="absolute pointer-events-auto px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow cursor-pointer"
+                      className="absolute pointer-events-auto flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow"
                     >
-                      {item.id}
-                    </button>
-                  );
-                })}
+                      <span>#{i + 1}</span>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeCropAt(i);
+                        }}
+                        className="hover:text-red-200 cursor-pointer leading-none px-0.5"
+                        title={`Xóa vùng #${i + 1} (hoặc chuột phải)`}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
               </div>
             )}
           </div>
@@ -415,10 +464,37 @@ export function ImageViewer({
         {/* Crop Confirm Floating Bar */}
         {cropMode && (
           <div
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-2 rounded-xl border shadow-xl flex items-center gap-2 text-xs"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-2 rounded-xl border shadow-xl flex items-center gap-2 text-xs whitespace-nowrap"
             style={{ background: "var(--bg-panel)", borderColor: "var(--accent)" }}
           >
             <span className="font-medium">Đã chọn {pendingCrops.length} vùng</span>
+            <button
+              type="button"
+              disabled={pendingCrops.length === 0 || isBusy}
+              onClick={() =>
+                setTool((t) =>
+                  t.mode === "crop" ? { ...t, pending: t.pending.slice(0, -1) } : t
+                )
+              }
+              className="px-2 py-1 rounded-md border disabled:opacity-40 cursor-pointer"
+              style={{ borderColor: "var(--border)" }}
+              title="Xóa vùng vừa khoanh"
+            >
+              Hoàn tác
+            </button>
+            <button
+              type="button"
+              disabled={pendingCrops.length === 0 || isBusy}
+              onClick={() =>
+                setTool((t) => (t.mode === "crop" ? { ...t, pending: [] } : t))
+              }
+              className="px-2 py-1 rounded-md border disabled:opacity-40 cursor-pointer"
+              style={{ borderColor: "var(--border)", color: "var(--danger)" }}
+              title="Xóa tất cả vùng đã khoanh"
+            >
+              Xóa hết
+            </button>
             <button
               type="button"
               disabled={pendingCrops.length === 0 || isBusy}

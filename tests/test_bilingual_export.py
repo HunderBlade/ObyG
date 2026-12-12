@@ -9,9 +9,12 @@ from unittest.mock import patch
 
 from ObyG.core.export import (
     derive_bilingual_export_paths,
+    derive_interleaved_export_path,
     format_chapter_export_text,
+    format_chapter_interleaved_export_text,
     has_any_translation,
 )
+from ObyG.server.state import ServerAppState
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 
 
@@ -104,6 +107,62 @@ class TestBilingualExport(unittest.TestCase):
                 chosen = host._folder_target()
                 mocked.assert_called_once()
                 self.assertEqual(chosen, root / "Chap03.txt")
+
+    def test_interleaved_export_formatting_and_modes(self) -> None:
+        from PIL import Image
+
+        self.assertEqual(derive_interleaved_export_path(Path("C:/m/Ch1_jap.txt")).name, "Ch1_bilingual.txt")
+        self.assertEqual(derive_interleaved_export_path(Path("C:/m/Ch1_bilingual.txt")).name, "Ch1_bilingual.txt")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ChapInter"
+            root.mkdir()
+            img = root / "001.png"
+            Image.new("RGB", (32, 32)).save(img)
+            ocr_results = {
+                0: [
+                    {"id": 1, "text": "こんにちは", "vi_text": "Xin chào"},
+                    {"id": 2, "text": "さようなら", "vi_text": "Tạm biệt"},
+                ]
+            }
+            text = format_chapter_interleaved_export_text(
+                [img],
+                ocr_results,
+                jp_prefix="// ",
+                vi_prefix="-> ",
+                pair_separator="---",
+                include_line_numbers=True,
+            )
+            self.assertEqual(
+                text,
+                "/001.png\n1. // こんにちは\n-> Xin chào\n---\n2. // さようなら\n-> Tạm biệt\n",
+            )
+
+            state = ServerAppState(config_file=root / "cfg.json", checkpoints_dir=root / "cps")
+            state.load_paths([str(img)])
+            state.ocr_results[0] = ocr_results[0]
+
+            # Default mode: 'all' -> 3 files
+            res_all = state.export_chapter(str(root / "out.txt"))
+            self.assertEqual(len(res_all["paths"]), 3)
+            self.assertTrue((root / "out_jap.txt").exists())
+            self.assertTrue((root / "out_vi.txt").exists())
+            self.assertTrue((root / "out_bilingual.txt").exists())
+
+            # Interleaved only
+            state.update_config({"bilingual_export_mode": "interleaved"})
+            res_int = state.export_chapter(str(root / "only_int.txt"))
+            self.assertEqual(len(res_int["paths"]), 1)
+            self.assertTrue((root / "only_int_bilingual.txt").exists())
+            self.assertFalse((root / "only_int_jap.txt").exists())
+
+            # Separate only
+            state.update_config({"bilingual_export_mode": "separate"})
+            res_sep = state.export_chapter(str(root / "only_sep.txt"))
+            self.assertEqual(len(res_sep["paths"]), 2)
+            self.assertTrue((root / "only_sep_jap.txt").exists())
+            self.assertTrue((root / "only_sep_vi.txt").exists())
+            self.assertFalse((root / "only_sep_bilingual.txt").exists())
 
 
 if __name__ == "__main__":

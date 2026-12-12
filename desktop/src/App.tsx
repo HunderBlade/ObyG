@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, eventsUrl } from "./api";
 import { ApiKeysModal } from "./components/ApiKeysModal";
 import { EditPanel } from "./components/EditPanel";
+import { ExportSettingsModal } from "./components/ExportSettingsModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { ImageViewer } from "./components/ImageViewer";
 import { PagePickerModal } from "./components/PagePickerModal";
@@ -23,7 +24,8 @@ type ActiveModal =
   | { kind: "page_picker" }
   | { kind: "saved_chapters" }
   | { kind: "api_keys" }
-  | { kind: "translate" };
+  | { kind: "translate" }
+  | { kind: "export_settings" };
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
@@ -345,6 +347,7 @@ export default function App() {
                 const snap = await api.exitEditMode();
                 setSnapshot(snap);
               }}
+              onOpenExportSettings={() => setActiveModal({ kind: "export_settings" })}
             />
           ) : (
             <SetupPanel
@@ -401,6 +404,16 @@ export default function App() {
           honorificsMode={snapshot.config.honorifics_mode}
           onClose={() => setActiveModal({ kind: "none" })}
           onStart={(params) => api.startTranslation(params)}
+        />
+      )}
+
+      {activeModal.kind === "export_settings" && (
+        <ExportSettingsModal
+          config={snapshot.config}
+          sampleItems={editPage?.items || []}
+          currentPageName={currentFile?.name}
+          onClose={() => setActiveModal({ kind: "none" })}
+          onSave={updateConfig}
         />
       )}
     </div>
