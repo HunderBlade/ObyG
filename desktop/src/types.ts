@@ -65,6 +65,7 @@ export interface AppConfig {
   translation_view_mode: TranslationViewMode;
   editor_text_size: EditorTextSize;
   editor_font_px: number;
+  export_furigana?: boolean;
   theme: ThemeMode;
   edit_split_ratio: number;
 }
@@ -86,6 +87,7 @@ export interface ImageFileEntry {
 export interface BilingualLineItem {
   id: number;
   text: string;
+  ruby_text?: string;
   vi_text?: string;
   box_2d?: [number, number, number, number] | null;
 }

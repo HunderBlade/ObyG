@@ -11,13 +11,14 @@ interface Props {
   onReorderRow: (fromIndex: number, toIndex: number) => void;
 }
 
-const RUBY_RE = /([\u4e00-\u9fff々〆ヵヶ]+)《([^》]+)》/g;
+const RUBY_RE =
+  /[｜|]\s*([^《》｜|]+)《([^《》]+)》|([\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]+)《([^《》]+)》/g;
 
-function stripRuby(text: string): string {
-  return text.replace(RUBY_RE, "$1");
+export function stripRuby(text: string): string {
+  return text.replace(RUBY_RE, (_m, b1, _r1, b2) => b1 || b2 || "");
 }
 
-function renderRubySegments(text: string): ReactNode[] {
+export function renderRubySegments(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
   let match: RegExpExecArray | null;
@@ -27,10 +28,12 @@ function renderRubySegments(text: string): ReactNode[] {
     if (match.index > last) {
       nodes.push(<span key={key++}>{text.slice(last, match.index)}</span>);
     }
+    const base = match[1] || match[3];
+    const reading = match[2] || match[4];
     nodes.push(
       <ruby key={key++}>
-        {match[1]}
-        <rt>{match[2]}</rt>
+        {base}
+        <rt>{reading}</rt>
       </ruby>
     );
     last = re.lastIndex;

@@ -19,7 +19,7 @@ import type {
   EditSyncStatus,
   TranslationViewMode,
 } from "../types";
-import { RubyView } from "./RubyView";
+import { renderRubySegments } from "./RubyView";
 
 const MIN_FONT_PX = 10;
 const MAX_FONT_PX = 32;
@@ -145,6 +145,7 @@ export function EditPanel({
 }: Props) {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
+  const [editingJpRow, setEditingJpRow] = useState<number | null>(null);
   const [fontDraft, setFontDraft] = useState<string>(String(fontPx));
   const typingTimerRef = useRef<number | null>(null);
   const pendingEditRef = useRef<{
@@ -198,11 +199,15 @@ export function EditPanel({
   }, [pageIndex]);
 
   useEffect(() => {
+    setEditingJpRow(null);
+  }, [pageIndex, rubyVisible]);
+
+  useEffect(() => {
     const el = cellRefs.current[`${selectedRowIndex}-${focusField}`];
     if (el && document.activeElement !== el) {
       el.focus();
     }
-  }, [selectedRowIndex, focusField]);
+  }, [selectedRowIndex, focusField, editingJpRow]);
 
   const renumber = (list: BilingualLineItem[]): BilingualLineItem[] =>
     list.map((it, i) => ({ ...it, id: i + 1 }));
@@ -246,7 +251,15 @@ export function EditPanel({
 
   const handleTextChange = (idx: number, field: "text" | "vi_text", val: string) => {
     const cleaned = val.replace(/[\r\n]+/g, " ");
-    const copy = items.map((it, i) => (i === idx ? { ...it, [field]: cleaned } : it));
+    const copy = items.map((it, i) =>
+      i === idx
+        ? {
+            ...it,
+            [field]: cleaned,
+            ...(field === "text" ? { ruby_text: undefined } : {}),
+          }
+        : it
+    );
     onEditSyncChange("typing");
     pendingEditRef.current = { pageIndex, items: copy, selectedRow: idx };
     onItemsChange(copy, false, idx);
@@ -609,161 +622,159 @@ export function EditPanel({
         </div>
       </div>
 
-      {/* Body: Ruby View OR Editable Table */}
-      {rubyVisible ? (
-        <RubyView
-          items={items}
-          selectedRowIndex={selectedRowIndex}
-          fontPx={fontPx}
-          viewMode={effectiveView}
-          onSelectRow={onSelectRow}
-          onDoubleClickEdit={(idx, fld) => {
-            onToggleRuby();
-            setFocusField(fld);
-            onSelectRow(idx);
-          }}
-          onReorderRow={handleReorder}
-        />
-      ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto divide-y" style={{ borderColor: "var(--border)" }}>
-          {items.length === 0 ? (
-            <div className="py-16 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-              Chưa có dòng text nào. Bấm + để thêm hoặc Khoanh vùng Re-OCR.
-            </div>
-          ) : (
-            items.map((item, idx) => {
-              const active = idx === selectedRowIndex;
-              return (
-                <div
-                  key={`${idx}-${item.id}`}
-                  onClick={() => onSelectRow(idx)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => {
-                    if (dragFrom !== null && dragFrom !== idx) {
-                      handleReorder(dragFrom, idx);
-                    }
-                    setDragFrom(null);
-                  }}
-                  className={`px-2 py-1 flex items-start gap-2 transition-colors ${
-                    effectiveView === "split3" ? "grid grid-cols-[36px_1fr_1fr]" : ""
-                  }`}
-                  style={{
-                    background: active ? "var(--row-selected)" : "transparent",
-                    borderColor: "var(--border)",
-                  }}
-                >
-                  <div
-                    draggable
-                    onDragStart={() => setDragFrom(idx)}
-                    onDragEnd={() => setDragFrom(null)}
-                    className="w-8 shrink-0 text-center text-xs font-semibold py-0.5 rounded cursor-grab select-none"
-                    style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}
-                    title="Kéo để sắp xếp lại thứ tự"
-                  >
-                    {item.id}
-                  </div>
+      {/* Body: Editable Table (with inline Furigana when rubyVisible) */}
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y" style={{ borderColor: "var(--border)" }}>
+        {items.length === 0 ? (
+          <div className="py-16 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+            Chưa có dòng text nào. Bấm + để thêm hoặc Khoanh vùng Re-OCR.
+          </div>
+        ) : (
+          items.map((item, idx) => {
+            const active = idx === selectedRowIndex;
+            const showRubyHere = rubyVisible && editingJpRow !== idx;
 
-                  {effectiveView === "split3" ? (
-                    <>
-                      <AutoGrowTextarea
-                        inputRef={(el) => {
-                          cellRefs.current[`${idx}-text`] = el;
-                        }}
-                        fontPx={fontPx}
-                        viewMode={effectiveView}
-                        value={item.text}
-                        onFocus={() => {
-                          setFocusField("text");
-                          if (!active) onSelectRow(idx);
-                        }}
-                        onChange={(e) => handleTextChange(idx, "text", e.target.value)}
-                        onKeyDown={(e) => handleCellKeyDown(e, idx, "text")}
-                        className="w-full bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
-                      />
-                      <AutoGrowTextarea
-                        inputRef={(el) => {
-                          cellRefs.current[`${idx}-vi_text`] = el;
-                        }}
-                        fontPx={fontPx}
-                        viewMode={effectiveView}
-                        value={item.vi_text || ""}
-                        placeholder="Bản dịch..."
-                        onFocus={() => {
-                          setFocusField("vi_text");
-                          if (!active) onSelectRow(idx);
-                        }}
-                        onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
-                        onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
-                        className="w-full bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
-                      />
-                    </>
-                  ) : effectiveView === "interleaved" ? (
-                    <div className="flex-1 min-w-0 flex flex-col gap-0">
-                      <AutoGrowTextarea
-                        inputRef={(el) => {
-                          cellRefs.current[`${idx}-text`] = el;
-                        }}
-                        fontPx={fontPx}
-                        viewMode={effectiveView}
-                        value={item.text}
-                        onFocus={() => {
-                          setFocusField("text");
-                          if (!active) onSelectRow(idx);
-                        }}
-                        onChange={(e) => handleTextChange(idx, "text", e.target.value)}
-                        onKeyDown={(e) => handleCellKeyDown(e, idx, "text")}
-                        className="w-full bg-transparent outline-none selectable py-0 px-1.5 rounded"
-                      />
-                      <AutoGrowTextarea
-                        inputRef={(el) => {
-                          cellRefs.current[`${idx}-vi_text`] = el;
-                        }}
-                        fontPx={fontPx}
-                        viewMode={effectiveView}
-                        value={item.vi_text || ""}
-                        placeholder="Bản dịch tiếng Việt..."
-                        onFocus={() => {
-                          setFocusField("vi_text");
-                          if (!active) onSelectRow(idx);
-                        }}
-                        onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
-                        onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
-                        className="w-full bg-transparent outline-none selectable py-0 pl-3 pr-1.5 rounded"
-                        style={{
-                          color: item.vi_text ? "var(--text-main)" : "var(--text-muted)",
-                          opacity: item.vi_text ? 0.82 : 1,
-                        }}
-                      />
-                    </div>
+            const renderJpCell = (extraClass: string) =>
+              showRubyHere ? (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFocusField("text");
+                    onSelectRow(idx);
+                    setEditingJpRow(idx);
+                  }}
+                  className={`cursor-text break-words rounded selectable ${extraClass}`}
+                  style={{ fontSize: `${fontPx}px`, lineHeight: 1.65 }}
+                  title="Bấm để sửa văn bản tiếng Nhật"
+                >
+                  {item.ruby_text || item.text ? (
+                    renderRubySegments(item.ruby_text || item.text || "")
                   ) : (
+                    <span style={{ color: "var(--text-muted)" }}>Text mới...</span>
+                  )}
+                </div>
+              ) : (
+                <AutoGrowTextarea
+                  inputRef={(el) => {
+                    cellRefs.current[`${idx}-text`] = el;
+                  }}
+                  fontPx={fontPx}
+                  viewMode={effectiveView}
+                  value={item.text}
+                  placeholder="Text mới..."
+                  onFocus={() => {
+                    setFocusField("text");
+                    if (!active) onSelectRow(idx);
+                  }}
+                  onBlur={() => {
+                    if (rubyVisible) {
+                      setEditingJpRow((cur) => (cur === idx ? null : cur));
+                    }
+                  }}
+                  onChange={(e) => handleTextChange(idx, "text", e.target.value)}
+                  onKeyDown={(e) => handleCellKeyDown(e, idx, "text")}
+                  className={`bg-transparent outline-none selectable rounded ${extraClass}`}
+                />
+              );
+
+            return (
+              <div
+                key={`${idx}-${item.id}`}
+                onClick={() => onSelectRow(idx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => {
+                  if (dragFrom !== null && dragFrom !== idx) {
+                    handleReorder(dragFrom, idx);
+                  }
+                  setDragFrom(null);
+                }}
+                className={`px-2 py-1 flex items-start gap-2 transition-colors ${
+                  effectiveView === "split3" ? "grid grid-cols-[36px_1fr_1fr]" : ""
+                }`}
+                style={{
+                  background: active ? "var(--row-selected)" : "transparent",
+                  borderColor: "var(--border)",
+                }}
+              >
+                <div
+                  draggable
+                  onDragStart={() => setDragFrom(idx)}
+                  onDragEnd={() => setDragFrom(null)}
+                  className="w-8 shrink-0 text-center text-xs font-semibold py-0.5 rounded cursor-grab select-none"
+                  style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}
+                  title="Kéo để sắp xếp lại thứ tự"
+                >
+                  {item.id}
+                </div>
+
+                {effectiveView === "split3" ? (
+                  <>
+                    {renderJpCell("w-full py-0.5 px-1.5")}
                     <AutoGrowTextarea
                       inputRef={(el) => {
-                        const fld = showViInToggle ? "vi_text" : "text";
-                        cellRefs.current[`${idx}-${fld}`] = el;
+                        cellRefs.current[`${idx}-vi_text`] = el;
                       }}
                       fontPx={fontPx}
                       viewMode={effectiveView}
-                      value={(showViInToggle ? item.vi_text : item.text) || ""}
-                      placeholder={showViInToggle ? "Bản dịch tiếng Việt..." : "Text mới..."}
+                      value={item.vi_text || ""}
+                      placeholder="Bản dịch..."
                       onFocus={() => {
-                        setFocusField(showViInToggle ? "vi_text" : "text");
+                        setFocusField("vi_text");
                         if (!active) onSelectRow(idx);
                       }}
-                      onChange={(e) =>
-                        handleTextChange(idx, showViInToggle ? "vi_text" : "text", e.target.value)
-                      }
-                      onKeyDown={(e) =>
-                        handleCellKeyDown(e, idx, showViInToggle ? "vi_text" : "text")
-                      }
-                      className="flex-1 min-w-0 bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
+                      onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
+                      onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
+                      className="w-full bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
                     />
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
+                  </>
+                ) : effectiveView === "interleaved" ? (
+                  <div className="flex-1 min-w-0 flex flex-col gap-0">
+                    {renderJpCell("w-full py-0 px-1.5")}
+                    <AutoGrowTextarea
+                      inputRef={(el) => {
+                        cellRefs.current[`${idx}-vi_text`] = el;
+                      }}
+                      fontPx={fontPx}
+                      viewMode={effectiveView}
+                      value={item.vi_text || ""}
+                      placeholder="Bản dịch tiếng Việt..."
+                      onFocus={() => {
+                        setFocusField("vi_text");
+                        if (!active) onSelectRow(idx);
+                      }}
+                      onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
+                      onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
+                      className="w-full bg-transparent outline-none selectable py-0 pl-3 pr-1.5 rounded"
+                      style={{
+                        color: item.vi_text ? "var(--text-main)" : "var(--text-muted)",
+                        opacity: item.vi_text ? 0.82 : 1,
+                      }}
+                    />
+                  </div>
+                ) : showViInToggle ? (
+                  <AutoGrowTextarea
+                    inputRef={(el) => {
+                      cellRefs.current[`${idx}-vi_text`] = el;
+                    }}
+                    fontPx={fontPx}
+                    viewMode={effectiveView}
+                    value={item.vi_text || ""}
+                    placeholder="Bản dịch tiếng Việt..."
+                    onFocus={() => {
+                      setFocusField("vi_text");
+                      if (!active) onSelectRow(idx);
+                    }}
+                    onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
+                    onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
+                    className="flex-1 min-w-0 bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
+                  />
+                ) : (
+                  renderJpCell("flex-1 min-w-0 py-0.5 px-1.5")
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

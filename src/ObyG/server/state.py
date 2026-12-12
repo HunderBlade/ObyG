@@ -260,6 +260,7 @@ class ServerAppState:
             "translation_view_mode": cfg.translation_view_mode,
             "editor_text_size": cfg.editor_text_size,
             "editor_font_px": cfg.editor_font_px,
+            "export_furigana": bool(cfg.export_furigana),
             "theme": cfg.theme,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
@@ -355,6 +356,7 @@ class ServerAppState:
                 ),
                 editor_text_size=normalize_editor_text_size(patch.get("editor_text_size", cfg.editor_text_size)),
                 editor_font_px=normalize_editor_font_px(patch.get("editor_font_px", cfg.editor_font_px)),
+                export_furigana=bool(patch.get("export_furigana", cfg.export_furigana)),
                 theme=normalize_theme(patch.get("theme", cfg.theme)),
                 edit_split_ratio=normalize_edit_split_ratio(patch.get("edit_split_ratio", cfg.edit_split_ratio)),
             )
@@ -622,6 +624,19 @@ class ServerAppState:
         ruby = self.page_ruby.get(page_index)
         return ruby.restore(items) if ruby is not None else items
 
+    def _attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        plain_copy = [
+            {**it, "text": strip_ruby(str(it.get("text", "")))}
+            for it in copy.deepcopy(plain_items)
+        ]
+        annotated = self._with_furigana(page_index, copy.deepcopy(plain_copy))
+        out: list[dict[str, Any]] = []
+        for plain_it, ann_it in zip(plain_copy, annotated):
+            entry = dict(plain_it)
+            entry["ruby_text"] = str(ann_it.get("text", plain_it["text"]))
+            out.append(entry)
+        return out
+
     def _persist_checkpoint(self) -> None:
         with self._lock:
             if not self.image_files:
@@ -845,7 +860,7 @@ class ServerAppState:
         hist = self.edit_histories.get(index)
         if hist is None:
             hist = EditPageHistory()
-            items = self._with_furigana(index, self.ocr_results.get(index, []))
+            items = copy.deepcopy(self.ocr_results.get(index, []))
             hist.reset(EditSnapshot.from_items(items, selected_row=0 if items else -1, cursor_pos=0))
             self.edit_histories[index] = hist
         return hist
@@ -876,7 +891,7 @@ class ServerAppState:
             if not (0 <= index < len(self.image_files)):
                 raise IndexError("Page index out of range")
             self.current_img_index = index
-            items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+            items = self._attach_ruby_field(index, self.ocr_results.get(index, []))
             hist = self._ensure_page_history(index)
             return {
                 "index": index,
@@ -896,15 +911,15 @@ class ServerAppState:
         with self._lock:
             if not (0 <= index < len(self.image_files)):
                 raise IndexError("Page index out of range")
-            cleaned = renumber_edit_items(items)
-            self.page_ruby.pop(index, None)
+            plain_in = [{**it, "text": strip_ruby(str(it.get("text", "")))} for it in items]
+            cleaned = renumber_edit_items(plain_in)
             self.ocr_results[index] = cleaned
             hist = self._ensure_page_history(index)
             if record_history:
                 hist.push(EditSnapshot.from_items(cleaned, selected_row=selected_row, cursor_pos=cursor_pos))
             res = {
                 "index": index,
-                "items": copy.deepcopy(cleaned),
+                "items": self._attach_ruby_field(index, cleaned),
                 "can_undo": hist.can_undo,
                 "can_redo": hist.can_redo,
             }
@@ -917,13 +932,12 @@ class ServerAppState:
             snap = hist.undo()
             if snap is not None:
                 items = snap.to_items()
-                self.page_ruby.pop(index, None)
                 self.ocr_results[index] = items
             else:
-                items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+                items = copy.deepcopy(self.ocr_results.get(index, []))
             return {
                 "index": index,
-                "items": items,
+                "items": self._attach_ruby_field(index, items),
                 "selected_row": snap.selected_row if snap else 0,
                 "cursor_pos": snap.cursor_pos if snap else 0,
                 "can_undo": hist.can_undo,
@@ -936,13 +950,12 @@ class ServerAppState:
             snap = hist.redo()
             if snap is not None:
                 items = snap.to_items()
-                self.page_ruby.pop(index, None)
                 self.ocr_results[index] = items
             else:
-                items = self._with_furigana(index, copy.deepcopy(self.ocr_results.get(index, [])))
+                items = copy.deepcopy(self.ocr_results.get(index, []))
             return {
                 "index": index,
-                "items": items,
+                "items": self._attach_ruby_field(index, items),
                 "selected_row": snap.selected_row if snap else 0,
                 "cursor_pos": snap.cursor_pos if snap else 0,
                 "can_undo": hist.can_undo,
@@ -952,13 +965,12 @@ class ServerAppState:
     def reset_page(self, index: int) -> dict[str, Any]:
         with self._lock:
             orig = copy.deepcopy(self.original_ocr_results.get(index, []))
-            self.page_ruby.pop(index, None)
             self.ocr_results[index] = orig
             hist = self._ensure_page_history(index)
             hist.push(EditSnapshot.from_items(orig, selected_row=0 if orig else -1, cursor_pos=0))
             return {
                 "index": index,
-                "items": copy.deepcopy(orig),
+                "items": self._attach_ruby_field(index, orig),
                 "can_undo": hist.can_undo,
                 "can_redo": hist.can_redo,
             }
@@ -1022,12 +1034,16 @@ class ServerAppState:
 
                 with self._lock:
                     existing = list(self.ocr_results.get(index, []))
-                    merged = renumber_edit_items(existing + new_items)
-                    self.page_ruby.pop(index, None)
+                    ruby_obj = self.page_ruby.get(index)
+                    if ruby_obj is None:
+                        ruby_obj = PageRuby()
+                        self.page_ruby[index] = ruby_obj
+                    plain_new = ruby_obj.take(new_items)
+                    merged = renumber_edit_items(existing + plain_new)
                     self.ocr_results[index] = merged
                     hist = self._ensure_page_history(index)
                     hist.push(EditSnapshot.from_items(merged, selected_row=max(0, len(merged) - 1), cursor_pos=0))
-                    res_items = copy.deepcopy(merged)
+                    res_items = self._attach_ruby_field(index, merged)
             else:
                 full_items = self._ocr_single_page(img_path, cfg)
                 with self._lock:
@@ -1036,7 +1052,7 @@ class ServerAppState:
                     self.original_ocr_results[index] = copy.deepcopy(cleaned)
                     hist = self._ensure_page_history(index)
                     hist.push(EditSnapshot.from_items(cleaned, selected_row=0 if cleaned else -1, cursor_pos=0))
-                    res_items = self._with_furigana(index, copy.deepcopy(cleaned))
+                    res_items = self._attach_ruby_field(index, cleaned)
         finally:
             with self._lock:
                 self._workspace.finish_reocr()
@@ -1157,8 +1173,13 @@ class ServerAppState:
     def _export_to_path(self, dest: Path) -> list[str]:
         with self._lock:
             files = list(self.image_files)
+            export_furi = bool(self._config.export_furigana)
             results = {
-                idx: self._with_furigana(idx, copy.deepcopy(items))
+                idx: (
+                    self._with_furigana(idx, copy.deepcopy(items))
+                    if export_furi
+                    else copy.deepcopy(items)
+                )
                 for idx, items in self.ocr_results.items()
             }
         has_trans = has_any_translation(results)
