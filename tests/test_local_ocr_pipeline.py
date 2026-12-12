@@ -102,3 +102,9 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
     assert has_invalid is False
     assert len(items) == 1
     assert items[0]["text"] == "まぁ"
+
+
+def test_box_2d_to_pixel_crop_converts_ymin_xmin_ymax_xmax() -> None:
+    from ObyG.server.state import _box_2d_to_pixel_crop
+
+    assert _box_2d_to_pixel_crop([400, 750, 700, 950], 651, 923) == (488, 369, 618, 646)

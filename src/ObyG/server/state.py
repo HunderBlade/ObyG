@@ -128,6 +128,16 @@ THUMB_CACHE_MAX = 250
 THUMB_SIZE = (140, 198)
 
 
+def _box_2d_to_pixel_crop(box_2d: list[int], orig_w: int, orig_h: int) -> tuple[int, int, int, int]:
+    """Convert normalized [ymin, xmin, ymax, xmax] (0..1000) into pixel (left, top, right, bottom)."""
+    ymin, xmin, ymax, xmax = box_2d
+    left = max(0, min(orig_w - 1, round(xmin / 1000.0 * orig_w)))
+    top = max(0, min(orig_h - 1, round(ymin / 1000.0 * orig_h)))
+    right = max(left + 1, min(orig_w, round(xmax / 1000.0 * orig_w)))
+    bottom = max(top + 1, min(orig_h, round(ymax / 1000.0 * orig_h)))
+    return (left, top, right, bottom)
+
+
 class ServerAppState:
     """Thread-safe controller backing the REST + SSE API for the desktop UI."""
 
@@ -1008,9 +1018,13 @@ class ServerAppState:
 
         try:
             if regions:
+                from PIL import Image, ImageOps
                 from google import genai
                 from google.genai import types
                 from ObyG.core.prompts import MultiRegionCropEntry
+
+                with Image.open(img_path) as raw_img:
+                    orig_w, orig_h = ImageOps.exif_transpose(raw_img).size
 
                 region_prompt = get_ocr_prompt(cfg.prompt_mode, is_region=True)
                 client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
@@ -1020,7 +1034,8 @@ class ServerAppState:
                         batch_contents: list[Any] = []
                         parts: list[Any] = []
                         for i, box in enumerate(regions, start=1):
-                            raw_b, mime = prepare_cropped_image_bytes(img_path, box)
+                            pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
+                            raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
                             part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
                             parts.append(part)
                             batch_contents.extend([f"REGION {i}:", part])
@@ -1036,7 +1051,8 @@ class ServerAppState:
                                 new_items.append({"text": t, "box_2d": list(box)})
                     else:
                         box = regions[0]
-                        raw_b, mime = prepare_cropped_image_bytes(img_path, box)
+                        pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
+                        raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
                         part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
                         r_txt = self._call_gemini(client, cfg, [part, region_prompt], list[str])
                         for t in parse_ocr_response_texts(r_txt):
