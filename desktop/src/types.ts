@@ -63,6 +63,8 @@ export interface AppConfig {
   prompt_mode: string;
   translation_mode: string;
   honorifics_mode: string;
+  translation_context_enabled: boolean;
+  translation_context_text: string;
   translation_view_mode: TranslationViewMode;
   editor_text_size: EditorTextSize;
   editor_font_px: number;

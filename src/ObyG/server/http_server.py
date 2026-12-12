@@ -298,7 +298,9 @@ class ObyGLocalServer:
                         res = st.start_translation(
                             scope=str(body.get("scope", "chapter")),
                             page_index=body.get("page_index"),
-                            context_text=str(body.get("context_text", "")),
+                            context_text=(
+                                str(body["context_text"]) if body.get("context_text") is not None else None
+                            ),
                             honorifics_mode=body.get("honorifics_mode"),
                             model=body.get("model"),
                             thinking=body.get("thinking"),

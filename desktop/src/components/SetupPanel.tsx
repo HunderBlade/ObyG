@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Copy,
   Edit3,
+  FileText,
   FolderOpen,
   ImagePlus,
   KeyRound,
@@ -42,7 +43,15 @@ export function SetupPanel({
   } = snapshot;
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [error, setError] = useState("");
+  const [contextDraft, setContextDraft] = useState(config.translation_context_text ?? "");
 
+  const handlePickContextFile = async () => {
+    const res = await window.pywebview?.api?.pick_context_file();
+    if (res && res.content) {
+      setContextDraft(res.content);
+      await onUpdateConfig({ translation_context_text: res.content, translation_context_enabled: true });
+    }
+  };
   const activeModel = models.find((m) => m.name === config.model);
   const thinkingLevels = activeModel?.thinking_levels?.length
     ? activeModel.thinking_levels
@@ -249,11 +258,49 @@ export function SetupPanel({
               className="flex-1 px-2 py-1.5 rounded-lg border outline-none"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
             >
-              <option value="none">Không dịch</option>
-              <option value="after">Dịch sau OCR</option>
-              <option value="before">Dịch khi xuất</option>
+              <option value="after">Dịch sau</option>
+              <option value="before">Dịch trước</option>
             </select>
           </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={is_running}
+                checked={Boolean(config.translation_context_enabled)}
+                onChange={(e) => onUpdateConfig({ translation_context_enabled: e.target.checked })}
+              />
+              Context dịch (gửi kèm khi dịch)
+            </label>
+            <button
+              type="button"
+              disabled={is_running}
+              onClick={handlePickContextFile}
+              className="ml-auto flex items-center gap-1 text-[11px] cursor-pointer disabled:opacity-50"
+              style={{ color: "var(--accent)" }}
+            >
+              <FileText className="w-3 h-3" /> Nạp file .txt
+            </button>
+          </div>
+          {config.translation_context_enabled && (
+            <textarea
+              rows={3}
+              disabled={is_running}
+              value={contextDraft}
+              onChange={(e) => setContextDraft(e.target.value)}
+              onBlur={() => {
+                if (contextDraft !== config.translation_context_text) {
+                  void onUpdateConfig({ translation_context_text: contextDraft });
+                }
+              }}
+              placeholder="Ví dụ: A gọi B là tiền bối, giọng hài hước..."
+              className="w-full p-2 rounded-lg border outline-none selectable resize-none"
+              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            />
+          )}
         </div>
       </div>
 

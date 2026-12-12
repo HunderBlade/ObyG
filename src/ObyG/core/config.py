@@ -89,17 +89,15 @@ TRANSLATION_VIEW_LABELS = {
     TRANSLATION_VIEW_INTERLEAVED: "So le",
 }
 TRANSLATION_VIEW_BY_LABEL = {label: key for key, label in TRANSLATION_VIEW_LABELS.items()}
-TRANSLATION_MODE_NONE = "none"
+TRANSLATION_MODE_NONE = "none"  # internal sentinel (e.g. MANGA_VI prompt); not selectable or persisted
 TRANSLATION_MODE_AFTER = "after"
 TRANSLATION_MODE_BEFORE = "before"
 TRANSLATION_MODES = (
-    TRANSLATION_MODE_NONE,
     TRANSLATION_MODE_AFTER,
     TRANSLATION_MODE_BEFORE,
 )
-DEFAULT_TRANSLATION_MODE = TRANSLATION_MODE_NONE
+DEFAULT_TRANSLATION_MODE = TRANSLATION_MODE_AFTER
 TRANSLATION_MODE_LABELS = {
-    TRANSLATION_MODE_NONE: "Không dịch",
     TRANSLATION_MODE_AFTER: "Dịch sau",
     TRANSLATION_MODE_BEFORE: "Dịch trước",
 }
@@ -344,7 +342,7 @@ def normalize_bilingual_export_mode(value: Any) -> str:
 
 
 def normalize_translation_mode(value: Any) -> str:
-    """Return a valid translation mode key ('none', 'after', 'before') from a key or display label."""
+    """Return a valid translation mode key ('after', 'before') from a key or display label."""
     if isinstance(value, str):
         candidate = value.strip()
         if candidate in TRANSLATION_MODES:

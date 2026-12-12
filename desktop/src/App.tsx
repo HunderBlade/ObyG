@@ -411,6 +411,9 @@ export default function App() {
           open
           currentPageIndex={snapshot.current_img_index}
           honorificsMode={snapshot.config.honorifics_mode}
+          defaultContext={
+            snapshot.config.translation_context_enabled ? snapshot.config.translation_context_text : ""
+          }
           onClose={() => setActiveModal({ kind: "none" })}
           onStart={(params) => api.startTranslation(params)}
         />

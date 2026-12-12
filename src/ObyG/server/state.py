@@ -260,6 +260,8 @@ class ServerAppState:
             "prompt_mode": cfg.prompt_mode,
             "translation_mode": cfg.translation_mode,
             "honorifics_mode": cfg.translation_honorifics,
+            "translation_context_enabled": bool(cfg.translation_context_enabled),
+            "translation_context_text": cfg.translation_context_text,
             "translation_view_mode": cfg.translation_view_mode,
             "editor_text_size": cfg.editor_text_size,
             "editor_font_px": cfg.editor_font_px,
@@ -358,6 +360,12 @@ class ServerAppState:
                 translation_mode=normalize_translation_mode(patch.get("translation_mode", cfg.translation_mode)),
                 translation_honorifics=normalize_honorifics_mode(
                     patch.get("honorifics_mode", cfg.translation_honorifics)
+                ),
+                translation_context_enabled=bool(
+                    patch.get("translation_context_enabled", cfg.translation_context_enabled)
+                ),
+                translation_context_text=str(
+                    patch.get("translation_context_text", cfg.translation_context_text) or ""
                 ),
                 translation_view_mode=normalize_translation_view_mode(
                     patch.get("translation_view_mode", cfg.translation_view_mode)
@@ -1090,7 +1098,7 @@ class ServerAppState:
         self,
         scope: str = "chapter",
         page_index: int | None = None,
-        context_text: str = "",
+        context_text: str | None = None,
         honorifics_mode: str | None = None,
         model: str | None = None,
         thinking: str | None = None,
@@ -1106,6 +1114,12 @@ class ServerAppState:
             key_pool = ApiKeyPool(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
             self._active_key_pool = key_pool
             hon = normalize_honorifics_mode(honorifics_mode or self._config.translation_honorifics)
+            if context_text is None:
+                context_text = (
+                    self._config.translation_context_text.strip()
+                    if self._config.translation_context_enabled
+                    else ""
+                )
             target_pages = [page_index] if scope == "page" and page_index is not None else sorted(self.ocr_results.keys())
             snapshot_results = {
                 p: self._with_furigana(p, copy.deepcopy(self.ocr_results[p]))

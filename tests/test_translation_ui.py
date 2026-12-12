@@ -1,4 +1,4 @@
-"""Headless UI tests for 3 Vietnamese view modes, JP/VI toggle, Ctrl+T, ruby hiding, and config persistence."""
+﻿"""Headless UI tests for 3 Vietnamese view modes, JP/VI toggle, Ctrl+T, ruby hiding, and config persistence."""
 
 from __future__ import annotations
 
@@ -278,7 +278,9 @@ class TestTranslationUiModes(unittest.TestCase):
 
     def test_config_persists_and_normalizes_translation_mode(self) -> None:
         self.assertEqual(normalize_translation_mode(None), DEFAULT_TRANSLATION_MODE)
-        self.assertEqual(normalize_translation_mode("Không dịch"), TRANSLATION_MODE_NONE)
+        self.assertEqual(DEFAULT_TRANSLATION_MODE, TRANSLATION_MODE_AFTER)
+        self.assertEqual(normalize_translation_mode("Không dịch"), TRANSLATION_MODE_AFTER)
+        self.assertEqual(normalize_translation_mode("none"), TRANSLATION_MODE_AFTER)
         self.assertEqual(normalize_translation_mode("Dịch sau"), TRANSLATION_MODE_AFTER)
         self.assertEqual(normalize_translation_mode("Dịch trước"), TRANSLATION_MODE_BEFORE)
         with tempfile.TemporaryDirectory() as tmp:
@@ -313,11 +315,6 @@ class TestTranslationUiModes(unittest.TestCase):
         self.assertFalse(h_after.started_translate)
         self.assertTrue(h_after.entered_edit)
 
-        h_none = _PromptHost("Không dịch")
-        h_none._maybe_prompt_and_translate()
-        self.assertFalse(h_none.started_translate)
-        self.assertTrue(h_none.entered_edit)
-
         h_vi_prompt = _PromptHost("Dịch trước", prompt_label="Manga Tiếng Việt (VI)")
         h_vi_prompt._maybe_prompt_and_translate()
         self.assertFalse(h_vi_prompt.started_translate)
@@ -332,7 +329,7 @@ class TestTranslationUiModes(unittest.TestCase):
         host.lbl_reocr_status = _FakeWidget()
 
         # 1. 'none': hides trans bar & translate buttons, forces single-column JP, Ctrl+T no-op
-        host.translation_mode = TRANSLATION_MODE_NONE
+        host.combo_prompt_mode = _FakeWidget("Manga Tiếng Việt (VI)")
         host.translation_view_mode = TRANSLATION_VIEW_SPLIT3
         host.show_vi_in_toggle = True
         host._apply_translation_view_layout(repopulate=False)
@@ -344,6 +341,7 @@ class TestTranslationUiModes(unittest.TestCase):
         self.assertTrue(host.show_vi_in_toggle)  # unchanged because toggle is disabled
 
         # 2. 'after' before translating: shows trans bar + prominent 'Dịch toàn bộ' button
+        host.__dict__.pop("combo_prompt_mode", None)
         host.translation_mode = TRANSLATION_MODE_AFTER
         host.ocr_results = {0: [{"id": 1, "text": "漢字"}]}
         host._apply_translation_view_layout(repopulate=False)
@@ -385,7 +383,7 @@ class TestTranslationUiModes(unittest.TestCase):
     def test_ruby_tooltip_explains_disabled_reason(self) -> None:
         host = _DummyBilingualEditor()
         host._tip_ruby = type("Tip", (), {"text": ""})()
-        host.translation_mode = TRANSLATION_MODE_NONE
+        host.combo_prompt_mode = _FakeWidget("Manga Tiếng Việt (VI)")
         host._sync_ruby_view()
         self.assertEqual(host._tip_ruby.text, "Bật/tắt hiển thị furigana")
 
@@ -418,7 +416,7 @@ class TestTranslationUiModes(unittest.TestCase):
 
     def test_toggle_ruby_without_furigana_stays_hoverable_and_shows_status(self) -> None:
         host = _DummyBilingualEditor()
-        host.translation_mode = TRANSLATION_MODE_NONE
+        host.combo_prompt_mode = _FakeWidget("Manga Tiếng Việt (VI)")
         host.ocr_results[0][0]["text"] = "かな"
         host.__dict__.pop("page_ruby", None)
         host._sync_ruby_view()
@@ -440,7 +438,7 @@ class TestTranslationUiModes(unittest.TestCase):
         from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 
         host = _DummyBilingualEditor()
-        host.translation_mode = TRANSLATION_MODE_NONE
+        host.combo_prompt_mode = _FakeWidget("Manga Tiếng Việt (VI)")
         host.image_files = [Path("p1.png")]
         host._update_undo_redo_buttons = lambda: None
         host.btn_undo = _FakeWidget()

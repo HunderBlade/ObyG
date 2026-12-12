@@ -5,6 +5,7 @@ interface Props {
   open: boolean;
   currentPageIndex: number;
   honorificsMode: string;
+  defaultContext: string;
   onClose: () => void;
   onStart: (params: {
     scope: "chapter" | "page";
@@ -19,10 +20,10 @@ const HONORIFIC_OPTIONS = [
   { value: "localize", label: "Việt hóa tự nhiên (anh, cậu, bé...)" },
 ];
 
-export function TranslateModal({ open, currentPageIndex, honorificsMode, onClose, onStart }: Props) {
+export function TranslateModal({ open, currentPageIndex, honorificsMode, defaultContext, onClose, onStart }: Props) {
   const [scope, setScope] = useState<"chapter" | "page">("chapter");
   const [honorifics, setHonorifics] = useState(honorificsMode || "keep");
-  const [contextText, setContextText] = useState("");
+  const [contextText, setContextText] = useState(defaultContext || "");
   const [contextName, setContextName] = useState("");
 
   if (!open) return null;

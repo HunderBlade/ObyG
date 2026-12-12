@@ -290,7 +290,6 @@ class SettingsPanelMixin:
         HoverTip(
             self.combo_translation_mode,
             "Chọn thời điểm dịch sang tiếng Việt:\n"
-            "• Không dịch: chỉ OCR, ẩn công cụ dịch trong Edit Mode\n"
             "• Dịch sau: OCR xong vào Edit Mode sửa thoại rồi bấm 'Dịch toàn bộ'\n"
             "• Dịch trước: tự động dịch ngay khi OCR xong",
         )
