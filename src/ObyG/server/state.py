@@ -1398,12 +1398,16 @@ class ServerAppState:
     def start_update_download(self) -> dict[str, Any]:
         with self._lock:
             if self.has_active_job():
-                raise ValueError(
-                    "Đang có tác vụ OCR hoặc dịch đang chạy. Vui lòng chờ hoàn tất hoặc hủy trước khi cập nhật."
+                raise InvalidStateTransitionError(
+                    "Đang có tác vụ OCR hoặc dịch đang chạy. Vui lòng chờ hoàn tất hoặc hủy trước khi cập nhật.",
+                    action="install_update",
+                    phase=self._workspace.phase,
+                    job=self._workspace.job,
+                    allowed_actions=self._workspace.allowed_actions(),
                 )
             if self._update_status in ("downloading", "installing"):
                 return self.get_update_state()
-            if self._update_manifest is None or self._update_status not in ("update_available", "error"):
+            if self._update_manifest is None or self._update_status != "update_available":
                 raise ValueError("Hiện chưa có bản cập nhật khả dụng.")
             manifest = self._update_manifest
             cancel_ev = threading.Event()

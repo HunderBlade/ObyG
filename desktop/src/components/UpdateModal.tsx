@@ -46,7 +46,7 @@ export function UpdateModal({
   const isDownloading = status === "downloading";
   const isInstalling = status === "installing";
   const isChecking = status === "checking";
-  const canInstall = (status === "update_available" || (status === "error" && remote_manifest !== null)) && !isBusy;
+  const canInstall = status === "update_available" && !isBusy;
   const pct = Math.round((progress_ratio || 0) * 100);
 
   return (

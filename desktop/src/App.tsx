@@ -160,17 +160,17 @@ export default function App() {
   useEffect(() => {
     if (connState !== "connected" || !snapshot || autoCheckedRef.current) return;
     autoCheckedRef.current = true;
+    if (snapshot.config.check_update === false) {
+      api.getUpdateStatus().then(setUpdateState).catch(() => {});
+      return;
+    }
     api
-      .getUpdateStatus()
-      .then((st) => {
-        setUpdateState(st);
-        if (snapshot.config.check_update === false) return;
-        return api.checkUpdate(false).then((checked) => {
-          setUpdateState(checked);
-          if (checked.status === "update_available") {
-            setActiveModal((prev) => (prev.kind === "none" ? { kind: "update" } : prev));
-          }
-        });
+      .checkUpdate(false)
+      .then((checked) => {
+        setUpdateState(checked);
+        if (checked.status === "update_available") {
+          setActiveModal((prev) => (prev.kind === "none" ? { kind: "update" } : prev));
+        }
       })
       .catch(() => {
         // Ignore background update check errors on startup
@@ -273,6 +273,16 @@ export default function App() {
     setEditSync("dirty");
   };
 
+  const runUpdateAction = (promise: Promise<UpdateState>) => {
+    promise.then(setUpdateState).catch((err) => {
+      setUpdateState((prev) => ({
+        ...(prev ?? DEFAULT_UPDATE_STATE),
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    });
+  };
+
   const isBusy = snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running;
 
   const handleDeleteRowAt = async (index: number) => {
@@ -310,16 +320,7 @@ export default function App() {
             updateState.status === "error" ||
             updateState.status === "unsupported_in_dev"
           ) {
-            api
-              .checkUpdate(true)
-              .then(setUpdateState)
-              .catch((err) => {
-                setUpdateState((prev) => ({
-                  ...(prev ?? DEFAULT_UPDATE_STATE),
-                  status: "error",
-                  error: err instanceof Error ? err.message : String(err),
-                }));
-              });
+            runUpdateAction(api.checkUpdate(true));
           }
         }}
       />
@@ -507,30 +508,8 @@ export default function App() {
           isBusy={isBusy}
           checkUpdateEnabled={snapshot.config.check_update !== false}
           onClose={() => setActiveModal({ kind: "none" })}
-          onCheckNow={() => {
-            api
-              .checkUpdate(true)
-              .then(setUpdateState)
-              .catch((err) => {
-                setUpdateState((prev) => ({
-                  ...(prev ?? DEFAULT_UPDATE_STATE),
-                  status: "error",
-                  error: err instanceof Error ? err.message : String(err),
-                }));
-              });
-          }}
-          onStartInstall={() => {
-            api
-              .startUpdateInstall()
-              .then(setUpdateState)
-              .catch((err) => {
-                setUpdateState((prev) => ({
-                  ...(prev ?? DEFAULT_UPDATE_STATE),
-                  status: "error",
-                  error: err instanceof Error ? err.message : String(err),
-                }));
-              });
-          }}
+          onCheckNow={() => runUpdateAction(api.checkUpdate(true))}
+          onStartInstall={() => runUpdateAction(api.startUpdateInstall())}
           onCancelInstall={() => {
             api.cancelUpdateInstall().then(setUpdateState).catch(() => {});
           }}
