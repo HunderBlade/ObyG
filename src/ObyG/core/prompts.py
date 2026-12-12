@@ -229,7 +229,7 @@ CROP_OCR_SFX_ADDON = r"""
 
 
 CROP_OCR_NO_SFX_ADDON = r"""
-- SFX EXCLUSION: if a crop contains ONLY hand-drawn sound effects / onomatopoeia / screams (SFX), set `"is_sfx": true` and `"text": ""` (skip it). Do NOT transcribe SFX.
+- SFX EXCLUSION: ONLY skip hand-drawn artistic background sound effects / onomatopoeia (e.g. ザバァァァ, スパァァァン) by setting `"is_sfx": true` and `"text": ""`. NEVER skip spoken dialogue, shouts, or screams printed in standard manga typeface (e.g. ぶひイイイッ!!!) — always transcribe them normally with `"is_sfx": false`.
 """
 
 
