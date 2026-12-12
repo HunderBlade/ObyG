@@ -137,3 +137,17 @@ def test_sort_boxes_reading_order_manga_right_to_left_top_to_bottom() -> None:
 
     ordered = sort_boxes_reading_order([left_box, lower_box, right_box], gray)
     assert ordered == [right_box, left_box, lower_box]
+
+
+def test_sort_boxes_reading_order_keeps_right_column_before_left_in_same_band() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    # Reproduces bottom panel: right (3 -> 4 -> 7 -> 8) before left (5 -> 6) even when 5 sits slightly higher than 7/8
+    b3 = DetectedBox(680.0, 760.0, 740.0, 920.0, 0.9, "text_bubble")
+    b4 = DetectedBox(500.0, 760.0, 570.0, 920.0, 0.9, "text_bubble")
+    b7 = DetectedBox(420.0, 880.0, 490.0, 1080.0, 0.9, "text_bubble")
+    b8 = DetectedBox(330.0, 930.0, 400.0, 1120.0, 0.9, "text_bubble")
+    b5 = DetectedBox(150.0, 750.0, 210.0, 890.0, 0.9, "text_bubble")
+    b6 = DetectedBox(40.0, 840.0, 120.0, 1040.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([b6, b8, b3, b5, b7, b4], gray)
+    assert ordered == [b3, b4, b7, b8, b5, b6]

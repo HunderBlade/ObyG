@@ -108,3 +108,24 @@ def test_parse_skips_sfx_when_include_sfx_false(tmp_path: Path) -> None:
     assert has_invalid is False
     assert len(items) == 1
     assert items[0]["text"] == "セリフ"
+
+
+def test_parse_keeps_bubble_text_even_if_marked_sfx_when_include_sfx_false(tmp_path: Path) -> None:
+    img_path = tmp_path / "page.png"
+    Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
+
+    detected = [
+        DetectedBox(100.0, 600.0, 160.0, 700.0, 0.90, "text_bubble", bubble_box=(80.0, 580.0, 180.0, 720.0)),
+    ]
+
+    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
+
+    assert req is not None
+    assert "[Crop #1 (speech bubble)]" in req.contents[0]
+
+    raw_response = json.dumps([{"id": 1, "text": "まぁ", "ruby": [], "is_sfx": True}])
+    items, has_invalid = req.parse(raw_response)
+    assert has_invalid is False
+    assert len(items) == 1
+    assert items[0]["text"] == "まぁ"

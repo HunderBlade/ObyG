@@ -307,20 +307,48 @@ def pad_box_for_furigana(
     )
 
 
+def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
+    """Return True if b must be read before a inside the same panel."""
+    ra = a.bubble_box if a.bubble_box is not None else a.rect
+    rb = b.bubble_box if b.bubble_box is not None else b.rect
+    # b is strictly above a with horizontal overlap (same vertical column)
+    if rb[3] <= ra[1] + 8.0 and min(ra[2], rb[2]) > max(ra[0], rb[0]):
+        return True
+    # b is strictly above a by a clear vertical gap (upper row before lower row)
+    row_h = max(ra[3] - ra[1], rb[3] - rb[1])
+    return ra[1] >= rb[3] + 0.5 * row_h
+
+
 def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list[DetectedBox]:
     """Order detected boxes by manga panel index, then right-to-left, top-to-bottom."""
     if len(boxes) <= 1:
         return list(boxes)
     panels = layout.panels_in_reading_order(gray)
 
-    def _sort_key(det: DetectedBox) -> tuple[int, float, float]:
-        anchor = det.bubble_box if det.bubble_box is not None else det.rect
+    by_panel: dict[int, list[DetectedBox]] = {}
+    for det in boxes:
         p_idx = layout.panel_index(panels, det.rect)
-        # Inside a panel: right-to-left (-center_x), then top-to-bottom (top_y)
-        cx = (anchor[0] + anchor[2]) / 2.0
-        return (p_idx, round(anchor[1] / 60.0), -cx)
+        by_panel.setdefault(p_idx, []).append(det)
 
-    return sorted(boxes, key=_sort_key)
+    ordered: list[DetectedBox] = []
+    for p_idx in sorted(by_panel):
+        group = sorted(
+            by_panel[p_idx],
+            key=lambda d: (
+                -((d.bubble_box or d.rect)[0] + (d.bubble_box or d.rect)[2]) / 2.0,
+                (d.bubble_box or d.rect)[1],
+            ),
+        )
+        for _ in range(len(group)):
+            swapped = False
+            for k in range(len(group) - 1):
+                if _must_read_before(group[k], group[k + 1]):
+                    group[k], group[k + 1] = group[k + 1], group[k]
+                    swapped = True
+            if not swapped:
+                break
+        ordered.extend(group)
+    return ordered
 
 
 def _run_rtdetr(rgb_image: Image.Image) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox]]:

@@ -119,13 +119,13 @@ def _parse_crop_response(
         crop_id = entry.get("id")
         if not isinstance(crop_id, int) or not (1 <= crop_id <= len(boxes)):
             continue
+        det = boxes[crop_id - 1]
         is_sfx = bool(entry.get("is_sfx"))
-        if is_sfx and not include_sfx:
+        if is_sfx and not include_sfx and det.bubble_box is None:
             continue
         text = _clean_ocr_text_value(entry.get("text", ""))
         if not text:
             continue
-        det = boxes[crop_id - 1]
         if furigana_enabled:
             pairs = _extract_ruby_pairs(entry.get("ruby"))
             if pairs:
@@ -158,7 +158,8 @@ def build_local_ocr_request(
     for idx, det in enumerate(boxes, start=1):
         padded = pad_box_for_furigana(det.rect, width, height, bubble_box=det.bubble_box)
         png_bytes = _encode_crop_png(rgb_image, padded)
-        contents.append(f"[Crop #{idx}]")
+        kind_hint = "speech bubble" if det.bubble_box is not None else "free text"
+        contents.append(f"[Crop #{idx} ({kind_hint})]")
         contents.append(types.Part.from_bytes(data=png_bytes, mime_type="image/png"))
 
     prompt = CROP_OCR_PROMPT + (CROP_OCR_SFX_ADDON if include_sfx else CROP_OCR_NO_SFX_ADDON)
