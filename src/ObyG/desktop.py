@@ -101,6 +101,7 @@ def main() -> None:
         min_size=(1020, 660),
     )
     bridge.attach(window)
+    state.set_exit_handler(window.destroy)
 
     def _on_drop(event) -> None:
         files = (event or {}).get("dataTransfer", {}).get("files", []) or []

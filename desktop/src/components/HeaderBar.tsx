@@ -1,4 +1,4 @@
-import { BookOpen, FolderClock, Moon, Sun, Wifi, WifiOff } from "lucide-react";
+import { BookOpen, Download, FolderClock, Moon, RefreshCw, Sun, Wifi, WifiOff } from "lucide-react";
 import type { ConnectionState, ThemeMode } from "../types";
 
 interface Props {
@@ -8,8 +8,11 @@ interface Props {
   theme: ThemeMode;
   connState: ConnectionState;
   disabled: boolean;
+  hasUpdateAvailable: boolean;
+  isCheckingUpdate: boolean;
   onToggleTheme: () => void;
   onOpenSavedChapters: () => void;
+  onOpenUpdate: () => void;
 }
 
 export function HeaderBar({
@@ -19,8 +22,11 @@ export function HeaderBar({
   theme,
   connState,
   disabled,
+  hasUpdateAvailable,
+  isCheckingUpdate,
   onToggleTheme,
   onOpenSavedChapters,
+  onOpenUpdate,
 }: Props) {
   const isConnected = connState === "connected";
   const connLabel =
@@ -76,6 +82,37 @@ export function HeaderBar({
           {isConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
           <span className="hidden sm:inline">{connLabel}</span>
         </span>
+
+        <button
+          type="button"
+          onClick={onOpenUpdate}
+          disabled={!isConnected}
+          title={
+            hasUpdateAvailable
+              ? "Có bản cập nhật mới — bấm để xem"
+              : "Kiểm tra cập nhật từ GitHub"
+          }
+          className="relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-50 cursor-pointer"
+          style={{
+            background: hasUpdateAvailable ? "var(--row-selected)" : "var(--bg-input)",
+            borderColor: hasUpdateAvailable ? "var(--accent)" : "var(--border)",
+            color: hasUpdateAvailable ? "var(--accent)" : "var(--text-main)",
+          }}
+        >
+          {isCheckingUpdate ? (
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5" />
+          )}
+          <span>Cập nhật</span>
+          {hasUpdateAvailable && (
+            <span
+              className="w-2 h-2 rounded-full"
+              style={{ background: "var(--danger)" }}
+              aria-label="Có bản cập nhật mới"
+            />
+          )}
+        </button>
 
         <button
           type="button"

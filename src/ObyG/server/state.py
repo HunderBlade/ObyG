@@ -104,6 +104,17 @@ from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_respo
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.translation_policy import resolve_translation_policy
 from ObyG.core.translator import translate_chapter
+from ObyG.core.updater import (
+    UpdateCancelledError,
+    UpdateError,
+    UpdateManifest,
+    check_for_update,
+    cleanup_stale_installers,
+    download_update_file,
+    get_installer_download_path,
+    get_local_build_identity,
+    launch_windows_installer,
+)
 from ObyG.core.workspace_state import (
     InvalidStateTransitionError,
     JobKind,
@@ -160,6 +171,15 @@ class ServerAppState:
 
         self._sub_lock = threading.Lock()
         self._subscribers: set[queue.Queue[tuple[str, dict[str, Any]]]] = set()
+
+        self._update_status: str = "idle"
+        self._update_manifest: UpdateManifest | None = None
+        self._update_error: str = ""
+        self._update_downloaded: int = 0
+        self._update_total: int = 0
+        self._update_cancel_event: threading.Event | None = None
+        self._update_thread: threading.Thread | None = None
+        self._on_request_exit: Callable[[], None] | None = None
 
     # ------------------------------------------------------------------
     # SSE Pub/Sub & Logging
@@ -274,6 +294,7 @@ class ServerAppState:
             "export_vi_prefix": cfg.export_vi_prefix,
             "export_pair_separator": cfg.export_pair_separator,
             "export_include_line_numbers": bool(cfg.export_include_line_numbers),
+            "check_update": bool(cfg.check_update),
             "theme": cfg.theme,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
@@ -1321,3 +1342,144 @@ class ServerAppState:
     def shutdown(self) -> None:
         self.cancel_ocr()
         self.cancel_translation()
+        self.cancel_update_download()
+
+    # ------------------------------------------------------------------
+    # Auto-Update
+    # ------------------------------------------------------------------
+    def set_exit_handler(self, fn: Callable[[], None] | None) -> None:
+        with self._lock:
+            self._on_request_exit = fn
+
+    def get_update_state(self) -> dict[str, Any]:
+        with self._lock:
+            local = get_local_build_identity()
+            manifest_dict = asdict(self._update_manifest) if self._update_manifest is not None else None
+            total = self._update_total
+            downloaded = self._update_downloaded
+            ratio = (downloaded / total) if total > 0 else 0.0
+            return {
+                "status": self._update_status,
+                "local_build": asdict(local),
+                "remote_manifest": manifest_dict,
+                "error": self._update_error,
+                "downloaded_bytes": downloaded,
+                "total_bytes": total,
+                "progress_ratio": min(1.0, max(0.0, ratio)),
+            }
+
+    def _publish_update_state(self) -> dict[str, Any]:
+        snap = self.get_update_state()
+        self.publish("update_state", snap)
+        return snap
+
+    def check_update(self, manual: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self._update_status in ("downloading", "installing"):
+                return self.get_update_state()
+            self._update_status = "checking"
+            self._update_error = ""
+            self._update_downloaded = 0
+            self._update_total = 0
+        self._publish_update_state()
+
+        try:
+            cleanup_stale_installers()
+        except Exception:
+            pass
+
+        result = check_for_update()
+        with self._lock:
+            self._update_status = str(result.status)
+            self._update_manifest = result.remote_manifest
+            self._update_error = result.error_message or ""
+        return self._publish_update_state()
+
+    def start_update_download(self) -> dict[str, Any]:
+        with self._lock:
+            if self.has_active_job():
+                raise ValueError(
+                    "Đang có tác vụ OCR hoặc dịch đang chạy. Vui lòng chờ hoàn tất hoặc hủy trước khi cập nhật."
+                )
+            if self._update_status in ("downloading", "installing"):
+                return self.get_update_state()
+            if self._update_manifest is None or self._update_status not in ("update_available", "error"):
+                raise ValueError("Hiện chưa có bản cập nhật khả dụng.")
+            manifest = self._update_manifest
+            cancel_ev = threading.Event()
+            self._update_cancel_event = cancel_ev
+            self._update_status = "downloading"
+            self._update_error = ""
+            self._update_downloaded = 0
+            self._update_total = 0
+
+        snap = self._publish_update_state()
+        t = threading.Thread(
+            target=self._run_update_download,
+            args=(manifest, cancel_ev),
+            daemon=True,
+            name="ObyG-UpdateDownload",
+        )
+        with self._lock:
+            self._update_thread = t
+        t.start()
+        return snap
+
+    def _run_update_download(self, manifest: UpdateManifest, cancel_ev: threading.Event) -> None:
+        last_emit = 0.0
+
+        def _on_progress(downloaded: int, total: int) -> None:
+            nonlocal last_emit
+            now = time.monotonic()
+            with self._lock:
+                self._update_downloaded = downloaded
+                self._update_total = total
+            if now - last_emit >= 0.1 or (total > 0 and downloaded >= total):
+                last_emit = now
+                self._publish_update_state()
+
+        try:
+            dest = get_installer_download_path(manifest)
+            download_update_file(
+                manifest.download_url,
+                dest,
+                expected_sha256=manifest.sha256,
+                on_progress=_on_progress,
+                cancel_event=cancel_ev,
+            )
+            launch_windows_installer(
+                dest,
+                silent=True,
+                expected_sha256=manifest.sha256,
+            )
+            with self._lock:
+                self._update_status = "installing"
+                exit_fn = self._on_request_exit
+            self._publish_update_state()
+            if exit_fn is not None:
+                timer = threading.Timer(0.4, exit_fn)
+                timer.daemon = True
+                timer.start()
+        except UpdateCancelledError:
+            with self._lock:
+                self._update_status = "update_available"
+                self._update_error = ""
+                self._update_downloaded = 0
+                self._update_total = 0
+            self._publish_update_state()
+        except UpdateError as exc:
+            with self._lock:
+                self._update_status = "error"
+                self._update_error = str(exc)
+            self._publish_update_state()
+        except Exception as exc:
+            with self._lock:
+                self._update_status = "error"
+                self._update_error = f"Lỗi khi cập nhật: {exc}"
+            self._publish_update_state()
+
+    def cancel_update_download(self) -> dict[str, Any]:
+        with self._lock:
+            if self._update_cancel_event is not None:
+                self._update_cancel_event.set()
+        return self.get_update_state()

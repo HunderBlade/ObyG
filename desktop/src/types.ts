@@ -74,6 +74,7 @@ export interface AppConfig {
   export_vi_prefix?: string;
   export_pair_separator?: string;
   export_include_line_numbers?: boolean;
+  check_update?: boolean;
   theme: ThemeMode;
   edit_split_ratio: number;
 }
@@ -150,4 +151,40 @@ export interface KeyHealthItem {
   ok: boolean;
   kind: string | null;
   detail: string;
+}
+
+export interface BuildIdentity {
+  version: string;
+  build_sha: string;
+  built_at: string;
+}
+
+export interface UpdateManifest {
+  version: string;
+  build_sha: string;
+  built_at: string;
+  sha256: string;
+  asset_name: string;
+  download_url: string;
+  release_notes: string;
+}
+
+export type UpdateStatusKind =
+  | "idle"
+  | "checking"
+  | "update_available"
+  | "up_to_date"
+  | "unsupported_in_dev"
+  | "downloading"
+  | "installing"
+  | "error";
+
+export interface UpdateState {
+  status: UpdateStatusKind;
+  local_build: BuildIdentity;
+  remote_manifest: UpdateManifest | null;
+  error: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  progress_ratio: number;
 }

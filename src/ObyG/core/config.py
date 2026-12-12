@@ -186,6 +186,7 @@ class AppConfig:
     export_vi_prefix: str = DEFAULT_EXPORT_VI_PREFIX
     export_pair_separator: str = DEFAULT_EXPORT_PAIR_SEPARATOR
     export_include_line_numbers: bool = False
+    check_update: bool = True
 
 
 @dataclass(frozen=True)
@@ -526,6 +527,7 @@ def load_config(
         export_vi_prefix=data.get("export_vi_prefix") if isinstance(data.get("export_vi_prefix"), str) else DEFAULT_EXPORT_VI_PREFIX,
         export_pair_separator=data.get("export_pair_separator") if isinstance(data.get("export_pair_separator"), str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         export_include_line_numbers=data.get("export_include_line_numbers") is True,
+        check_update=data.get("check_update") is not False,
     )
 
 
@@ -567,6 +569,7 @@ _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "export_vi_prefix": lambda v, c: _keep_text(v, c.export_vi_prefix),
     "export_pair_separator": lambda v, c: _keep_text(v, c.export_pair_separator),
     "export_include_line_numbers": lambda v, c: bool(v),
+    "check_update": lambda v, c: bool(v),
 }
 
 
@@ -643,6 +646,7 @@ def save_config(
         "export_vi_prefix": config.export_vi_prefix if isinstance(config.export_vi_prefix, str) else DEFAULT_EXPORT_VI_PREFIX,
         "export_pair_separator": config.export_pair_separator if isinstance(config.export_pair_separator, str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         "export_include_line_numbers": bool(config.export_include_line_numbers),
+        "check_update": bool(config.check_update),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

@@ -5,6 +5,7 @@ import type {
   EditPagePayload,
   KeyHealthItem,
   ModelOption,
+  UpdateState,
   WorkspaceSnapshot,
 } from "./types";
 
@@ -135,4 +136,12 @@ export const api = {
     }),
   clearAllCheckpoints: () => request<{ removed: number }>("/api/checkpoints/clear-all", { method: "POST" }),
   clearLogs: () => request<{ cleared: boolean }>("/api/logs/clear", { method: "POST" }),
+  getUpdateStatus: () => request<UpdateState>("/api/update/status"),
+  checkUpdate: (manual = false) =>
+    request<UpdateState>("/api/update/check", {
+      method: "POST",
+      body: JSON.stringify({ manual }),
+    }),
+  startUpdateInstall: () => request<UpdateState>("/api/update/install", { method: "POST", body: "{}" }),
+  cancelUpdateInstall: () => request<UpdateState>("/api/update/cancel", { method: "POST", body: "{}" }),
 };

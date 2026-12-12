@@ -10,6 +10,7 @@ import { SavedChaptersModal } from "./components/SavedChaptersModal";
 import { SetupPanel } from "./components/SetupPanel";
 import { SplitPane } from "./components/SplitPane";
 import { TranslateModal } from "./components/TranslateModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { deleteRow } from "./rowOps";
 import type {
   AppConfig,
@@ -17,8 +18,19 @@ import type {
   ConnectionState,
   EditPagePayload,
   EditSyncStatus,
+  UpdateState,
   WorkspaceSnapshot,
 } from "./types";
+
+const DEFAULT_UPDATE_STATE: UpdateState = {
+  status: "idle",
+  local_build: { version: "0.5.0", build_sha: "dev", built_at: "local" },
+  remote_manifest: null,
+  error: "",
+  downloaded_bytes: 0,
+  total_bytes: 0,
+  progress_ratio: 0,
+};
 
 type ActiveModal =
   | { kind: "none" }
@@ -26,7 +38,8 @@ type ActiveModal =
   | { kind: "saved_chapters" }
   | { kind: "api_keys" }
   | { kind: "translate" }
-  | { kind: "export_settings" };
+  | { kind: "export_settings" }
+  | { kind: "update" };
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
@@ -41,6 +54,8 @@ export default function App() {
   const flushEditRef = useRef<(() => Promise<void>) | null>(null);
 
   const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const autoCheckedRef = useRef(false);
 
   const loadEditPage = useCallback(async (idx: number) => {
     try {
@@ -126,6 +141,11 @@ export default function App() {
       }
     });
 
+    es.addEventListener("update_state", (ev) => {
+      const next = JSON.parse((ev as MessageEvent).data) as UpdateState;
+      setUpdateState(next);
+    });
+
     return () => {
       window.clearTimeout(fallbackTimer);
       es.close();
@@ -136,6 +156,26 @@ export default function App() {
     const isDark = snapshot?.config.theme === "dark";
     document.documentElement.classList.toggle("dark", Boolean(isDark));
   }, [snapshot?.config.theme]);
+
+  useEffect(() => {
+    if (connState !== "connected" || !snapshot || autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    api
+      .getUpdateStatus()
+      .then((st) => {
+        setUpdateState(st);
+        if (snapshot.config.check_update === false) return;
+        return api.checkUpdate(false).then((checked) => {
+          setUpdateState(checked);
+          if (checked.status === "update_available") {
+            setActiveModal((prev) => (prev.kind === "none" ? { kind: "update" } : prev));
+          }
+        });
+      })
+      .catch(() => {
+        // Ignore background update check errors on startup
+      });
+  }, [connState, snapshot]);
 
   const handleGoToPage = useCallback(
     async (idx: number) => {
@@ -253,10 +293,35 @@ export default function App() {
         theme={snapshot.config.theme}
         connState={connState}
         disabled={isBusy}
+        hasUpdateAvailable={updateState?.status === "update_available"}
+        isCheckingUpdate={
+          updateState?.status === "checking" || updateState?.status === "downloading"
+        }
         onToggleTheme={() =>
           updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
         }
         onOpenSavedChapters={() => setActiveModal({ kind: "saved_chapters" })}
+        onOpenUpdate={() => {
+          setActiveModal({ kind: "update" });
+          if (
+            !updateState ||
+            updateState.status === "idle" ||
+            updateState.status === "up_to_date" ||
+            updateState.status === "error" ||
+            updateState.status === "unsupported_in_dev"
+          ) {
+            api
+              .checkUpdate(true)
+              .then(setUpdateState)
+              .catch((err) => {
+                setUpdateState((prev) => ({
+                  ...(prev ?? DEFAULT_UPDATE_STATE),
+                  status: "error",
+                  error: err instanceof Error ? err.message : String(err),
+                }));
+              });
+          }
+        }}
       />
 
       <SplitPane
@@ -433,6 +498,45 @@ export default function App() {
           currentPageName={currentFile?.name}
           onClose={() => setActiveModal({ kind: "none" })}
           onSave={updateConfig}
+        />
+      )}
+
+      {activeModal.kind === "update" && (
+        <UpdateModal
+          updateState={updateState ?? DEFAULT_UPDATE_STATE}
+          isBusy={isBusy}
+          checkUpdateEnabled={snapshot.config.check_update !== false}
+          onClose={() => setActiveModal({ kind: "none" })}
+          onCheckNow={() => {
+            api
+              .checkUpdate(true)
+              .then(setUpdateState)
+              .catch((err) => {
+                setUpdateState((prev) => ({
+                  ...(prev ?? DEFAULT_UPDATE_STATE),
+                  status: "error",
+                  error: err instanceof Error ? err.message : String(err),
+                }));
+              });
+          }}
+          onStartInstall={() => {
+            api
+              .startUpdateInstall()
+              .then(setUpdateState)
+              .catch((err) => {
+                setUpdateState((prev) => ({
+                  ...(prev ?? DEFAULT_UPDATE_STATE),
+                  status: "error",
+                  error: err instanceof Error ? err.message : String(err),
+                }));
+              });
+          }}
+          onCancelInstall={() => {
+            api.cancelUpdateInstall().then(setUpdateState).catch(() => {});
+          }}
+          onToggleAutoCheck={(enabled) => {
+            void updateConfig({ check_update: enabled });
+          }}
         />
       )}
     </div>

@@ -180,6 +180,9 @@ class ObyGLocalServer:
                     if path == "/api/checkpoints":
                         self._send_json(HTTPStatus.OK, {"items": st.list_checkpoints()})
                         return
+                    if path == "/api/update/status":
+                        self._send_json(HTTPStatus.OK, st.get_update_state())
+                        return
                     if path.startswith("/api/image/"):
                         idx = int(path.split("/api/image/", 1)[1])
                         data, mime = st.get_image_bytes(idx)
@@ -328,6 +331,15 @@ class ObyGLocalServer:
                     if path == "/api/logs/clear":
                         st.clear_logs()
                         self._send_json(HTTPStatus.OK, {"cleared": True})
+                        return
+                    if path == "/api/update/check":
+                        self._send_json(HTTPStatus.OK, st.check_update(manual=bool(body.get("manual", False))))
+                        return
+                    if path == "/api/update/install":
+                        self._send_json(HTTPStatus.OK, st.start_update_download())
+                        return
+                    if path == "/api/update/cancel":
+                        self._send_json(HTTPStatus.OK, st.cancel_update_download())
                         return
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 except InvalidStateTransitionError as exc:
