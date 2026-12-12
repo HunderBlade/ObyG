@@ -312,7 +312,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
         self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "state.py").read_text(encoding="utf-8")
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=True)", src)
 
@@ -326,13 +326,6 @@ class TestOcrBatchRunner(unittest.TestCase):
             ["Dòng 1", "Dòng 2"],
         )
         self.assertEqual(parse_ocr_response_texts("[]"), [])
-
-        worker_src = (
-            (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ui" / "ocr_workflow.py")
-            .read_text(encoding="utf-8")
-            .split("def _run_single_page_ocr_worker", 1)[1]
-        )
-        self.assertIn("parse_ocr_response_texts(raw_text)", worker_src)
 
     def test_extensions_exclude_heic_and_single_pass_collect_handles_mixed_case(self) -> None:
         self.assertNotIn(".heic", EXTENSIONS)

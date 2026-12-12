@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import ctypes
 from datetime import datetime
+from enum import StrEnum
 import hashlib
 import json
 import os
@@ -58,11 +59,20 @@ class UpdateManifest:
     release_notes: str = ""
 
 
+class UpdateStatus(StrEnum):
+    """Explicit outcome status for auto-update checks."""
+
+    UP_TO_DATE = "up_to_date"
+    UPDATE_AVAILABLE = "update_available"
+    ERROR = "error"
+    UNSUPPORTED_IN_DEV = "unsupported_in_dev"
+
+
 @dataclass(frozen=True)
 class UpdateCheckResult:
     """Outcome of checking the rolling GitHub latest release."""
 
-    status: str  # "up_to_date" | "update_available" | "error" | "unsupported_in_dev"
+    status: UpdateStatus | str
     local_build: BuildIdentity
     remote_manifest: UpdateManifest | None = None
     error_message: str = ""
@@ -304,6 +314,8 @@ def download_update_file(
                     downloaded += len(chunk)
                     if on_progress is not None:
                         on_progress(downloaded, total_bytes)
+                if on_progress is not None and total_bytes <= 0 and downloaded > 0:
+                    on_progress(downloaded, downloaded)
 
         if cancel_event is not None and cancel_event.is_set():
             raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")

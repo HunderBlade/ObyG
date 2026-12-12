@@ -20,8 +20,8 @@ from ObyG.core.image_utils import _encode_clean_image_bytes, _open_rgb_with_orie
 from ObyG.core.prompts import (
     RUBY_PROMPT,
     SOM_PROMPT,
-    SomOcrItem,
-    SomRubyOcrItem,
+    SOM_PROMPT_SFX,
+    format_sfx_text,
     parse_ocr_response_items,
 )
 from ObyG.core.som_box_repair import (
@@ -126,15 +126,24 @@ class OcrRequest:
     contents: list[Any]
     schema: Any
     page: _Page
+    include_sfx: bool = False
 
     def parse(self, raw_text: str) -> tuple[list[dict[str, Any]], bool]:
         """Return (items with box_2d, has_invalid_box) from the model's JSON answer."""
-        return resolve_response(raw_text, self.page)
+        return resolve_response(raw_text, self.page, include_sfx=self.include_sfx)
 
 
-def build_request(image_path: Any, target_size: int, furigana: bool = False) -> OcrRequest | None:
+def build_request(
+    image_path: Any,
+    target_size: int,
+    furigana: bool = False,
+    include_sfx: bool = False,
+) -> OcrRequest | None:
     """Prepare the two-image request for a page, or None when no candidate column was found."""
     from google.genai import types
+    from ObyG.core.prompts import SomOcrItem, SomRubyOcrItem
+
+    tb._ensure_cv2_np()
 
     rgb_img, orientation = _open_rgb_with_orientation(image_path)
 
@@ -157,35 +166,45 @@ def build_request(image_path: Any, target_size: int, furigana: bool = False) -> 
 
     clean, mime = _encode_clean_image_bytes(rgb_img, image_path, orientation, target_size=target_size)
 
+    prompt_body = SOM_PROMPT_SFX if include_sfx else SOM_PROMPT
     contents = [
         "IMAGE 1 (clean page):",
         types.Part.from_bytes(data=clean, mime_type=mime),
         "IMAGE 2 (marked page):",
         types.Part.from_bytes(data=marked_buf.getvalue(), mime_type="image/jpeg"),
-        SOM_PROMPT + (RUBY_PROMPT if furigana else ""),
+        prompt_body + (RUBY_PROMPT if furigana else ""),
     ]
-    return OcrRequest(contents, list[SomRubyOcrItem] if furigana else list[SomOcrItem], page)
+    return OcrRequest(
+        contents,
+        list[SomRubyOcrItem] if furigana else list[SomOcrItem],
+        page,
+        include_sfx=include_sfx,
+    )
 
 
-def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], bool]:
+def resolve_response(
+    raw_text: str,
+    page: _Page,
+    include_sfx: bool = False,
+) -> tuple[list[dict[str, Any]], bool]:
     """Turn the model's JSON into OCR items. Gemini supplies the text and which marks it lies on; code
     decides boxes, where utterances split or join (from column distance) and the panel reading order."""
     parsed, _ = parse_ocr_response_items(raw_text)
-    extras = _read_extras(raw_text)
-    extras += [([], False, [], [])] * (len(parsed) - len(extras))   # (marks, dropped, columns, ruby)
+    extras = _read_extras(raw_text, include_sfx=include_sfx)
+    extras += [([], False, [], [], False)] * (len(parsed) - len(extras))   # (marks, dropped, columns, ruby, is_sfx)
     H, W = page.gray.shape
-    for k, (entry, (marks, dropped, columns, entry_ruby)) in enumerate(zip(parsed, extras)):
+    for k, (entry, (marks, dropped, columns, entry_ruby, is_sfx)) in enumerate(zip(parsed, extras)):
         text = entry["text"].strip()
-        if dropped and (
+        if dropped and not is_sfx and (
             _POLITE_END.search(text)  # a handwritten remark flagged as incidental
             or (tb._text_len(text) <= 4 and entry["box_2d"] is not None
                 and (_framed_label(_px(entry["box_2d"], W, H), page) or _under_icon(_px(entry["box_2d"], W, H), page)))
             or (tb._text_len(text) <= 4 and any(1 <= m <= len(page.rects) for m in marks)
                 and _framed_label(_union_all([page.rects[m - 1] for m in marks if 1 <= m <= len(page.rects)]), page))
         ):
-            extras[k] = (marks, False, columns, entry_ruby)
+            extras[k] = (marks, False, columns, entry_ruby, is_sfx)
     claimed = {
-        m - 1 for entry, (marks, dropped, _, _) in zip(parsed, extras)
+        m - 1 for entry, (marks, dropped, _, _, _) in zip(parsed, extras)
         if not dropped and not _LONE_KANA.match(entry["text"].strip())
         for m in marks if 1 <= m <= len(page.rects)
         # a dotted line named for a text without dots stays free for the block it belongs to
@@ -202,8 +221,8 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         x2, y2 = min(float(W), r[2] + pad), min(float(H), r[3] + pad)
         return [round(y1 / H * 1000), round(x1 / W * 1000), round(y2 / H * 1000), round(x2 / W * 1000)]
 
-    for index, (entry, (marks, dropped, entry_columns, entry_ruby)) in enumerate(zip(parsed, extras)):
-        if dropped or _SCRAWLED_SYMBOLS.match(entry["text"]):  # sound effects, writing on drawn objects
+    for index, (entry, (marks, dropped, entry_columns, entry_ruby, is_sfx)) in enumerate(zip(parsed, extras)):
+        if dropped or (not is_sfx and _SCRAWLED_SYMBOLS.match(entry["text"])):  # sound effects (unless include_sfx), writing on drawn objects
             continue
         entry_columns = _columns_in_text_order(entry_columns, entry["text"], page.rects)
         text = strip_leaked_mark_number(collapse_letter_spacing(_choose_text(entry["text"], entry_columns)))
@@ -211,7 +230,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
             text = re.sub(r"\s+", "", _LATIN_PREFIX.sub("", text))
         guess = _px(entry["box_2d"], W, H) if entry["box_2d"] is not None else None
         is_margin_digits = _DIGITS_ONLY.match(text) and (guess is None or guess[1] < 0.06 * H or guess[3] > 0.94 * H)
-        if _SCRIBBLE.match(text.strip()) or _LONE_KANA.match(text) or is_margin_digits or _LONE_SMALL_KANA.match(re.sub(r"\s+", "", text)):  # scores, page numbers and other figures drawn into the art
+        if not is_sfx and (_SCRIBBLE.match(text.strip()) or _LONE_KANA.match(text) or is_margin_digits or _LONE_SMALL_KANA.match(re.sub(r"\s+", "", text))):  # scores, page numbers and other figures drawn into the art
             continue
         selected = [m - 1 for m in marks if 1 <= m <= len(page.rects)]
         columns = [(t, [m - 1 for m in ms if 1 <= m <= len(page.rects)]) for ms, t in entry_columns]
@@ -230,9 +249,9 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
                 blocks.append(_Block(text, guess, [page.rects[own[0]]], [], to_box_2d(page.rects[own[0]])))
                 continue
 
-        if _DOTS_ONLY.match(text) and _dots_read_off_art(selected, guess, page):
+        if not is_sfx and _DOTS_ONLY.match(text) and _dots_read_off_art(selected, guess, page):
             continue
-        if _is_art_reading(selected, text, guess, page):
+        if not is_sfx and _is_art_reading(selected, text, guess, page):
             continue
         selected = _drop_below_closing_dots(selected, columns, page)
         named = list(selected)
@@ -248,7 +267,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         selected = _keep_column_tails(named, kept, columns, page) if kept else kept
         if not selected and guess is not None and named:
             others = {
-                m - 1 for k, (ms, gone, _, _) in enumerate(extras[:len(parsed)]) if k != index and not gone
+                m - 1 for k, (ms, gone, _, _, _) in enumerate(extras[:len(parsed)]) if k != index and not gone
                 for m in ms if 1 <= m <= len(page.rects)
             }
             selected = _own_numbers(named, others, text, guess, page)
@@ -262,7 +281,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
                 claimed.update(sup)
         if not selected:  # nothing usable: fall back to Gemini's own box
             has_invalid = has_invalid or guess is None
-            blocks.append(_Block(text, guess, [], [], ruby=list(entry_ruby)))
+            blocks.append(_Block(text, guess, [], [], ruby=list(entry_ruby), is_sfx=is_sfx))
             continue
         text, columns = _in_reading_order(text, [(t, [i for i in ms if i in selected]) for t, ms in columns], page) \
             if all(any(i in selected for i in ms) for _, ms in columns) else (text, columns)
@@ -270,7 +289,7 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         extra += _covered_columns(selected + extra, guess, page, claimed | set(extra))
         extra += _side_dots(selected + extra, text, page, claimed | set(extra))
         claimed.update(extra)
-        block = _Block(text, guess, [page.rects[i] for i in selected + extra], columns, ruby=list(entry_ruby))
+        block = _Block(text, guess, [page.rects[i] for i in selected + extra], columns, ruby=list(entry_ruby), is_sfx=is_sfx)
         dotted = [i for i in selected if i in page.chains]
         if dotted and guess is not None and not any(tb._inter(page.rects[i], guess) for i in selected if i not in page.chains):
             # every non-dot mark misses Gemini's box: the lettering itself is invisible to the detector
@@ -282,7 +301,10 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
                 block.text = before + text + after
                 block.keep_guess = tb._text_len(text) <= 4
                 block.columns = []
-        blocks.extend(_split_block(block, page))
+        if block.is_sfx:
+            blocks.append(block)
+        else:
+            blocks.extend(_split_block(block, page))
 
     panels = layout.panels_in_reading_order(page.gray)
     blocks = _merge_blocks(_join_repeated(_absorb_echoes(_join_split_pauses(blocks), page), page), panels, page)
@@ -386,4 +408,6 @@ def resolve_response(raw_text: str, page: _Page) -> tuple[list[dict[str, Any]], 
         pairs = blocks[idx].ruby if idx < len(blocks) else []
         if pairs:
             item["text"] = furigana.annotate(item["text"], list(pairs))
+        if idx < len(blocks) and blocks[idx].is_sfx:
+            item["text"] = format_sfx_text(item["text"])
     return ordered, has_invalid

@@ -100,6 +100,11 @@ ObyG/
 
 ---
 
+## Log lỗi API & giới hạn tốc độ
+
+- Lỗi API được phân loại riêng (429 rate limit, hết quota ngày, 503 quá tải, key sai...) và ghi vào `ObyG_Data/logs/obyg.log` (xoay vòng, đã che API key).
+- Ứng dụng tự giới hạn RPM theo model (mặc định ~80% hạn mức: Flash Lite 12, Flash 4). Có thể ghi đè trong `config.json`: `"rpm_overrides": {"gemini-3.5-flash-lite": 10}`.
+
 ## Giấy phép
 
 Phát hành theo [MIT License](LICENSE).

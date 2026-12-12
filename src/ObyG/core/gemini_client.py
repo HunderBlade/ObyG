@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable, Iterable
 
+from ObyG.core.api_errors import classify_api_error, redact_secrets
 from ObyG.core.config import (
     API_PROVIDER_VERTEX_EXPRESS,
     DEFAULT_API_MODE,
@@ -109,6 +110,28 @@ def fetch_available_models(
             client.close()
 
 
+def probe_api_key(
+    api_key: str,
+    api_mode: str = DEFAULT_API_MODE,
+    client_factory: Callable[[str], Any] | None = None,
+) -> None:
+    """Verify an API key with a lightweight metadata call (no generation quota consumed)."""
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not clean_key:
+        raise ValueError("API key must not be empty.")
+
+    if client_factory is not None:
+        client = client_factory(clean_key)
+    else:
+        client = create_genai_client(clean_key, api_mode=api_mode)
+
+    try:
+        next(iter(client.models.list()), None)
+    finally:
+        if hasattr(client, "close"):
+            client.close()
+
+
 _FATAL_STATUS_CODES = {400, 401, 403, 404}
 _FATAL_ERROR_MARKERS = (
     "API_KEY_INVALID",
@@ -123,59 +146,16 @@ _FATAL_HTTP_STATUS_RE = re.compile(
 
 
 def is_fatal_api_error(exc: Exception) -> bool:
-    """Classify permanent auth/config/model API errors as fatal (non-retryable)."""
-    for attr in ("code", "status_code"):
-        status = getattr(exc, attr, None)
-        if isinstance(status, int) and status in _FATAL_STATUS_CODES:
-            return True
-
-    upper_msg = str(exc).upper()
-    if any(marker in upper_msg for marker in _FATAL_ERROR_MARKERS):
-        return True
-    return bool(_FATAL_HTTP_STATUS_RE.search(upper_msg))
+    """Classify permanent auth/config/model/daily-quota API errors as fatal (non-retryable)."""
+    return classify_api_error(exc).is_fatal
 
 
-def _sanitize_error_message(exc: Exception | str, api_key: str) -> str:
-    """Redact API key from exception text and keep first line concise."""
-    first_line = str(exc).split("\n")[0]
-    if api_key:
-        first_line = first_line.replace(api_key, "***")
+def _sanitize_error_message(exc: Exception | str, api_key: str | Iterable[str]) -> str:
+    """Redact API key(s) from exception text and keep first line concise."""
+    first_line = redact_secrets(str(exc), api_key).split("\n")[0]
     return first_line[:220]
 
 
-def format_friendly_api_error(exc: Exception | str, api_key: str = "") -> str:
+def format_friendly_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") -> str:
     """Format API or network exceptions into concise, redacted Vietnamese messages."""
-    sanitized = _sanitize_error_message(exc, api_key).strip()
-    lower = sanitized.lower()
-    http_match = _FATAL_HTTP_STATUS_RE.search(sanitized.upper())
-    http_code = http_match.group(1) if http_match else ""
-
-    if "503" in lower or "unavailable" in lower or "high demand" in lower or "overloaded" in lower:
-        return "503 Máy chủ Gemini đang quá tải tạm thời"
-    if "429" in lower or "resource_exhausted" in lower or "rate limit" in lower or "quota" in lower:
-        return "429 Vượt giới hạn tốc độ / hạn mức (Rate limit)"
-    if (
-        http_code in ("401", "403")
-        or "api_key_invalid" in lower
-        or "permission_denied" in lower
-        or "unauthenticated" in lower
-    ):
-        return "401/403 API Key không hợp lệ hoặc bị từ chối quyền"
-    if http_code == "404" or "not_found" in lower:
-        return "404 Model không tồn tại hoặc không khả dụng"
-    if http_code == "400" or "invalid_argument" in lower:
-        return "400 Yêu cầu không hợp lệ (kiểm tra Model / Thinking Level / Chế độ API)"
-    if (
-        "timeout" in lower
-        or "timed out" in lower
-        or "connection" in lower
-        or "ssl" in lower
-        or "network" in lower
-        or "getaddrinfo" in lower
-    ):
-        return "Lỗi kết nối mạng / Timeout"
-
-    match = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", sanitized)
-    if match:
-        return match.group(1).strip()[:180]
-    return sanitized or "Lỗi không xác định"
+    return classify_api_error(exc, api_key).message_vi

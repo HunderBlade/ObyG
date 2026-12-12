@@ -8,11 +8,50 @@ from typing import Any, Sequence
 from ObyG.core.image_utils import build_page_checkpoint_keys, common_image_root
 
 
-def format_page_export_lines(items: list[dict[str, Any]]) -> list[str]:
-    """Return non-empty trimmed text lines for final chapter_ocr.txt export."""
+def has_any_translation(ocr_results: dict[int, list[dict[str, Any]]]) -> bool:
+    """Return True if at least one item across any page has a non-empty vi_text."""
+    for items in ocr_results.values():
+        for item in items:
+            if str(item.get("vi_text", "")).strip():
+                return True
+    return False
+
+
+def _strip_bilingual_suffix(stem: str) -> str:
+    lower_stem = stem.lower()
+    if lower_stem.endswith("_jap"):
+        return stem[:-4]
+    if lower_stem.endswith("_vi"):
+        return stem[:-3]
+    if lower_stem.endswith("_bilingual"):
+        return stem[:-10]
+    return stem
+
+
+def derive_bilingual_export_paths(base_path: Path) -> tuple[Path, Path]:
+    """Return (<stem>_jap<suffix>, <stem>_vi<suffix>), normalizing existing _jap/_vi/_bilingual stems."""
+    target = Path(base_path)
+    stem = _strip_bilingual_suffix(target.stem)
+    suffix = target.suffix or ".txt"
+    return (
+        target.with_name(f"{stem}_jap{suffix}"),
+        target.with_name(f"{stem}_vi{suffix}"),
+    )
+
+
+def derive_interleaved_export_path(base_path: Path) -> Path:
+    """Return <stem>_bilingual<suffix>, normalizing existing _jap/_vi/_bilingual stems."""
+    target = Path(base_path)
+    stem = _strip_bilingual_suffix(target.stem)
+    suffix = target.suffix or ".txt"
+    return target.with_name(f"{stem}_bilingual{suffix}")
+
+
+def format_page_export_lines(items: list[dict[str, Any]], field: str = "text") -> list[str]:
+    """Return non-empty trimmed text lines for final chapter export."""
     lines: list[str] = []
     for item in items:
-        clean_line = str(item.get("text", "")).strip()
+        clean_line = str(item.get(field, "")).strip()
         if clean_line:
             lines.append(clean_line)
     return lines
@@ -39,6 +78,7 @@ def folder_export_path(opened: Sequence[Any], image_files: list[Path]) -> Path |
 def format_chapter_export_text(
     image_files: list[Path],
     ocr_results: dict[int, list[dict[str, Any]]],
+    field: str = "text",
 ) -> str:
     """Format full chapter export text with 2 blank lines (\\n\\n\\n) separating pages."""
     if not image_files:
@@ -46,9 +86,75 @@ def format_chapter_export_text(
     keys = build_page_checkpoint_keys(image_files)
     blocks: list[str] = []
     for i, label in enumerate(keys):
-        lines = format_page_export_lines(ocr_results.get(i, []))
+        lines = format_page_export_lines(ocr_results.get(i, []), field=field)
         if lines:
             blocks.append(f"/{label}\n" + "\n".join(lines))
+        else:
+            blocks.append(f"/{label}")
+    return "\n\n\n".join(blocks) + "\n"
+
+
+def format_interleaved_page_blocks(
+    items: list[dict[str, Any]],
+    *,
+    jp_prefix: str = "// ",
+    vi_prefix: str = "",
+    pair_separator: str = "blank",
+    include_line_numbers: bool = False,
+) -> str:
+    """Format one page of JP/VI pairs with customizable prefixes and separator for typesetting."""
+    pairs: list[str] = []
+    num = 0
+    for item in items:
+        jp_text = str(item.get("text", "")).strip()
+        vi_text = str(item.get("vi_text", "")).strip()
+        if not jp_text and not vi_text:
+            continue
+        num += 1
+        num_prefix = f"{num}. " if include_line_numbers else ""
+        pair_lines: list[str] = []
+        if jp_text:
+            pair_lines.append(f"{num_prefix}{jp_prefix}{jp_text}")
+        if vi_text:
+            vi_num = num_prefix if not jp_text else ""
+            pair_lines.append(f"{vi_num}{vi_prefix}{vi_text}")
+        pairs.append("\n".join(pair_lines))
+
+    if not pairs:
+        return ""
+    if pair_separator in ("none", ""):
+        joiner = "\n"
+    elif pair_separator == "blank":
+        joiner = "\n\n"
+    else:
+        joiner = f"\n{pair_separator}\n"
+    return joiner.join(pairs)
+
+
+def format_chapter_interleaved_export_text(
+    image_files: list[Path],
+    ocr_results: dict[int, list[dict[str, Any]]],
+    *,
+    jp_prefix: str = "// ",
+    vi_prefix: str = "",
+    pair_separator: str = "blank",
+    include_line_numbers: bool = False,
+) -> str:
+    """Format full chapter interleaved JP/VI export text with /<page_label> headers."""
+    if not image_files:
+        return ""
+    keys = build_page_checkpoint_keys(image_files)
+    blocks: list[str] = []
+    for i, label in enumerate(keys):
+        body = format_interleaved_page_blocks(
+            ocr_results.get(i, []),
+            jp_prefix=jp_prefix,
+            vi_prefix=vi_prefix,
+            pair_separator=pair_separator,
+            include_line_numbers=include_line_numbers,
+        )
+        if body:
+            blocks.append(f"/{label}\n{body}")
         else:
             blocks.append(f"/{label}")
     return "\n\n\n".join(blocks) + "\n"

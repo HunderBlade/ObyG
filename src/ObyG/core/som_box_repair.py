@@ -740,9 +740,11 @@ def _light_ink_in_box(guess: tuple, text: str, page: _Page) -> tuple | None:
     bright = (crop > thresh).astype(np.uint8)
     n, _, stats, _ = cv2.connectedComponentsWithStats(bright, connectivity=8)
     crop_w, crop_h = x2 - x1, y2 - y1
-    comps = []
+    comps, masses = [], []
     for i in range(1, n):
         cx, cy, cw, chh, ca = (int(v) for v in stats[i])
+        if max(cw, chh) > 3.5 * ch:
+            masses.append((float(x1 + cx), float(y1 + cy), float(x1 + cx + cw), float(y1 + cy + chh)))
         if not (0.15 * ch <= max(cw, chh) <= 3.5 * ch) or ca < max(8, int(0.12 * cw * chh)):
             continue
         if cw >= 0.92 * crop_w and chh >= 0.92 * crop_h:
@@ -756,6 +758,12 @@ def _light_ink_in_box(guess: tuple, text: str, page: _Page) -> tuple | None:
         tb._capacity(light_box, ch) >= 0.45 * need
         or len(comps) >= max(2, int(0.4 * need))
     )
+    # a few bright dots cannot hold the text; and when a big bright shape (halos run together) reaches well
+    # past what was found, part of the lettering is inside that shape: neither says where the text is
+    if tb._capacity(light_box, ch) < 0.3 * need or any(
+            m[0] < light_box[0] - ch or m[2] > light_box[2] + ch or m[1] < light_box[1] - ch or m[3] > light_box[3] + ch
+            for m in masses):
+        return None
     if enough and light_box[2] - light_box[0] >= 0.4 * ch and light_box[3] - light_box[1] >= 0.4 * ch:
         return light_box
     return None
@@ -843,6 +851,11 @@ def _absorb_right_furigana(box: tuple, text: str, page: _Page) -> tuple:
             continue
         kept.append(c)
 
+    # a reading has at least one kana-sized shape; lone specks and slivers do not widen the box
+    anchors = [c for c in kept if max(c[2] - c[0], c[3] - c[1]) >= 0.3 * ch and min(c[2] - c[0], c[3] - c[1]) >= 0.22 * ch]
+    near = 0.3 * ch
+    kept = [c for c in kept if any(
+        c[0] - a[2] <= near and a[0] - c[2] <= near and c[1] - a[3] <= near and a[1] - c[3] <= near for a in anchors)]
     if not kept:
         return box
     return (
