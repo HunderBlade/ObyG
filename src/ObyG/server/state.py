@@ -27,6 +27,7 @@ from ObyG.core.config import (
     PROMPT_MODE_MANGA_VI,
     RuntimeBatchConfig,
     TRANSLATION_MODE_BEFORE,
+    apply_config_patch,
     build_checkpoint_path,
     build_ocr_key_pool,
     clear_all_checkpoints,
@@ -339,58 +340,7 @@ class ServerAppState:
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            cfg = self._config
-            raw_keys = patch.get("ocr_api_keys")
-            raw_primary = patch.get("api_key", cfg.api_key)
-            if raw_keys is not None or "api_key" in patch:
-                keys = normalize_ocr_api_keys(raw_keys if raw_keys is not None else cfg.ocr_api_keys, raw_primary)
-                primary = str(raw_primary or "").strip() or (keys[0] if keys else "")
-            else:
-                keys = list(cfg.ocr_api_keys)
-                primary = cfg.api_key
-
-            new_cfg = AppConfig(
-                api_key=primary,
-                ocr_api_keys=tuple(keys),
-                api_mode=normalize_api_mode(patch.get("api_mode", cfg.api_mode)),
-                model=str(patch.get("model", cfg.model) or cfg.model).strip(),
-                thinking_level=str(patch.get("thinking_level", cfg.thinking_level) or cfg.thinking_level).strip(),
-                num_threads=normalize_num_threads(patch.get("num_threads", cfg.num_threads)),
-                prompt_mode=normalize_prompt_mode(patch.get("prompt_mode", cfg.prompt_mode)),
-                translation_mode=normalize_translation_mode(patch.get("translation_mode", cfg.translation_mode)),
-                translation_honorifics=normalize_honorifics_mode(
-                    patch.get("honorifics_mode", cfg.translation_honorifics)
-                ),
-                translation_context_enabled=bool(
-                    patch.get("translation_context_enabled", cfg.translation_context_enabled)
-                ),
-                translation_context_text=str(
-                    patch.get("translation_context_text", cfg.translation_context_text) or ""
-                ),
-                translation_view_mode=normalize_translation_view_mode(
-                    patch.get("translation_view_mode", cfg.translation_view_mode)
-                ),
-                editor_text_size=normalize_editor_text_size(patch.get("editor_text_size", cfg.editor_text_size)),
-                editor_font_px=normalize_editor_font_px(patch.get("editor_font_px", cfg.editor_font_px)),
-                export_furigana=bool(patch.get("export_furigana", cfg.export_furigana)),
-                bilingual_export_mode=normalize_bilingual_export_mode(
-                    patch.get("bilingual_export_mode", cfg.bilingual_export_mode)
-                ),
-                export_jp_prefix=str(patch.get("export_jp_prefix", cfg.export_jp_prefix))
-                if patch.get("export_jp_prefix") is not None
-                else cfg.export_jp_prefix,
-                export_vi_prefix=str(patch.get("export_vi_prefix", cfg.export_vi_prefix))
-                if patch.get("export_vi_prefix") is not None
-                else cfg.export_vi_prefix,
-                export_pair_separator=str(patch.get("export_pair_separator", cfg.export_pair_separator))
-                if patch.get("export_pair_separator") is not None
-                else cfg.export_pair_separator,
-                export_include_line_numbers=bool(
-                    patch.get("export_include_line_numbers", cfg.export_include_line_numbers)
-                ),
-                theme=normalize_theme(patch.get("theme", cfg.theme)),
-                edit_split_ratio=normalize_edit_split_ratio(patch.get("edit_split_ratio", cfg.edit_split_ratio)),
-            )
+            new_cfg = apply_config_patch(self._config, patch)
             self._config = new_cfg
             save_config(self._config_file, new_cfg)
             data = self._serialize_config()

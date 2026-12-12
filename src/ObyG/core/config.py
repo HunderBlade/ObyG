@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import hashlib
 import json
@@ -528,6 +528,73 @@ def load_config(
         export_pair_separator=data.get("export_pair_separator") if isinstance(data.get("export_pair_separator"), str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         export_include_line_numbers=data.get("export_include_line_numbers") is True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Config patch: the single place that merges a partial update into AppConfig.
+# ---------------------------------------------------------------------------
+
+# Patch keys that differ from the AppConfig field name (wire name -> field name).
+CONFIG_PATCH_ALIASES: dict[str, str] = {
+    "honorifics_mode": "translation_honorifics",
+}
+
+
+def _keep_text(value: Any, current: str) -> str:
+    return current if value is None else str(value)
+
+
+# field name -> coercer(value, current_config). Every AppConfig field except the
+# coupled api_key/ocr_api_keys pair must have an entry (enforced by tests).
+_PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
+    "model": lambda v, c: str(v or c.model).strip(),
+    "thinking_level": lambda v, c: str(v or c.thinking_level).strip(),
+    "num_threads": lambda v, c: normalize_num_threads(v),
+    "api_mode": lambda v, c: normalize_api_mode(v),
+    "prompt_mode": lambda v, c: normalize_prompt_mode(v),
+    "export_furigana": lambda v, c: bool(v),
+    "theme": lambda v, c: normalize_theme(v),
+    "translation_view_mode": lambda v, c: normalize_translation_view_mode(v),
+    "translation_mode": lambda v, c: normalize_translation_mode(v),
+    "translation_honorifics": lambda v, c: normalize_honorifics_mode(v),
+    "translation_context_enabled": lambda v, c: bool(v),
+    "translation_context_text": lambda v, c: str(v or ""),
+    "rpm_overrides": lambda v, c: clean_rpm_overrides(v),
+    "edit_split_ratio": lambda v, c: normalize_edit_split_ratio(v),
+    "editor_text_size": lambda v, c: normalize_editor_text_size(v),
+    "editor_font_px": lambda v, c: normalize_editor_font_px(v),
+    "bilingual_export_mode": lambda v, c: normalize_bilingual_export_mode(v),
+    "export_jp_prefix": lambda v, c: _keep_text(v, c.export_jp_prefix),
+    "export_vi_prefix": lambda v, c: _keep_text(v, c.export_vi_prefix),
+    "export_pair_separator": lambda v, c: _keep_text(v, c.export_pair_separator),
+    "export_include_line_numbers": lambda v, c: bool(v),
+}
+
+
+def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
+    """Return a new AppConfig with ``patch`` merged in.
+
+    Keys absent from the patch keep their current value. Invalid values fall back to
+    a valid value (current or default) without raising. Unknown keys are ignored.
+    ``honorifics_mode`` is accepted as an alias of ``translation_honorifics``.
+    """
+    normalized: dict[str, Any] = {}
+    for key, value in patch.items():
+        normalized[CONFIG_PATCH_ALIASES.get(key, key)] = value
+
+    changes: dict[str, Any] = {}
+    for name, coerce in _PATCH_COERCERS.items():
+        if name in normalized:
+            changes[name] = coerce(normalized[name], config)
+
+    if "api_key" in normalized or "ocr_api_keys" in normalized:
+        raw_primary = normalized.get("api_key", config.api_key)
+        raw_keys = normalized.get("ocr_api_keys")
+        keys = normalize_ocr_api_keys(raw_keys if raw_keys is not None else config.ocr_api_keys, raw_primary)
+        changes["api_key"] = str(raw_primary or "").strip() or (keys[0] if keys else "")
+        changes["ocr_api_keys"] = tuple(keys)
+
+    return replace(config, **changes)
 
 
 def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:

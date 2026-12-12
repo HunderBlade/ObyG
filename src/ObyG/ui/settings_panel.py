@@ -13,6 +13,7 @@ from ObyG.core.config import (
     API_MODE_OPTIONS,
     API_PROVIDER_AI_STUDIO,
     AppConfig,
+    apply_config_patch,
     CHECKPOINTS_DIR,
     CONFIG_FILE,
     DEFAULT_API_MODE,
@@ -831,35 +832,29 @@ class SettingsPanelMixin:
             self.after(150, lambda: self.refresh_models_async(manual=False))
 
     def save_settings(self):
-        cfg = AppConfig(
-            api_key=self.entry_api.get().strip(),
-            thinking_level=self.combo_thinking.get(),
-            num_threads=normalize_num_threads(self.combo_threads.get()),
-            model=self.combo_model.get().strip() or DEFAULT_MODEL,
-            api_mode=normalize_api_mode(self.combo_api_mode.get()),
-            prompt_mode=normalize_prompt_mode(self.combo_prompt_mode.get()),
-            export_furigana=self._export_furigana_selected(),
-            theme=normalize_theme(getattr(self, "theme_mode", DEFAULT_THEME)),
-            translation_view_mode=normalize_translation_view_mode(
-                getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE)
-            ),
-            translation_mode=self._get_selected_translation_mode(),
-            translation_honorifics=normalize_honorifics_mode(
-                getattr(self, "translation_honorifics", DEFAULT_HONORIFICS_MODE)
-            ),
-            translation_context_enabled=bool(getattr(self, "translation_context_enabled", False)),
-            translation_context_text=str(getattr(self, "translation_context_text", "") or ""),
-            rpm_overrides=dict(getattr(self, "rpm_overrides", {})),
-            edit_split_ratio=getattr(self, "edit_split_ratio", 0.54),
-            ocr_api_keys=normalize_ocr_api_keys(
-                getattr(self, "ocr_api_keys", ()),
-                primary_key=self.entry_api.get().strip(),
-            ),
-            editor_text_size=normalize_editor_text_size(
-                getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE)
-            ),
-        )
-        save_config(CONFIG_FILE, cfg, on_error=self.log)
+        patch = {
+            "api_key": self.entry_api.get().strip(),
+            "thinking_level": self.combo_thinking.get(),
+            "num_threads": self.combo_threads.get(),
+            "model": self.combo_model.get().strip() or DEFAULT_MODEL,
+            "api_mode": self.combo_api_mode.get(),
+            "prompt_mode": self.combo_prompt_mode.get(),
+            "export_furigana": self._export_furigana_selected(),
+            "theme": getattr(self, "theme_mode", DEFAULT_THEME),
+            "translation_view_mode": getattr(self, "translation_view_mode", DEFAULT_TRANSLATION_VIEW_MODE),
+            "translation_mode": self._get_selected_translation_mode(),
+            "translation_honorifics": getattr(self, "translation_honorifics", DEFAULT_HONORIFICS_MODE),
+            "translation_context_enabled": bool(getattr(self, "translation_context_enabled", False)),
+            "translation_context_text": str(getattr(self, "translation_context_text", "") or ""),
+            "rpm_overrides": dict(getattr(self, "rpm_overrides", {})),
+            "edit_split_ratio": getattr(self, "edit_split_ratio", 0.54),
+            "ocr_api_keys": getattr(self, "ocr_api_keys", ()),
+            "editor_text_size": getattr(self, "editor_text_size", DEFAULT_EDITOR_TEXT_SIZE),
+        }
+        # Start from the persisted config so fields the Tk UI does not edit
+        # (editor_font_px, export_* ...) are preserved instead of reset.
+        base = load_config(CONFIG_FILE)
+        save_config(CONFIG_FILE, apply_config_patch(base, patch), on_error=self.log)
 
     def apply_theme(self, mode: str, persist: bool = False) -> None:
         target = normalize_theme(mode)
