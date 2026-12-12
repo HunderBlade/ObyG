@@ -137,8 +137,13 @@ def unletterbox_boxes(
     return out
 
 
-def nms_boxes(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float = DEFAULT_NMS_IOU) -> list[int]:
-    """Greedy Non-Maximum Suppression over [N, 4] xyxy boxes."""
+def nms_boxes(
+    boxes: np.ndarray,
+    scores: np.ndarray,
+    iou_threshold: float = DEFAULT_NMS_IOU,
+    containment_threshold: float = 0.70,
+) -> list[int]:
+    """Greedy Non-Maximum Suppression with optional containment (IoS) suppression."""
     if len(boxes) == 0:
         return []
     x1 = boxes[:, 0]
@@ -162,7 +167,9 @@ def nms_boxes(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float = DEFA
         inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
         union = areas[i] + areas[rest] - inter
         iou = np.where(union > 0.0, inter / union, 0.0)
-        order = rest[iou <= iou_threshold]
+        min_area = np.minimum(areas[i], areas[rest])
+        ios = np.where(min_area > 0.0, inter / min_area, 0.0)
+        order = rest[(iou <= iou_threshold) & (ios < containment_threshold)]
     return keep
 
 
@@ -253,7 +260,7 @@ def merge_and_group_detections(
 
     arr = np.array([b.rect for b in combined], dtype=np.float32)
     scores = np.array([b.score for b in combined], dtype=np.float32)
-    keep = nms_boxes(arr, scores, iou_threshold=iou_threshold)
+    keep = nms_boxes(arr, scores, iou_threshold=iou_threshold, containment_threshold=0.70)
 
     bubble_rects = [(b[0], b[1], b[2], b[3]) for b in bubbles]
     grouped: list[DetectedBox] = []

@@ -228,6 +228,11 @@ CROP_OCR_SFX_ADDON = r"""
 """
 
 
+CROP_OCR_NO_SFX_ADDON = r"""
+- SFX EXCLUSION: if a crop contains ONLY hand-drawn sound effects / onomatopoeia / screams (SFX), set `"is_sfx": true` and `"text": ""` (skip it). Do NOT transcribe SFX.
+"""
+
+
 PROMPT_JP_SFX = r"""
 Task: Extract 100% of readable story text AND hand-drawn sound effects (SFX / onomatopoeia / drawn screams) from this manga page in strict Japanese manga reading order.
 

@@ -25,6 +25,7 @@ from ObyG.core.onnx_detector import (
     pad_box_for_furigana,
 )
 from ObyG.core.prompts import (
+    CROP_OCR_NO_SFX_ADDON,
     CROP_OCR_PROMPT,
     CROP_OCR_SFX_ADDON,
     CropOcrItem,
@@ -118,6 +119,9 @@ def _parse_crop_response(
         crop_id = entry.get("id")
         if not isinstance(crop_id, int) or not (1 <= crop_id <= len(boxes)):
             continue
+        is_sfx = bool(entry.get("is_sfx"))
+        if is_sfx and not include_sfx:
+            continue
         text = _clean_ocr_text_value(entry.get("text", ""))
         if not text:
             continue
@@ -126,7 +130,7 @@ def _parse_crop_response(
             pairs = _extract_ruby_pairs(entry.get("ruby"))
             if pairs:
                 text = furigana.annotate(text, pairs)
-        if include_sfx and bool(entry.get("is_sfx")):
+        if include_sfx and is_sfx:
             text = format_sfx_text(text)
         items.append({"text": text, "box_2d": _to_box_2d(det, width, height)})
 
@@ -157,9 +161,7 @@ def build_local_ocr_request(
         contents.append(f"[Crop #{idx}]")
         contents.append(types.Part.from_bytes(data=png_bytes, mime_type="image/png"))
 
-    prompt = CROP_OCR_PROMPT
-    if include_sfx:
-        prompt = prompt + CROP_OCR_SFX_ADDON
+    prompt = CROP_OCR_PROMPT + (CROP_OCR_SFX_ADDON if include_sfx else CROP_OCR_NO_SFX_ADDON)
     contents.append(prompt)
 
     def _parse(raw_text: str) -> tuple[list[dict[str, Any]], bool]:

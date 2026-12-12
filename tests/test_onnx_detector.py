@@ -50,6 +50,19 @@ def test_nms_boxes_suppresses_overlapping() -> None:
     assert keep == [0, 2]
 
 
+def test_nms_boxes_suppresses_nested_box_with_low_iou() -> None:
+    boxes = np.array(
+        [
+            [100.0, 100.0, 200.0, 300.0],  # outer box (area 20,000)
+            [110.0, 120.0, 150.0, 260.0],  # inner box (area 5,600 -> IoU 0.28 < 0.45, IoS 1.0 >= 0.70)
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.85, 0.90], dtype=np.float32)
+    keep = nms_boxes(boxes, scores, iou_threshold=0.45, containment_threshold=0.70)
+    assert keep == [1]
+
+
 def test_postprocess_rtdetr_splits_classes_and_filters_conf() -> None:
     labels = np.array([[0, 1, 2, 1]], dtype=np.int64)
     boxes = np.array(

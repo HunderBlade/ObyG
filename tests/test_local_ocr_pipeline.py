@@ -81,3 +81,30 @@ def test_build_local_ocr_request_crops_and_parses_with_ruby_and_sfx(tmp_path: Pa
     assert items[0]["box_2d"] == [100, 500, 400, 700]
     assert items[1]["text"] == "[SFX] ドゴォォ"
     assert items[1]["box_2d"] == [600, 100, 800, 300]
+
+
+def test_parse_skips_sfx_when_include_sfx_false(tmp_path: Path) -> None:
+    img_path = tmp_path / "page.png"
+    Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
+
+    detected = [
+        DetectedBox(500.0, 100.0, 700.0, 400.0, 0.92, "text_bubble"),
+        DetectedBox(100.0, 600.0, 300.0, 800.0, 0.85, "text_free"),
+    ]
+
+    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
+
+    assert req is not None
+    assert "SFX EXCLUSION" in req.contents[-1]
+
+    raw_response = json.dumps(
+        [
+            {"id": 1, "text": "セリフ", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "スパァァァン", "ruby": [], "is_sfx": True},
+        ]
+    )
+    items, has_invalid = req.parse(raw_response)
+    assert has_invalid is False
+    assert len(items) == 1
+    assert items[0]["text"] == "セリフ"
