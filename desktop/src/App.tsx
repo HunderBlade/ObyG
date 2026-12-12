@@ -294,6 +294,7 @@ export default function App() {
               canRedo={Boolean(editPage?.can_redo)}
               isBusy={isBusy}
               hasAnyTranslation={snapshot.has_any_translation}
+              translationEnabled={snapshot.translation_policy?.enabled ?? true}
               fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               showViInToggle={showViInToggle}

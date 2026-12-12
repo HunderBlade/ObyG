@@ -91,6 +91,7 @@ interface Props {
   canRedo: boolean;
   isBusy: boolean;
   hasAnyTranslation: boolean;
+  translationEnabled?: boolean;
   fontPx: number;
   viewMode: TranslationViewMode;
   showViInToggle: boolean;
@@ -123,6 +124,7 @@ export function EditPanel({
   canRedo,
   isBusy,
   hasAnyTranslation,
+  translationEnabled = true,
   fontPx,
   viewMode,
   showViInToggle,
@@ -435,6 +437,7 @@ export function EditPanel({
           >
             <RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} /> Re-OCR
           </button>
+          {translationEnabled && (
           <button
             type="button"
             onClick={onOpenTranslateModal}
@@ -444,6 +447,7 @@ export function EditPanel({
           >
             <Languages className="w-3 h-3" /> Dịch
           </button>
+          )}
           <button
             type="button"
             onClick={onToggleRuby}

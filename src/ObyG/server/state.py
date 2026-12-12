@@ -24,9 +24,7 @@ from ObyG.core.config import (
     DEFAULT_REQUEST_DELAY_SEC,
     MAX_LOG_LINES,
     MAX_PAGE_RETRIES,
-    PROMPT_MODE_MANGA_VI,
     RuntimeBatchConfig,
-    TRANSLATION_MODE_BEFORE,
     apply_config_patch,
     build_checkpoint_path,
     build_ocr_key_pool,
@@ -103,6 +101,7 @@ from ObyG.core.prompts import (
 )
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
 from ObyG.core.text_boxes import refine_boxes_with_ink
+from ObyG.core.translation_policy import resolve_translation_policy
 from ObyG.core.translator import translate_chapter
 from ObyG.core.workspace_state import (
     InvalidStateTransitionError,
@@ -276,6 +275,10 @@ class ServerAppState:
             "edit_split_ratio": cfg.edit_split_ratio,
         }
 
+    def _serialize_translation_policy(self) -> dict[str, bool]:
+        policy = resolve_translation_policy(self._config.translation_mode, self._config.prompt_mode)
+        return {"enabled": policy.enabled, "auto_after_ocr": policy.auto_after_ocr}
+
     def _serialize_models(self) -> list[dict[str, Any]]:
         return [
             {
@@ -332,6 +335,7 @@ class ServerAppState:
                 "status_text": self.status_text,
                 "can_reopen_checkpoint": can_reopen,
                 "has_any_translation": has_any_translation(self.ocr_results),
+                "translation_policy": self._serialize_translation_policy(),
                 "output_file": str(self.output_file) if self.output_file else "",
                 "saved_output_path": str(self.saved_output_path) if self.saved_output_path else "",
                 "pages_line_counts": pages_summary,
@@ -740,11 +744,9 @@ class ServerAppState:
                     for items in self.ocr_results.values()
                     for it in items
                 )
-                should_auto_translate = (
-                    self._config.translation_mode == TRANSLATION_MODE_BEFORE
-                    and self._config.prompt_mode != PROMPT_MODE_MANGA_VI
-                    and has_jp_text
-                )
+                should_auto_translate = resolve_translation_policy(
+                    self._config.translation_mode, self._config.prompt_mode, has_jp_text
+                ).auto_after_ocr
                 self._workspace.finish_ocr(enter_edit=not should_auto_translate)
                 if not should_auto_translate and self.image_files:
                     self.current_img_index = 0

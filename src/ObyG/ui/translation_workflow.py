@@ -14,14 +14,8 @@ from ObyG.core.config import (
     DEFAULT_HONORIFICS_MODE,
     HONORIFICS_LABELS,
     HONORIFICS_MODES,
-    PROMPT_MODE_MANGA_VI,
     THINKING_OPTIONS,
-    TRANSLATION_MODE_AFTER,
-    TRANSLATION_MODE_BEFORE,
-    TRANSLATION_MODE_NONE,
     normalize_honorifics_mode,
-    normalize_prompt_mode,
-    normalize_translation_mode,
     save_checkpoint,
 )
 from ObyG.core.gemini_client import create_genai_client
@@ -29,6 +23,7 @@ from ObyG.core.image_utils import build_page_checkpoint_keys
 from ObyG.core.key_pool import ApiKeyPool
 from ObyG.core.translator import TranslationResult, load_context_text_file, translate_chapter
 from ObyG.ui.dropdown import MenuAction, MenuDrilldown, MenuSection, MenuSeparator, ModernPopupMenu
+from ObyG.ui.translation_policy_adapter import host_translation_policy
 from ObyG.ui.theme import (
     BG_INPUT,
     BG_PANEL,
@@ -60,20 +55,9 @@ class TranslationWorkflowMixin:
                     return True
         return False
 
-    def _get_effective_translation_mode(self) -> str:
-        prompt_combo = self.__dict__.get("combo_prompt_mode")
-        if prompt_combo is not None and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI:
-            return TRANSLATION_MODE_NONE
-        trans_combo = self.__dict__.get("combo_translation_mode")
-        if trans_combo is not None:
-            return normalize_translation_mode(trans_combo.get())
-        if "translation_mode" in self.__dict__:
-            return normalize_translation_mode(self.__dict__["translation_mode"])
-        return TRANSLATION_MODE_AFTER
-
     def _maybe_prompt_and_translate(self) -> None:
-        """Start post-OCR translation immediately when configured to 'before', otherwise enter Edit Mode."""
-        if self._get_effective_translation_mode() == TRANSLATION_MODE_BEFORE and self._has_translatable_japanese_text():
+        """Start post-OCR translation immediately when the policy says so, otherwise enter Edit Mode."""
+        if host_translation_policy(self, self._has_translatable_japanese_text()).auto_after_ocr:
             self.start_post_ocr_translation()
         else:
             self.enter_edit_mode(just_translated=False)

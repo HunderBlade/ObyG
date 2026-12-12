@@ -118,6 +118,7 @@ export interface WorkspaceSnapshot {
   status_text: string;
   can_reopen_checkpoint: boolean;
   has_any_translation: boolean;
+  translation_policy: { enabled: boolean; auto_after_ocr: boolean };
   output_file: string;
   saved_output_path: string;
   pages_line_counts: Record<string, number>;

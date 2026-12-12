@@ -89,7 +89,6 @@ TRANSLATION_VIEW_LABELS = {
     TRANSLATION_VIEW_INTERLEAVED: "So le",
 }
 TRANSLATION_VIEW_BY_LABEL = {label: key for key, label in TRANSLATION_VIEW_LABELS.items()}
-TRANSLATION_MODE_NONE = "none"  # internal sentinel (e.g. MANGA_VI prompt); not selectable or persisted
 TRANSLATION_MODE_AFTER = "after"
 TRANSLATION_MODE_BEFORE = "before"
 TRANSLATION_MODES = (

@@ -1,4 +1,4 @@
-﻿"""Headless UI tests for 3 Vietnamese view modes, JP/VI toggle, Ctrl+T, ruby hiding, and config persistence."""
+"""Headless UI tests for 3 Vietnamese view modes, JP/VI toggle, Ctrl+T, ruby hiding, and config persistence."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from ObyG.core.config import (
     PROMPT_MODE_MANGA_VI,
     TRANSLATION_MODE_AFTER,
     TRANSLATION_MODE_BEFORE,
-    TRANSLATION_MODE_NONE,
     TRANSLATION_VIEW_INTERLEAVED,
     TRANSLATION_VIEW_SPLIT3,
     TRANSLATION_VIEW_TOGGLE,

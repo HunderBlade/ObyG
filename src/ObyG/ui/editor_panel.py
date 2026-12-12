@@ -13,17 +13,12 @@ from ObyG.core.config import (
     DEFAULT_TRANSLATION_VIEW_MODE,
     EDITOR_TEXT_SIZE_LABELS,
     EDITOR_TEXT_SIZES,
-    PROMPT_MODE_MANGA_VI,
-    TRANSLATION_MODE_AFTER,
-    TRANSLATION_MODE_NONE,
     TRANSLATION_VIEW_INTERLEAVED,
     TRANSLATION_VIEW_LABELS,
     TRANSLATION_VIEW_MODES,
     TRANSLATION_VIEW_SPLIT3,
     TRANSLATION_VIEW_TOGGLE,
     normalize_editor_text_size,
-    normalize_prompt_mode,
-    normalize_translation_mode,
     normalize_translation_view_mode,
 )
 from ObyG.core.export import has_any_translation
@@ -53,6 +48,7 @@ from ObyG.core.editor_state import (
 )
 from ObyG.ui.dialogs import HoverTip
 from ObyG.ui.dropdown import MenuAction, ModernPopupMenu
+from ObyG.ui.translation_policy_adapter import host_translation_policy
 from ObyG.ui.wrap_text import AutoWrapTextEntry
 from ObyG.ui.theme import (
     BG_INPUT,
@@ -415,17 +411,7 @@ class EditorPanelMixin:
         return "break"
 
     def _is_translation_ui_enabled(self) -> bool:
-        if hasattr(self, "_get_effective_translation_mode"):
-            return self._get_effective_translation_mode() != TRANSLATION_MODE_NONE
-        prompt_combo = self.__dict__.get("combo_prompt_mode")
-        if prompt_combo is not None and normalize_prompt_mode(prompt_combo.get()) == PROMPT_MODE_MANGA_VI:
-            return False
-        trans_combo = self.__dict__.get("combo_translation_mode")
-        if trans_combo is not None:
-            return normalize_translation_mode(trans_combo.get()) != TRANSLATION_MODE_NONE
-        if "translation_mode" in self.__dict__:
-            return normalize_translation_mode(self.__dict__["translation_mode"]) != TRANSLATION_MODE_NONE
-        return True
+        return host_translation_policy(self).enabled
 
     def _effective_translation_view_mode(self) -> str:
         if not self._is_translation_ui_enabled():
