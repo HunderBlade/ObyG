@@ -118,11 +118,17 @@ SETUP_MIN_PANE_WIDTH_PX = 520
 SPLIT_WEIGHT_SCALE = 1000
 SPLIT_DIVIDER_WIDTH_PX = 16
 
+DATA_DIR_ENV_VAR = "OBYG_DATA_DIR"
+
+
 def resolve_data_dir(
     is_frozen: bool | None = None,
     local_appdata: str | None = None,
 ) -> Path:
-    """Return %LOCALAPPDATA%\\ObyG\\ObyG_Data when frozen (.exe), else cwd/ObyG_Data."""
+    """Return $OBYG_DATA_DIR if set, else %LOCALAPPDATA%\\ObyG\\ObyG_Data when frozen (.exe), else cwd/ObyG_Data."""
+    override = os.environ.get(DATA_DIR_ENV_VAR, "").strip()
+    if override:
+        return Path(override)
     frozen = bool(getattr(sys, "frozen", False)) if is_frozen is None else bool(is_frozen)
     if frozen:
         base_local = local_appdata or os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")

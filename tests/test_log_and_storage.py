@@ -25,11 +25,13 @@ from ObyG.ui.settings_panel import SettingsPanelMixin, classify_log_level
 
 class TestDataDirAndFriendlyErrors(unittest.TestCase):
     def test_resolve_data_dir_uses_local_appdata_when_frozen_and_cwd_in_dev(self) -> None:
-        frozen_dir = resolve_data_dir(is_frozen=True, local_appdata=r"C:\Users\Demo\AppData\Local")
-        self.assertEqual(frozen_dir, Path(r"C:\Users\Demo\AppData\Local") / "ObyG" / "ObyG_Data")
+        env = {k: v for k, v in os.environ.items() if k != "OBYG_DATA_DIR"}
+        with patch.dict(os.environ, env, clear=True):
+            frozen_dir = resolve_data_dir(is_frozen=True, local_appdata=r"C:\Users\Demo\AppData\Local")
+            self.assertEqual(frozen_dir, Path(r"C:\Users\Demo\AppData\Local") / "ObyG" / "ObyG_Data")
 
-        dev_dir = resolve_data_dir(is_frozen=False)
-        self.assertEqual(dev_dir, Path(os.getcwd()) / "ObyG_Data")
+            dev_dir = resolve_data_dir(is_frozen=False)
+            self.assertEqual(dev_dir, Path(os.getcwd()) / "ObyG_Data")
 
     def test_format_friendly_api_error_maps_common_codes_and_redacts_key(self) -> None:
         secret = "AIzaSySecretKey123456"
