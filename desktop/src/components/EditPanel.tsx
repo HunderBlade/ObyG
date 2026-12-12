@@ -21,6 +21,14 @@ import type {
   TranslationViewMode,
 } from "../types";
 import { renderRubySegments } from "./RubyView";
+import {
+  deleteRow,
+  insertRowAfter,
+  mergeWithPrevious,
+  moveRow,
+  splitRow,
+  type RowEdit,
+} from "../rowOps";
 
 const MIN_FONT_PX = 10;
 const MAX_FONT_PX = 32;
@@ -214,44 +222,28 @@ export function EditPanel({
     }
   }, [selectedRowIndex, focusField, editingJpRow]);
 
-  const renumber = (list: BilingualLineItem[]): BilingualLineItem[] =>
-    list.map((it, i) => ({ ...it, id: i + 1 }));
-
-  const commitStructural = async (next: BilingualLineItem[], nextSel: number) => {
+  const commitRows = async (edit: RowEdit | null) => {
+    if (!edit) return;
     await flushPendingTyping();
-    const clean = renumber(next);
-    await onItemsChange(clean, true, Math.max(0, Math.min(clean.length - 1, nextSel)));
+    await onItemsChange(edit.items, true, edit.selected);
     onEditSyncChange("dirty");
   };
 
   const handleMove = (delta: number) => {
-    const target = selectedRowIndex + delta;
-    if (selectedRowIndex < 0 || target < 0 || target >= items.length) return;
-    const copy = [...items];
-    const [moved] = copy.splice(selectedRowIndex, 1);
-    copy.splice(target, 0, moved);
-    commitStructural(copy, target);
+    if (selectedRowIndex < 0) return;
+    commitRows(moveRow(items, selectedRowIndex, selectedRowIndex + delta));
   };
 
   const handleReorder = (from: number, to: number) => {
-    if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return;
-    const copy = [...items];
-    const [moved] = copy.splice(from, 1);
-    copy.splice(to, 0, moved);
-    commitStructural(copy, to);
+    commitRows(moveRow(items, from, to));
   };
 
   const handleAddRow = () => {
-    const insertAt = selectedRowIndex >= 0 ? selectedRowIndex + 1 : items.length;
-    const copy = [...items];
-    copy.splice(insertAt, 0, { id: insertAt + 1, text: "", vi_text: "" });
-    commitStructural(copy, insertAt);
+    commitRows(insertRowAfter(items, selectedRowIndex));
   };
 
   const handleDeleteRow = () => {
-    if (selectedRowIndex < 0 || selectedRowIndex >= items.length) return;
-    const copy = items.filter((_, i) => i !== selectedRowIndex);
-    commitStructural(copy, Math.min(selectedRowIndex, copy.length - 1));
+    commitRows(deleteRow(items, selectedRowIndex));
   };
 
   const handleTextChange = (idx: number, field: "text" | "vi_text", val: string) => {
@@ -310,31 +302,12 @@ export function EditPanel({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      const pos = e.currentTarget.selectionStart ?? 0;
-      const cur = items[idx];
-      const val = (field === "vi_text" ? cur.vi_text : cur.text) || "";
-      const left = val.slice(0, pos).trimEnd();
-      const right = val.slice(pos).trimStart();
-      const copy = [...items];
-      copy[idx] = { ...cur, [field]: left };
-      copy.splice(idx + 1, 0, {
-        id: idx + 2,
-        text: field === "text" ? right : "",
-        vi_text: field === "vi_text" ? right : "",
-      });
-      commitStructural(copy, idx + 1);
+      commitRows(splitRow(items, idx, field, e.currentTarget.selectionStart ?? 0));
       return;
     }
     if (e.key === "Backspace" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0 && idx > 0) {
       e.preventDefault();
-      const prev = items[idx - 1];
-      const cur = items[idx];
-      const mergedText = [prev.text, cur.text].filter(Boolean).join(" ");
-      const mergedVi = [prev.vi_text, cur.vi_text].filter(Boolean).join(" ");
-      const copy = [...items];
-      copy[idx - 1] = { ...prev, text: mergedText, vi_text: mergedVi };
-      copy.splice(idx, 1);
-      commitStructural(copy, idx - 1);
+      commitRows(mergeWithPrevious(items, idx));
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "t") {

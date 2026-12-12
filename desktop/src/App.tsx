@@ -10,6 +10,7 @@ import { SavedChaptersModal } from "./components/SavedChaptersModal";
 import { SetupPanel } from "./components/SetupPanel";
 import { SplitPane } from "./components/SplitPane";
 import { TranslateModal } from "./components/TranslateModal";
+import { deleteRow } from "./rowOps";
 import type {
   AppConfig,
   BilingualLineItem,
@@ -235,11 +236,11 @@ export default function App() {
   const isBusy = snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running;
 
   const handleDeleteRowAt = async (index: number) => {
-    const current = editPage?.items ?? [];
-    if (isBusy || index < 0 || index >= current.length) return;
+    if (isBusy) return;
+    const edit = deleteRow(editPage?.items ?? [], index);
+    if (!edit) return;
     await flushEditRef.current?.();
-    const next = current.filter((_, i) => i !== index).map((it, i) => ({ ...it, id: i + 1 }));
-    await handleItemsChange(next, true, Math.max(0, Math.min(next.length - 1, index)));
+    await handleItemsChange(edit.items, true, edit.selected);
   };
   const currentFile = snapshot.files[snapshot.current_img_index];
 
