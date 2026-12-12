@@ -309,7 +309,12 @@ export function EditPanel({
       commitRows(splitRow(items, idx, field, e.currentTarget.selectionStart ?? 0));
       return;
     }
-    if (e.key === "Backspace" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0 && idx > 0) {
+    if ((e.ctrlKey || e.metaKey) && (e.key === "Delete" || e.key === "Backspace")) {
+      e.preventDefault();
+      if (!isBusy) handleDeleteRow();
+      return;
+    }
+    if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0 && idx > 0) {
       e.preventDefault();
       commitRows(mergeWithPrevious(items, idx));
       return;
