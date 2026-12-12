@@ -150,6 +150,7 @@ class ServerAppState:
 
         self._runner: OcrBatchRunner | None = None
         self._translate_cancel_event: threading.Event | None = None
+        self._translate_enter_edit: bool = False
         self._logs: list[str] = []
 
         self._preview_cache: OrderedDict[Path, bytes] = OrderedDict()
@@ -1080,6 +1081,7 @@ class ServerAppState:
             }
             cancel_ev = threading.Event()
             self._translate_cancel_event = cancel_ev
+            self._translate_enter_edit = enter_edit_after
             self._job_meta = JobSnapshot(
                 kind=JobKind.TRANSLATING,
                 target_page=page_index if scope == "page" else None,
@@ -1109,21 +1111,21 @@ class ServerAppState:
                     on_log=self.log,
                 )
                 with self._lock:
-                    for p, vi_lines in res.translations.items():
-                        cur = self.ocr_results.get(p, [])
-                        for i, vi in enumerate(vi_lines):
-                            if i < len(cur):
-                                cur[i]["vi_text"] = vi
-                        self.edit_histories.pop(p, None)
-                    self.status_text = (
-                        f"Đã hủy dịch ({len(res.completed_pages)} trang)"
-                        if res.cancelled
-                        else f"Đã dịch xong ({len(res.completed_pages)} trang)"
-                    )
+                    # A cancelled run is detached (cancel_translation cleared the owner
+                    # event): drop its results instead of overwriting the user's data.
+                    if self._translate_cancel_event is cancel_ev:
+                        for p, vi_lines in res.translations.items():
+                            cur = self.ocr_results.get(p, [])
+                            for i, vi in enumerate(vi_lines):
+                                if i < len(cur):
+                                    cur[i]["vi_text"] = vi
+                            self.edit_histories.pop(p, None)
+                        self.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
             except Exception as exc:
                 self.log(f"❌ Lỗi dịch: {exc}")
                 with self._lock:
-                    self.status_text = f"Lỗi dịch: {exc}"
+                    if self._translate_cancel_event is cancel_ev:
+                        self.status_text = f"Lỗi dịch: {exc}"
             finally:
                 if hasattr(client, "close"):
                     try:
@@ -1131,29 +1133,47 @@ class ServerAppState:
                     except Exception:
                         pass
                 with self._lock:
-                    self._workspace.finish_translation(enter_edit=enter_edit_after)
-                    if enter_edit_after and self.image_files:
-                        self.current_img_index = 0
-                        self._ensure_page_history(0)
-                    self._active_key_pool = None
-                    self._translate_cancel_event = None
-                    self._job_meta = JobSnapshot(kind=JobKind.IDLE)
-                self._persist_checkpoint()
-                self.publish("job_done", {"kind": "translate", "snapshot": self.get_snapshot()})
+                    owner = self._translate_cancel_event is cancel_ev
+                    if owner:
+                        self._workspace.finish_translation(enter_edit=enter_edit_after)
+                        if enter_edit_after and self.image_files:
+                            self.current_img_index = 0
+                            self._ensure_page_history(0)
+                        self._active_key_pool = None
+                        self._translate_cancel_event = None
+                        self._job_meta = JobSnapshot(kind=JobKind.IDLE)
+                if owner:
+                    self._persist_checkpoint()
+                    self.publish("job_done", {"kind": "translate", "snapshot": self.get_snapshot()})
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"started": True}
 
     def cancel_translation(self) -> dict[str, Any]:
+        """Cancel the running translation immediately.
+
+        The worker thread cannot interrupt an in-flight API call, so the run is
+        detached: state returns to idle now, and whatever the call returns later is
+        discarded by the worker (it no longer owns ``_translate_cancel_event``).
+        """
         with self._lock:
             changed = self._workspace.request_cancel_translation()
             ev = self._translate_cancel_event
             if changed:
-                self.status_text = "Đang hủy dịch..."
+                self._translate_cancel_event = None
+                enter_edit = bool(getattr(self, "_translate_enter_edit", False))
+                self._workspace.finish_translation(enter_edit=enter_edit)
+                if enter_edit and self.image_files:
+                    self.current_img_index = 0
+                    self._ensure_page_history(0)
+                self._active_key_pool = None
+                self._job_meta = JobSnapshot(kind=JobKind.IDLE)
+                self.status_text = "Đã hủy dịch"
         if ev is not None:
             ev.set()
         if changed:
-            self.publish("state", self.get_snapshot())
+            self._persist_checkpoint()
+            self.publish("job_done", {"kind": "translate_cancelled", "snapshot": self.get_snapshot()})
         return {"cancelling": bool(changed)}
 
     # ------------------------------------------------------------------

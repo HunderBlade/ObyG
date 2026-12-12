@@ -224,10 +224,10 @@ class TestServerStateAndHttp409:
             assert body["allowed_actions"]["cancel_translation"] is True
             assert body["allowed_actions"]["reocr_page"] is False
 
-            # cancel_translation updates status_text & transitions to translate_cancelling
+            # cancel_translation detaches the worker and returns to idle immediately
             cancel_res = state.cancel_translation()
             assert cancel_res == {"cancelling": True}
-            assert state._workspace.job == JobKind.TRANSLATE_CANCELLING
+            assert state._workspace.job == JobKind.IDLE
             assert "hủy" in state.status_text.lower()
         finally:
             server.stop()
