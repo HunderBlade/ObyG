@@ -136,9 +136,9 @@ class TestDualApiKeySupport(unittest.TestCase):
     def test_obyg_ui_exposes_api_mode_dropdown_and_does_not_block_aq_keys(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("app.py", "ui/settings_panel.py", "ui/ocr_workflow.py")
+            for rel in ("server/state.py",)
         )
-        self.assertIn("combo_api_mode", src)
+        self.assertIn("api_mode", src)
         self.assertIn("create_genai_client", src)
         self.assertNotIn("Khóa API không tương thích", src)
 

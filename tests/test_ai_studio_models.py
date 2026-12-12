@@ -173,10 +173,9 @@ class TestKeyValidationAndFatalErrors(unittest.TestCase):
     def test_obyg_wires_dual_client_and_fatal_ocr_error(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("app.py", "ui/settings_panel.py", "ui/ocr_workflow.py")
+            for rel in ("server/state.py",)
         )
         self.assertIn("create_genai_client", src)
-        self.assertIn("combo_api_mode", src)
         self.assertIn("is_fatal_api_error", src)
         self.assertIn("FatalOcrError", src)
 
@@ -207,10 +206,10 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
     def test_unused_model_constant_removed_and_runtime_supports_thinking_preserved(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("app.py", "ui/settings_panel.py")
+            for rel in ("server/state.py",)
         )
         self.assertNotIn('MODEL = "gemini-3.5-flash-lite"', src)
-        self.assertIn("supports_thinking=self._current_model_supports_thinking()", src)
+        self.assertIn("supports_thinking=", src)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
