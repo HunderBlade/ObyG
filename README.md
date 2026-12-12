@@ -1,48 +1,56 @@
 # ObyG
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
-![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9?logo=uv&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![Google Gemini](https://img.shields.io/badge/Google-Gemini%20API-4285F4?logo=google&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-Ứng dụng desktop (GUI) hỗ trợ OCR hàng loạt trang truyện tranh bằng **Google Gemini**, tối ưu cho quy trình dịch thuật/biên tập manga với xử lý đa luồng, tự lưu checkpoint và trình chỉnh sửa từng dòng trực tiếp bên cạnh ảnh gốc.
+Ứng dụng desktop (Windows) hỗ trợ OCR và dịch hàng loạt trang truyện tranh bằng **Google Gemini**. Giao diện **React + TypeScript + Edge WebView2 (`pywebview`)** kết nối với local HTTP/SSE bridge, tối ưu cho quy trình biên tập manga: xử lý đa luồng, tự lưu checkpoint và chỉnh sửa song ngữ trực tiếp bên cạnh ảnh gốc.
 
 ---
 
 ## Tính năng chính
 
-- **OCR đa luồng (`1–4` luồng)**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N` (natural sort).
-- **Linh hoạt API & Model**: Hỗ trợ **Google AI Studio** (`AIza...`) và **Vertex AI Express** (`AQ.`), nạp danh sách model động và tự đồng bộ **Thinking Level** (`minimal` → `xhigh`, hoặc `none`).
-- **Tối ưu cho Manga JP/EN & VI**:
-  - **Manga (JP / EN)**: Kết hợp Set-of-Mark + OpenCV tinh chỉnh khung chữ theo nét mực, tự loại SFX/chữ nền và hỗ trợ Furigana (`漢字《かんじ》`).
-  - **Manga Tiếng Việt (VI)**: Đọc đúng thứ tự Phải → Trái, Trên → Dưới, giữ dấu chuẩn và chuẩn hóa `ALL CAPS`.
-- **Chỉnh sửa 2 chiều kèm ảnh gốc**: Hiển thị khung `box_2d` (click qua lại giữa ảnh và bảng chữ), zoom/pan mượt, **Re-OCR** từng trang, khoanh vùng OCR (`Shift + kéo`), Undo/Redo và gộp dòng thông minh (Smart Merge).
-- **Checkpoint & Pause/Resume**: Tự lưu tiến trình nguyên tử sau mỗi trang để chạy tiếp khi mở lại; tự dừng sớm nếu 3 trang liên tiếp lỗi/hết hạn mức mà vẫn giữ nguyên checkpoint; hỗ trợ tạm dừng để đổi API key, model, prompt hoặc số luồng mà không mất dữ liệu.
-- **Giao diện Sáng / Tối & Bộ cài Windows**: Hỗ trợ chuyển đổi chế độ **Light / Dark** trực tiếp; đóng gói bằng Inno Setup (`ObyG-Setup.exe`), tự kiểm tra bản mới trên GitHub Releases, xác thực SHA-256 trước khi tải và trước khi chạy bộ cài, giữ nguyên cấu hình `ObyG_Data`.
+- **OCR đa luồng (`1–12` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key và tự chuyển key khi gặp lỗi/giới hạn.
+- **3 chế độ OCR**:
+  - **Manga JP (Furigana)**: Set-of-Mark + OpenCV tinh chỉnh khung chữ theo nét mực, hỗ trợ Furigana (`漢字《かんじ》` hiển thị `<ruby>`).
+  - **Manga JP + SFX**: Giữ và gắn nhãn hiệu ứng âm thanh `[SFX]`.
+  - **Manga Dịch Việt**: OCR trực tiếp sang tiếng Việt theo thứ tự đọc Phải → Trái, Trên → Dưới.
+- **Dịch JP → VI linh hoạt**:
+  - 2 chế độ: **Dịch sau** (vào Edit Mode sửa thoại rồi bấm **Dịch**) và **Dịch trước** (tự động dịch ngay sau khi OCR xong).
+  - Hỗ trợ **Context dịch** (bật/tắt, soạn trực tiếp hoặc nạp `.txt`, lưu bền vào cấu hình), chọn **Kính ngữ** mặc định (`Bỏ hậu tố (Việt hóa)` / `Giữ hậu tố`), chọn model/thinking riêng cho từng lần dịch, và **Hủy dịch** tức thì.
+- **Edit Mode 2 chiều kèm ảnh gốc**:
+  - Hiển thị khung `box_2d` trên ảnh (click chọn qua lại giữa ảnh và dòng thoại), **xóa box trực tiếp trên ảnh** (nút `✕` ở góc box đang chọn, tự xóa dòng thoại tương ứng).
+  - Zoom/pan mượt, **Re-OCR** trang hoặc **Khoanh vùng** nhiều vùng ảnh cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, chế độ xem `Đổi JP/VI` / `3 cột` / `Xen kẽ`, chỉnh cỡ chữ (`10–32px`).
+- **Checkpoint & Xuất file**: Tự lưu tiến trình sau mỗi trang, mở lại chương từ danh sách **Chương đã lưu** hoặc từ file `.txt` đã xuất; xuất riêng hoặc xuất so le (`_bilingual.txt`) tùy biến ký hiệu.
 
 ---
 
-## Cài đặt & Sử dụng
+## Cài đặt & Chạy từ mã nguồn
 
-### Cách 1: Dành cho người dùng Windows (Khuyên dùng)
-1. Tải `ObyG-Setup.exe` tại [GitHub Releases (Latest)](https://github.com/HunderBlade/ObyG/releases/latest) và cài đặt (mặc định vào `C:\Program Files\ObyG`).
-2. Các bản cập nhật sau có thể bấm **`↻ Cập nhật`** ngay trong ứng dụng.
+### Yêu cầu
+- **Python `>= 3.11`** + **[`uv`](https://docs.astral.sh/uv/)**
+- **Node.js `>= 20`** + `npm` (để build giao diện `desktop/`)
+- Windows 10/11 (có sẵn Edge WebView2 Runtime)
 
-### Cách 2: Chạy từ mã nguồn
-Yêu cầu **Python `>= 3.11`** và **[`uv`](https://docs.astral.sh/uv/)**:
+### Chạy phát triển
 
 ```powershell
+# 1. Cài đặt Python dependencies
 uv sync
+
+# 2. Build giao diện desktop (React -> desktop/dist)
+cd desktop
+npm install
+npm run build
+cd ..
+
+# 3. Chạy ứng dụng
 uv run ObyG
 ```
 
-### Quy trình sử dụng nhanh
-1. Nhập **API Key**, chọn **Chế độ API**, **Model**, **Thinking Level**, **Prompt Mode** và **Threads**.
-2. Kéo-thả thư mục/ảnh chương truyện vào cửa sổ (hoặc bấm **Chọn Thư Mục** / **Chọn File Ảnh**).
-3. Bấm **Start OCR** (có thể **Pause** để chỉnh cấu hình và **Resume** bất cứ lúc nào).
-4. Kiểm tra, sửa văn bản ở **Edit Mode** rồi bấm **Lưu & Đóng** để xuất `<tên_thư_mục>.txt`.
-
-> **Nơi lưu dữ liệu & API key:** Bản cài đặt lưu tại `%LOCALAPPDATA%\ObyG\ObyG_Data\` (chỉ lưu cục bộ, giữ nguyên khi nâng cấp hoặc gỡ cài đặt). Bản chạy từ mã nguồn lưu tại `ObyG_Data/` (đã nằm trong `.gitignore`).
+> **Nơi lưu dữ liệu & API key:** Bản cài đặt lưu tại `%LOCALAPPDATA%\ObyG\ObyG_Data\`. Bản chạy từ mã nguồn lưu tại `ObyG_Data/` (đã nằm trong `.gitignore`).
 
 ---
 
@@ -50,28 +58,34 @@ uv run ObyG
 
 | Phím tắt / Thao tác | Chức năng |
 | :--- | :--- |
-| `↑` / `↓` | Di chuyển giữa các dòng văn bản |
+| `↑` / `↓` | Di chuyển giữa các dòng thoại |
 | `Enter` | Tách phần sau con trỏ thành dòng mới bên dưới |
-| `Backspace` (đầu dòng) / `Delete` (cuối dòng) | Gộp dòng thông minh (Smart Merge) |
-| `Ctrl+Z` / `Ctrl+Y` (hoặc `Ctrl+Shift+Z`) | Hoàn tác / Làm lại (tối đa 50 bước/trang) |
+| `Backspace` (ở đầu dòng) | Gộp với dòng phía trên |
+| `Ctrl+Delete` / `Ctrl+Backspace` | Xóa dòng đang chọn |
 | `Ctrl+↑` / `Ctrl+↓` hoặc kéo-thả cột `No.` | Đổi thứ tự dòng |
-| `Ctrl+←` / `Ctrl+→` | Chuyển trang trước / sau |
-| `Ctrl+G` (hoặc nút `▦`) | Mở lưới ảnh thu nhỏ để nhảy nhanh tới trang |
-| `Shift + kéo` trên ảnh (hoặc nút `✂`) | Khoanh vùng cắt ảnh full-res để OCR bổ sung |
-| Lăn chuột / pinch touchpad | Zoom quanh con trỏ (click ô `%` để vừa khung) |
-| Kéo chuột trên ảnh | Di chuyển ảnh đang zoom |
-| Nút `ふりがな` / `Box` | Bật/tắt xem Furigana / lớp phủ khung chữ |
-| `Ctrl+S` / `Ctrl+Shift+S` | Lưu nháp (không thoát Edit Mode) / Save As |
+| `Ctrl+Z` / `Ctrl+Y` (hoặc `Ctrl+Shift+Z`) | Hoàn tác / Làm lại |
+| `Ctrl+T` | Đổi hiển thị JP / VI (chế độ `Đổi JP/VI`) |
+| `←` / `→` (ngoài ô nhập) | Chuyển trang trước / sau |
+| `Ctrl+G` | Mở lưới chọn trang nhanh |
+| `Ctrl+S` / `Ctrl+Shift+S` | Lưu nháp / Lưu & Đóng (xuất `.txt`) |
+| Lăn chuột / Kéo ảnh | Zoom quanh con trỏ / Di chuyển ảnh |
 
 ---
 
-## Phát triển, Kiểm thử & Đóng gói
+## Kiểm thử & Đóng gói
 
 ```powershell
-# Chạy toàn bộ unit test
-uv run python -m unittest discover -s tests -v
+# Python unit tests
+$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider
 
-# Đóng gói thư mục ứng dụng (--onedir) -> dist/ObyG/
+# Frontend typecheck, unit tests & production build
+cd desktop
+npx tsc --noEmit
+npm test
+npm run build
+cd ..
+
+# Đóng gói PyInstaller (--onedir) -> dist/ObyG/
 uv sync --extra build
 uv run pyinstaller ObyG.spec --clean --noconfirm
 
@@ -79,32 +93,21 @@ uv run pyinstaller ObyG.spec --clean --noconfirm
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\ObyG.iss
 ```
 
-- **CI/CD**: `.github/workflows/ci.yml` tự động chạy test trên mọi nhánh/PR; `.github/workflows/release-latest.yml` build `ObyG-Setup.exe`, tạo `update_manifest.json` và phát hành lên tag `latest` khi push vào `main`.
-
 ---
 
 ## Cấu trúc dự án
 
 ```text
 ObyG/
+├── desktop/                # Giao diện React 19 + TypeScript + Tailwind v4 + Vitest
 ├── src/ObyG/
-│   ├── app.py            # Entrypoint & ghép nối giao diện (Mixins)
-│   ├── build_info.py     # Phiên bản & build SHA cho auto-update
-│   ├── core/             # Logic OCR, Gemini client, SoM/OpenCV, export, updater
-│   └── ui/               # Giao diện CustomTkinter, editor, preview, ruby view
-├── installer/ObyG.iss    # Script Inno Setup 6 tạo ObyG-Setup.exe
+│   ├── __main__.py         # Entrypoint -> ObyG.desktop:main
+│   ├── desktop.py          # Cửa sổ pywebview Edge WebView2 + JsBridge
+│   ├── build_info.py     # Phiên bản & build SHA
+│   ├── core/               # Logic OCR, Gemini client, SoM/OpenCV, EditorSession, config, policy
+│   └── server/             # Local ThreadingHTTPServer + SSE bridge (http_server.py, state.py)
+├── installer/ObyG.iss      # Script Inno Setup 6 tạo ObyG-Setup.exe
 ├── ObyG.spec             # Cấu hình PyInstaller (--onedir)
-├── .github/workflows/    # CI test & CD phát hành bản latest
-└── tests/                # Bộ kiểm thử tự động (unittest)
+├── GLOSSARY.md             # Thuật ngữ miền (Dòng thoại, Chế độ dịch, Chính sách dịch)
+└── tests/                  # Bộ kiểm thử Python (pytest)
 ```
-
----
-
-## Log lỗi API & giới hạn tốc độ
-
-- Lỗi API được phân loại riêng (429 rate limit, hết quota ngày, 503 quá tải, key sai...) và ghi vào `ObyG_Data/logs/obyg.log` (xoay vòng, đã che API key).
-- Ứng dụng tự giới hạn RPM theo model (mặc định ~80% hạn mức: Flash Lite 12, Flash 4). Có thể ghi đè trong `config.json`: `"rpm_overrides": {"gemini-3.5-flash-lite": 10}`.
-
-## Giấy phép
-
-Phát hành theo [MIT License](LICENSE).
