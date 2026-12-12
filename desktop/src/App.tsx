@@ -233,6 +233,14 @@ export default function App() {
   };
 
   const isBusy = snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running;
+
+  const handleDeleteRowAt = async (index: number) => {
+    const current = editPage?.items ?? [];
+    if (isBusy || index < 0 || index >= current.length) return;
+    await flushEditRef.current?.();
+    const next = current.filter((_, i) => i !== index).map((it, i) => ({ ...it, id: i + 1 }));
+    await handleItemsChange(next, true, Math.max(0, Math.min(next.length - 1, index)));
+  };
   const currentFile = snapshot.files[snapshot.current_img_index];
 
   return (
@@ -265,6 +273,7 @@ export default function App() {
             showBoxOverlay={showBoxOverlay}
             onToggleBoxOverlay={() => setShowBoxOverlay((v) => !v)}
             onSelectRow={setSelectedRowIndex}
+            onDeleteRow={handleDeleteRowAt}
             onGoToPage={handleGoToPage}
             onOpenPagePicker={() => setActiveModal({ kind: "page_picker" })}
             onConfirmCropRegions={async (regions) => {

@@ -7,6 +7,7 @@ import {
   EyeOff,
   Grid3X3,
   Maximize2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -23,6 +24,7 @@ interface Props {
   showBoxOverlay: boolean;
   onToggleBoxOverlay: () => void;
   onSelectRow: (index: number) => void;
+  onDeleteRow: (index: number) => void;
   onGoToPage: (index: number) => void;
   onOpenPagePicker: () => void;
   onConfirmCropRegions: (regions: number[][]) => void;
@@ -38,6 +40,7 @@ export function ImageViewer({
   showBoxOverlay,
   onToggleBoxOverlay,
   onSelectRow,
+  onDeleteRow,
   onGoToPage,
   onOpenPagePicker,
   onConfirmCropRegions,
@@ -326,6 +329,34 @@ export function ImageViewer({
               }}
               className="w-full h-full block select-none"
             />
+
+            {/* Delete button for the selected box */}
+            {isEditMode && showBoxOverlay && !cropMode && naturalSize.w > 0 && (() => {
+              const b = items[selectedRowIndex]?.box_2d;
+              if (!b || b.length !== 4) return null;
+              return (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  title="Xóa box và dòng thoại này"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteRow(selectedRowIndex);
+                  }}
+                  className="absolute z-10 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 shadow"
+                  style={{
+                    left: `${b[3] / 10}%`,
+                    top: `${b[0] / 10}%`,
+                    transform: "translate(-50%, -50%)",
+                    background: "#EF4444",
+                    color: "#fff",
+                  }}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              );
+            })()}
 
             {/* Crisp SVG Box Overlay */}
             {isEditMode && (showBoxOverlay || cropMode) && naturalSize.w > 0 && (
