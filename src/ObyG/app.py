@@ -17,6 +17,7 @@ from ObyG.core.config import (
 )
 from ObyG.core.gemini_client import DEFAULT_FALLBACK_MODELS, ModelOption
 from ObyG.core.updater import cleanup_stale_installers, is_frozen_executable
+from ObyG.core.workspace_state import WorkspaceMachine
 from ObyG.ui.editor_panel import EditorPanelMixin
 from ObyG.ui.ocr_workflow import OcrWorkflowMixin
 from ObyG.ui.page_picker import PagePickerMixin
@@ -46,16 +47,15 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self.geometry("1250x800")
         self.minsize(1060, 640)
 
+        self.workspace = WorkspaceMachine(on_change=self._sync_dict_flags)
+        self._sync_dict_flags(self.workspace)
         self.image_files = []
         self.output_file = None
         self.current_img_index = 0
-        self.is_running = False
 
         # Biến quản lý Tạm dừng/Tiếp tục & đa luồng
         self.batch_runner: OcrBatchRunner | None = None
-        self.is_paused = False
 
-        self.is_edit_mode = False
         self.ocr_results = {}
         self.original_ocr_results = {}
 
@@ -77,12 +77,10 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
         self._drag_indicator = None
         self.reocr_model_override: str | None = None
         self.reocr_thinking_override: str | None = None
-        self.is_reocr_running: bool = False
         self.translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
         self.translation_mode: str = DEFAULT_TRANSLATION_MODE
         self.show_vi_in_toggle: bool = False
         self.selected_field: str = "text"
-        self.is_translating: bool = False
         self._translate_cancel_event = None
         self.translate_model_override: str | None = None
         self.translate_thinking_override: str | None = None
@@ -123,6 +121,61 @@ class ObyGApp(SettingsPanelMixin, PreviewCropMixin, EditorPanelMixin, OcrWorkflo
                 self.check_updates_async(manual=False)
 
             self.after(1500, _deferred_maintenance)
+
+    def _sync_dict_flags(self, ws: WorkspaceMachine) -> None:
+        self.__dict__["is_running"] = ws.is_running
+        self.__dict__["is_paused"] = ws.is_paused
+        self.__dict__["is_edit_mode"] = ws.is_edit_mode
+        self.__dict__["is_reocr_running"] = ws.is_reocr_running
+        self.__dict__["is_translating"] = ws.is_translating
+
+    def _ensure_workspace(self) -> WorkspaceMachine:
+        ws = self.__dict__.get("workspace")
+        if ws is None:
+            ws = WorkspaceMachine(on_change=self._sync_dict_flags)
+            self.__dict__["workspace"] = ws
+            self._sync_dict_flags(ws)
+        return ws
+
+    @property
+    def is_running(self) -> bool:
+        return self._ensure_workspace().is_running
+
+    @is_running.setter
+    def is_running(self, value: bool) -> None:
+        self._ensure_workspace().sync_legacy_flag("is_running", value)
+
+    @property
+    def is_paused(self) -> bool:
+        return self._ensure_workspace().is_paused
+
+    @is_paused.setter
+    def is_paused(self, value: bool) -> None:
+        self._ensure_workspace().sync_legacy_flag("is_paused", value)
+
+    @property
+    def is_edit_mode(self) -> bool:
+        return self._ensure_workspace().is_edit_mode
+
+    @is_edit_mode.setter
+    def is_edit_mode(self, value: bool) -> None:
+        self._ensure_workspace().sync_legacy_flag("is_edit_mode", value)
+
+    @property
+    def is_reocr_running(self) -> bool:
+        return self._ensure_workspace().is_reocr_running
+
+    @is_reocr_running.setter
+    def is_reocr_running(self, value: bool) -> None:
+        self._ensure_workspace().sync_legacy_flag("is_reocr_running", value)
+
+    @property
+    def is_translating(self) -> bool:
+        return self._ensure_workspace().is_translating
+
+    @is_translating.setter
+    def is_translating(self, value: bool) -> None:
+        self._ensure_workspace().sync_legacy_flag("is_translating", value)
 
 
 def main():

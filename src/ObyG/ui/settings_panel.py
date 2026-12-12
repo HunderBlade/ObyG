@@ -654,7 +654,11 @@ class SettingsPanelMixin:
 
         if not self.is_paused:
             self.batch_runner.pause()
-            self.is_paused = True
+            ws = getattr(self, "workspace", None)
+            if ws is not None:
+                ws.pause_ocr()
+            else:
+                self.is_paused = True
             self.set_config_controls_state("normal")
             self.btn_pause.configure(text="Tiếp tục", fg_color=BTN_PRIMARY, hover_color=BTN_PR_HOVER, text_color=TEXT_ON_ACCENT)
             self.lbl_status_main.configure(text="Đang tạm dừng (có thể chỉnh cấu hình)", text_color=STATUS_WARN)
@@ -668,7 +672,11 @@ class SettingsPanelMixin:
             self.save_settings()
             new_cfg = self._build_runtime_config()
             self.set_config_controls_state("disabled")
-            self.is_paused = False
+            ws = getattr(self, "workspace", None)
+            if ws is not None:
+                ws.resume_ocr()
+            else:
+                self.is_paused = False
             self.btn_pause.configure(text="Tạm dừng", fg_color=BTN_IDLE, hover_color=BTN_HOVER, text_color=TEXT_MAIN)
             self.lbl_status_main.configure(text=f"Đang xử lý ({new_cfg.num_threads} luồng)...", text_color=TEXT_MAIN)
             self.log(f"▶️ Tiến trình tiếp tục ({new_cfg.num_threads} luồng | {new_cfg.api_mode} | prompt={new_cfg.prompt_mode} | model={new_cfg.model} | thinking={new_cfg.thinking_level}).")
@@ -1060,6 +1068,9 @@ class SettingsPanelMixin:
             return
 
         self.image_files = extracted_files
+        ws = getattr(self, "workspace", None)
+        if ws is not None and not ws.has_active_job:
+            ws.on_files_loaded(True)
         self.current_img_index = 0
         if hasattr(self, "_clear_preview_src_cache"):
             self._clear_preview_src_cache()

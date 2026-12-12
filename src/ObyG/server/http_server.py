@@ -14,6 +14,7 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from ObyG.core.workspace_state import InvalidStateTransitionError
 from ObyG.server.state import ServerAppState
 
 
@@ -185,6 +186,8 @@ class ObyGLocalServer:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 except IndexError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except InvalidStateTransitionError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
@@ -215,6 +218,8 @@ class ObyGLocalServer:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 except IndexError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                except InvalidStateTransitionError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
@@ -311,6 +316,8 @@ class ObyGLocalServer:
                         self._send_json(HTTPStatus.OK, {"cleared": True})
                         return
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                except InvalidStateTransitionError as exc:
+                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
                 except RuntimeError as exc:
                     self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 except Exception as exc:

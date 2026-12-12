@@ -48,6 +48,8 @@ class UpdaterUiMixin:
             return False, "Đang tải bản cập nhật, vui lòng chờ."
         if getattr(self, "is_running", False):
             return False, "Vui lòng hoàn tất hoặc dừng quá trình OCR trước khi cập nhật."
+        if getattr(self, "is_translating", False):
+            return False, "Vui lòng chờ quá trình dịch hoàn tất trước khi cập nhật."
         if getattr(self, "is_reocr_running", False):
             return False, "Vui lòng chờ quá trình Re-OCR hoàn tất trước khi cập nhật."
         if getattr(self, "is_edit_mode", False):

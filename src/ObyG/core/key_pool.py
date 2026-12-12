@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from enum import StrEnum
 import threading
 import time
 from typing import Any, Callable, Iterable, Mapping
@@ -23,6 +24,15 @@ from ObyG.core.rate_limiter import default_rpm_for_model
 
 class AllKeysExhaustedError(Exception):
     """Raised when every configured OCR API key has been disabled in the active run."""
+
+
+class KeySlotState(StrEnum):
+    """Health/throttle state of a single API key slot."""
+
+    HEALTHY = "healthy"
+    RPM_THROTTLED = "rpm_throttled"
+    COOLDOWN = "cooldown"
+    DISABLED = "disabled"
 
 
 @dataclass(frozen=True)
@@ -284,3 +294,33 @@ class ApiKeyPool:
                     break
             remaining = sum(1 for s in self._slots if not s.disabled)
             return newly_disabled, remaining
+
+    def get_status_snapshot(self, model: str = "") -> list[dict[str, Any]]:
+        """Return masked per-key status telemetry without exposing raw API keys."""
+        now = self._clock()
+        with self._lock:
+            rpm = self._overrides.get(model, default_rpm_for_model(model)) if model else None
+            out: list[dict[str, Any]] = []
+            for slot in self._slots:
+                cooldown_rem = max(0.0, slot.pause_until - now)
+                if slot.disabled:
+                    state = KeySlotState.DISABLED
+                elif cooldown_rem > 0.0:
+                    state = KeySlotState.COOLDOWN
+                else:
+                    while slot.window and now - slot.window[0] >= RATE_WINDOW_SEC:
+                        slot.window.popleft()
+                    if rpm is not None and len(slot.window) >= rpm:
+                        state = KeySlotState.RPM_THROTTLED
+                    else:
+                        state = KeySlotState.HEALTHY
+                out.append(
+                    {
+                        "index": slot.index,
+                        "label": slot.label,
+                        "state": state.value,
+                        "cooldown_remaining_sec": round(cooldown_rem, 1),
+                        "reason": slot.disabled_reason,
+                    }
+                )
+            return out

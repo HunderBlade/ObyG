@@ -1,12 +1,12 @@
 import { BookOpen, FolderClock, Moon, Sun, Wifi, WifiOff } from "lucide-react";
-import type { ThemeMode } from "../types";
+import type { ConnectionState, ThemeMode } from "../types";
 
 interface Props {
   isEditMode: boolean;
   fileCount: number;
   currentPageName?: string;
   theme: ThemeMode;
-  connected: boolean;
+  connState: ConnectionState;
   disabled: boolean;
   onToggleTheme: () => void;
   onOpenSavedChapters: () => void;
@@ -17,11 +17,25 @@ export function HeaderBar({
   fileCount,
   currentPageName,
   theme,
-  connected,
+  connState,
   disabled,
   onToggleTheme,
   onOpenSavedChapters,
 }: Props) {
+  const isConnected = connState === "connected";
+  const connLabel =
+    connState === "connected"
+      ? "Local Engine"
+      : connState === "reconnecting"
+      ? "Đang kết nối lại..."
+      : connState === "bootstrapping"
+      ? "Đang kết nối..."
+      : "Offline";
+  const connColor = isConnected
+    ? "var(--success)"
+    : connState === "reconnecting" || connState === "bootstrapping"
+    ? "var(--warning)"
+    : "var(--danger)";
   return (
     <header
       className="h-12 shrink-0 px-4 flex items-center justify-between border-b"
@@ -56,11 +70,11 @@ export function HeaderBar({
       <div className="flex items-center gap-2">
         <span
           className="flex items-center gap-1 text-[11px] px-2 py-1 rounded-md"
-          style={{ color: connected ? "var(--success)" : "var(--danger)" }}
-          title={connected ? "Đã kết nối local engine" : "Mất kết nối local engine"}
+          style={{ color: connColor }}
+          title={isConnected ? "Đã kết nối local engine" : connLabel}
         >
-          {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-          <span className="hidden sm:inline">{connected ? "Local Engine" : "Offline"}</span>
+          {isConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+          <span className="hidden sm:inline">{connLabel}</span>
         </span>
 
         <button

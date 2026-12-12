@@ -41,7 +41,6 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._windows: dict[str, deque[float]] = {}
         self._pause_until = 0.0
-        self._pause_announced = False
 
     def set_overrides(self, overrides: Mapping[str, int] | None) -> None:
         with self._lock:

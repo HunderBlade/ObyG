@@ -27,8 +27,19 @@ export function SetupPanel({
   onOpenApiKeysModal,
   onSnapshotChange,
 }: Props) {
-  const { config, models, files, is_running, is_paused, progress_ratio, status_text, can_reopen_checkpoint, logs } =
-    snapshot;
+  const {
+    config,
+    models,
+    files,
+    is_running,
+    is_paused,
+    progress_ratio,
+    status_text,
+    can_reopen_checkpoint,
+    logs,
+    allowed_actions,
+    key_pool,
+  } = snapshot;
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [error, setError] = useState("");
 
@@ -251,7 +262,7 @@ export function SetupPanel({
         {!is_running ? (
           <button
             type="button"
-            disabled={files.length === 0}
+            disabled={allowed_actions ? !allowed_actions.start_ocr : files.length === 0}
             onClick={handleStart}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40 cursor-pointer"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
@@ -289,6 +300,22 @@ export function SetupPanel({
         >
           <Edit3 className="w-3.5 h-3.5" /> Mở lại Edit Mode
         </button>
+
+        {is_running && key_pool && key_pool.length > 0 && (() => {
+          const healthyCount = key_pool.filter((k) => k.state === "healthy").length;
+          const cooling = key_pool.find((k) => k.state === "cooldown");
+          const summary = cooling
+            ? `${healthyCount}/${key_pool.length} keys • #${cooling.index} nghỉ ${Math.ceil(cooling.cooldown_remaining_sec)}s`
+            : `${healthyCount}/${key_pool.length} keys sẵn sàng`;
+          return (
+            <span
+              className="text-[11px] px-2 py-1 rounded-md border"
+              style={{ borderColor: "var(--border)", background: "var(--bg-input)", color: "var(--text-muted)" }}
+            >
+              {summary}
+            </span>
+          );
+        })()}
       </div>
 
       {error && (

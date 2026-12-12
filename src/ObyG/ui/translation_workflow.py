@@ -88,7 +88,14 @@ class TranslationWorkflowMixin:
         return cfg.api_key, model_name, thinking_level, supports_thinking, cfg.api_mode
 
     def _set_main_translating_ui(self, active: bool) -> None:
-        self.is_translating = active
+        ws = getattr(self, "workspace", None)
+        if ws is not None:
+            if active:
+                ws.start_translation()
+            else:
+                ws.finish_translation(enter_edit=False)
+        else:
+            self.is_translating = active
         if active:
             self.set_config_controls_state("disabled")
             if hasattr(self, "btn_start"):

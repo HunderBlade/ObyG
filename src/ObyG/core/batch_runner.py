@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 import threading
 import time
@@ -32,6 +33,19 @@ from ObyG.core.error_log import log_api_error, log_event
 from ObyG.core.gemini_client import FatalOcrError, format_friendly_api_error, is_fatal_api_error
 from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool
 from ObyG.core.rate_limiter import RateLimiter
+
+
+class RunnerState(StrEnum):
+    """Explicit lifecycle state for OcrBatchRunner."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    PAUSED = "paused"
+    STOPPING = "stopping"
+    COMPLETED = "completed"
+    COMPLETED_WITH_ERRORS = "completed_with_errors"
+    STOPPED = "stopped"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True)
@@ -189,12 +203,18 @@ class OcrBatchRunner:
         self._paused_total = 0.0
         self._fatal_error: Exception | None = None
         self._stopped = False
+        self._state = RunnerState.IDLE
         self._finished_notified = False
         self._last_checkpoint_error: str | None = None
         self._consecutive_skips = 0
         self._cp_seq = 0
         self._cp_written_seq = 0
         self._threads: list[threading.Thread] = []
+
+    @property
+    def state(self) -> RunnerState:
+        with self._lock:
+            return self._state
 
     @staticmethod
     def _validate_config(cfg: RuntimeBatchConfig) -> RuntimeBatchConfig:
@@ -254,6 +274,8 @@ class OcrBatchRunner:
         self._paused_total = 0.0
 
         if self._total == 0:
+            with self._lock:
+                self._state = RunnerState.COMPLETED
             self._done_event.set()
             if self._on_complete is not None:
                 self._on_complete({})
@@ -303,12 +325,15 @@ class OcrBatchRunner:
             if self._checkpoint_file is not None and self._clear_on_complete:
                 with self._checkpoint_lock:
                     clear_checkpoint(self._checkpoint_file, on_error=self._log)
+            with self._lock:
+                self._state = RunnerState.COMPLETED
             self._done_event.set()
             if self._on_complete is not None:
                 self._on_complete(dict(self._results))
             return
 
         with self._lock:
+            self._state = RunnerState.RUNNING
             target = min(self._config.num_threads, pending_count)
             self._desired_workers = target
             for _ in range(target):
@@ -319,6 +344,8 @@ class OcrBatchRunner:
         with self._lock:
             if self._paused_at is None:
                 self._paused_at = time.time()
+            if self._state == RunnerState.RUNNING:
+                self._state = RunnerState.PAUSED
         self._pause_event.clear()
 
     def stop(self) -> dict[int, PageResult]:
@@ -328,12 +355,15 @@ class OcrBatchRunner:
                 self._paused_total += max(0.0, time.time() - self._paused_at)
                 self._paused_at = None
             self._stopped = True
+            self._state = RunnerState.STOPPED if self._live_workers == 0 else RunnerState.STOPPING
             self._pending.clear()
             self._desired_workers = 0
             finished = dict(self._results)
         self._pause_event.set()
         self._done_event.set()
         return finished
+
+    cancel = stop
 
     def resume(self, new_config: RuntimeBatchConfig) -> None:
         """Apply updated config and resume all workers, scaling worker count dynamically."""
@@ -347,6 +377,7 @@ class OcrBatchRunner:
             self._config = validated
             remaining_work = len(self._pending) + self._in_flight_count
             if remaining_work > 0 and self._fatal_error is None:
+                self._state = RunnerState.RUNNING
                 self._desired_workers = min(validated.num_threads, remaining_work)
                 while self._live_workers < self._desired_workers:
                     self._spawn_worker()
@@ -406,6 +437,7 @@ class OcrBatchRunner:
                 return  # a request still in flight after Stop must not reset the UI
             if self._fatal_error is None:
                 self._fatal_error = exc
+                self._state = RunnerState.FAILED
                 self._pending.clear()
                 self._desired_workers = 0
                 notify_cb = self._on_fatal_error
@@ -636,6 +668,8 @@ class OcrBatchRunner:
                     if not hit_consecutive_skips and self._completed_count == self._total and not self._finished_notified:
                         self._finished_notified = True
                         is_batch_done = True
+                        any_failed_locked = any(r.failed for r in self._results.values())
+                        self._state = RunnerState.COMPLETED_WITH_ERRORS if any_failed_locked else RunnerState.COMPLETED
                         complete_cb = self._on_complete
                         results_snapshot = dict(self._results)
                     if (
@@ -741,3 +775,5 @@ class OcrBatchRunner:
                     self._live_workers = max(0, self._live_workers - 1)
                 if in_flight_active:
                     self._in_flight_count = max(0, self._in_flight_count - in_flight_active)
+                if self._stopped and self._live_workers == 0:
+                    self._state = RunnerState.STOPPED

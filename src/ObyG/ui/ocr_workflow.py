@@ -170,8 +170,13 @@ class OcrWorkflowMixin:
                     clear_checkpoint(checkpoint_file, on_error=self.log)
 
         self.save_settings()
-        self.is_running = True
-        self.is_paused = False
+        ws = getattr(self, "workspace", None)
+        if ws is not None:
+            ws.on_files_loaded(bool(self.image_files))
+            ws.start_ocr_preflight()
+        else:
+            self.is_running = True
+            self.is_paused = False
         self.ocr_results.clear()
         self.original_ocr_results.clear()
         self.__dict__.pop("page_ruby", None)
@@ -197,6 +202,9 @@ class OcrWorkflowMixin:
         def _launch_batch(healthy_keys: tuple[str, ...], active_cfg: RuntimeBatchConfig) -> None:
             if not self.is_running:
                 return
+            ws_inner = getattr(self, "workspace", None)
+            if ws_inner is not None:
+                ws_inner.ocr_preflight_ready()
             try:
                 pool = ApiKeyPool(
                     healthy_keys,
@@ -431,8 +439,12 @@ class OcrWorkflowMixin:
         self.after(0, self.reset_ui_after_ocr_fail)
 
     def reset_ui_after_ocr_fail(self):
-        self.is_running = False
-        self.is_paused = False
+        ws = getattr(self, "workspace", None)
+        if ws is not None:
+            ws.finish_ocr(enter_edit=False)
+        else:
+            self.is_running = False
+            self.is_paused = False
         self.batch_runner = None
         self.set_config_controls_state("normal")
         self.canvas_frame.configure(border_color=BORDER)
@@ -482,11 +494,15 @@ class OcrWorkflowMixin:
     # CHUYỂN ĐỔI GIAO DIỆN EDIT
     # ================================
     def enter_edit_mode(self, just_translated: bool = False):
-        self.is_running = False
-        self.is_paused = False
+        ws = getattr(self, "workspace", None)
+        if ws is not None:
+            ws.finish_ocr(enter_edit=True)
+        else:
+            self.is_running = False
+            self.is_paused = False
+            self.is_edit_mode = True
         self.batch_runner = None
         self.set_config_controls_state("normal")
-        self.is_edit_mode = True
         self.canvas_frame.configure(border_color=BORDER)
         if hasattr(self, "_apply_panel_split_layout"):
             self._apply_panel_split_layout()

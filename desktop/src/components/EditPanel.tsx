@@ -13,10 +13,16 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { BilingualLineItem, EditorTextSize, TranslationViewMode } from "../types";
+import type {
+  BilingualLineItem,
+  EditSyncStatus,
+  EditorTextSize,
+  TranslationViewMode,
+} from "../types";
 import { RubyView } from "./RubyView";
 
 interface Props {
+  pageIndex: number;
   items: BilingualLineItem[];
   selectedRowIndex: number;
   canUndo: boolean;
@@ -27,8 +33,11 @@ interface Props {
   viewMode: TranslationViewMode;
   showViInToggle: boolean;
   rubyVisible: boolean;
+  editSync: EditSyncStatus;
+  onEditSyncChange: (status: EditSyncStatus) => void;
+  flushRef: React.MutableRefObject<(() => Promise<void>) | null>;
   onSelectRow: (index: number) => void;
-  onItemsChange: (items: BilingualLineItem[], recordHistory?: boolean, selectedRow?: number) => void;
+  onItemsChange: (items: BilingualLineItem[], recordHistory?: boolean, selectedRow?: number) => void | Promise<void>;
   onUndo: () => void;
   onRedo: () => void;
   onResetPage: () => void;
@@ -50,6 +59,7 @@ const FONT_SIZE_MAP: Record<EditorTextSize, string> = {
 };
 
 export function EditPanel({
+  pageIndex,
   items,
   selectedRowIndex,
   canUndo,
@@ -60,6 +70,9 @@ export function EditPanel({
   viewMode,
   showViInToggle,
   rubyVisible,
+  editSync,
+  onEditSyncChange,
+  flushRef,
   onSelectRow,
   onItemsChange,
   onUndo,
@@ -78,7 +91,42 @@ export function EditPanel({
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
   const typingTimerRef = useRef<number | null>(null);
+  const pendingEditRef = useRef<{
+    pageIndex: number;
+    items: BilingualLineItem[];
+    selectedRow: number;
+  } | null>(null);
   const cellRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
+  const flushPendingTyping = async () => {
+    if (typingTimerRef.current !== null) {
+      window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    const pending = pendingEditRef.current;
+    pendingEditRef.current = null;
+    if (pending && pending.pageIndex === pageIndex) {
+      await onItemsChange(pending.items, true, pending.selectedRow);
+      onEditSyncChange("dirty");
+    }
+  };
+
+  useEffect(() => {
+    flushRef.current = flushPendingTyping;
+    return () => {
+      flushRef.current = null;
+    };
+  });
+
+  useEffect(() => {
+    return () => {
+      if (typingTimerRef.current !== null) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      pendingEditRef.current = null;
+    };
+  }, [pageIndex]);
 
   useEffect(() => {
     const el = cellRefs.current[`${selectedRowIndex}-${focusField}`];
@@ -90,9 +138,11 @@ export function EditPanel({
   const renumber = (list: BilingualLineItem[]): BilingualLineItem[] =>
     list.map((it, i) => ({ ...it, id: i + 1 }));
 
-  const commitStructural = (next: BilingualLineItem[], nextSel: number) => {
+  const commitStructural = async (next: BilingualLineItem[], nextSel: number) => {
+    await flushPendingTyping();
     const clean = renumber(next);
-    onItemsChange(clean, true, Math.max(0, Math.min(clean.length - 1, nextSel)));
+    await onItemsChange(clean, true, Math.max(0, Math.min(clean.length - 1, nextSel)));
+    onEditSyncChange("dirty");
   };
 
   const handleMove = (delta: number) => {
@@ -128,12 +178,21 @@ export function EditPanel({
   const handleTextChange = (idx: number, field: "text" | "vi_text", val: string) => {
     const cleaned = val.replace(/[\r\n]+/g, " ");
     const copy = items.map((it, i) => (i === idx ? { ...it, [field]: cleaned } : it));
+    onEditSyncChange("typing");
+    pendingEditRef.current = { pageIndex, items: copy, selectedRow: idx };
     onItemsChange(copy, false, idx);
     if (typingTimerRef.current !== null) {
       window.clearTimeout(typingTimerRef.current);
     }
-    typingTimerRef.current = window.setTimeout(() => {
-      onItemsChange(copy, true, idx);
+    typingTimerRef.current = window.setTimeout(async () => {
+      typingTimerRef.current = null;
+      const pending = pendingEditRef.current;
+      pendingEditRef.current = null;
+      if (pending && pending.pageIndex === pageIndex) {
+        onEditSyncChange("saving");
+        await onItemsChange(pending.items, true, pending.selectedRow);
+        onEditSyncChange("dirty");
+      }
     }, 450);
   };
 
@@ -229,7 +288,10 @@ export function EditPanel({
           </button>
           <button
             type="button"
-            onClick={onUndo}
+            onClick={async () => {
+              await flushPendingTyping();
+              onUndo();
+            }}
             disabled={!canUndo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -239,7 +301,10 @@ export function EditPanel({
           </button>
           <button
             type="button"
-            onClick={onRedo}
+            onClick={async () => {
+              await flushPendingTyping();
+              onRedo();
+            }}
             disabled={!canRedo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -310,9 +375,27 @@ export function EditPanel({
 
         {/* Save / Close */}
         <div className="flex items-center gap-1.5">
+          {editSync !== "clean" && (
+            <span
+              className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+              style={{
+                color: editSync === "dirty" ? "var(--warning)" : "var(--text-muted)",
+                background: "var(--bg-input)",
+              }}
+            >
+              {editSync === "typing"
+                ? "Đang gõ..."
+                : editSync === "saving"
+                ? "Đang lưu..."
+                : "Chưa xuất .txt"}
+            </span>
+          )}
           <button
             type="button"
-            onClick={onSaveDraft}
+            onClick={async () => {
+              await flushPendingTyping();
+              onSaveDraft();
+            }}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -322,7 +405,10 @@ export function EditPanel({
           </button>
           <button
             type="button"
-            onClick={onSaveAndClose}
+            onClick={async () => {
+              await flushPendingTyping();
+              onSaveAndClose();
+            }}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
@@ -331,7 +417,18 @@ export function EditPanel({
           </button>
           <button
             type="button"
-            onClick={onCancelEdit}
+            onClick={async () => {
+              await flushPendingTyping();
+              if (
+                (editSync === "dirty" || editSync === "typing") &&
+                !window.confirm(
+                  "Bạn có chỉnh sửa chưa xuất ra file .txt (checkpoint vẫn được tự động lưu). Bạn có chắc muốn thoát Edit Mode?"
+                )
+              ) {
+                return;
+              }
+              onCancelEdit();
+            }}
             disabled={isBusy}
             className="px-2 py-1 rounded-md border text-[11px] disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}

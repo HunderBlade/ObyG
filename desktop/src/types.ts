@@ -2,6 +2,56 @@ export type ThemeMode = "light" | "dark";
 export type EditorTextSize = "small" | "medium" | "large";
 export type TranslationViewMode = "toggle" | "split3" | "interleaved";
 
+export type WorkspacePhase = "empty" | "ready" | "editing";
+export type JobKind =
+  | "idle"
+  | "ocr_preflight"
+  | "ocr_running"
+  | "ocr_paused"
+  | "ocr_stopping"
+  | "reocr_page"
+  | "translating"
+  | "translate_cancelling";
+
+export type ConnectionState = "bootstrapping" | "connected" | "reconnecting" | "offline";
+export type EditSyncStatus = "clean" | "typing" | "saving" | "dirty";
+
+export interface JobSnapshot {
+  kind: JobKind;
+  progress_ratio: number;
+  completed: number;
+  total: number;
+  active_threads: number;
+  eta_sec: number | null;
+  target_page: number | null;
+  error_code: string | null;
+  error_message: string | null;
+}
+
+export interface AllowedActions {
+  load_files: boolean;
+  start_ocr: boolean;
+  pause_ocr: boolean;
+  resume_ocr: boolean;
+  cancel_ocr: boolean;
+  enter_edit: boolean;
+  exit_edit: boolean;
+  reocr_page: boolean;
+  translate: boolean;
+  cancel_translation: boolean;
+  export: boolean;
+  open_checkpoint: boolean;
+  check_update: boolean;
+}
+
+export interface KeyPoolSlotStatus {
+  index: number;
+  label: string;
+  state: "healthy" | "rpm_throttled" | "cooldown" | "disabled";
+  cooldown_remaining_sec: number;
+  reason: string;
+}
+
 export interface AppConfig {
   api_key: string;
   ocr_api_keys: string[];
@@ -44,6 +94,10 @@ export interface WorkspaceSnapshot {
   models: ModelOption[];
   files: ImageFileEntry[];
   current_img_index: number;
+  phase?: WorkspacePhase;
+  job?: JobSnapshot;
+  allowed_actions?: AllowedActions;
+  key_pool?: KeyPoolSlotStatus[];
   is_running: boolean;
   is_paused: boolean;
   is_translating: boolean;

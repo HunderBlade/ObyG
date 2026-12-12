@@ -45,13 +45,19 @@ export function ImageViewer({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [zoom, setZoom] = useState<number>(1);
-  const [manualZoom, setManualZoom] = useState(false);
+  const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [panning, setPanning] = useState<{ sx: number; sy: number; px: number; py: number } | null>(null);
 
-  const [cropMode, setCropMode] = useState(false);
-  const [pendingCrops, setPendingCrops] = useState<number[][]>([]);
-  const [draftCrop, setDraftCrop] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  type ViewerTool =
+    | { mode: "pan"; dragging: { sx: number; sy: number; px: number; py: number } | null }
+    | { mode: "crop"; pending: number[][]; draft: { x1: number; y1: number; x2: number; y2: number } | null };
+
+  const [tool, setTool] = useState<ViewerTool>({ mode: "pan", dragging: null });
+
+  const cropMode = tool.mode === "crop";
+  const panning = tool.mode === "pan" ? tool.dragging : null;
+  const pendingCrops = tool.mode === "crop" ? tool.pending : [];
+  const draftCrop = tool.mode === "crop" ? tool.draft : null;
 
   const fitZoom = () => {
     const vp = viewportRef.current;
@@ -64,17 +70,21 @@ export function ImageViewer({
   };
 
   useEffect(() => {
-    setManualZoom(false);
-    setPendingCrops([]);
-    setDraftCrop(null);
-    setCropMode(false);
+    setZoomMode("fit");
+    setTool({ mode: "pan", dragging: null });
   }, [currentIndex]);
 
   useEffect(() => {
-    if (!manualZoom) {
+    if (!isEditMode) {
+      setTool((t) => (t.mode === "crop" ? { mode: "pan", dragging: null } : t));
+    }
+  }, [isEditMode]);
+
+  useEffect(() => {
+    if (zoomMode === "fit") {
       fitZoom();
     }
-  }, [naturalSize, manualZoom]);
+  }, [naturalSize, zoomMode]);
 
   const clientToNormalized = (clientX: number, clientY: number): [number, number] | null => {
     const vp = viewportRef.current;
@@ -94,48 +104,59 @@ export function ImageViewer({
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     const factor = Math.pow(1.14, -e.deltaY / 120);
-    setManualZoom(true);
+    setZoomMode("manual");
     setZoom((z) => Math.max(0.1, Math.min(5.0, z * factor)));
   };
 
-  const handlePointerDown = (e: React.PointerEvent) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!files.length) return;
-    if (cropMode && e.button === 0) {
+    if (tool.mode === "crop" && e.button === 0) {
       const pt = clientToNormalized(e.clientX, e.clientY);
       if (!pt) return;
-      setDraftCrop({ y1: pt[0], x1: pt[1], y2: pt[0], x2: pt[1] });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setTool({ mode: "crop", pending: tool.pending, draft: { y1: pt[0], x1: pt[1], y2: pt[0], x2: pt[1] } });
       return;
     }
-    if (e.button === 0 || e.button === 1) {
-      setPanning({ sx: e.clientX, sy: e.clientY, px: pan.x, py: pan.y });
+    if (tool.mode === "pan" && (e.button === 0 || e.button === 1)) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setTool({ mode: "pan", dragging: { sx: e.clientX, sy: e.clientY, px: pan.x, py: pan.y } });
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (draftCrop) {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool.mode === "crop" && tool.draft) {
       const pt = clientToNormalized(e.clientX, e.clientY);
       if (!pt) return;
-      setDraftCrop((d) => (d ? { ...d, y2: pt[0], x2: pt[1] } : null));
+      const d = tool.draft;
+      setTool({ mode: "crop", pending: tool.pending, draft: { ...d, y2: pt[0], x2: pt[1] } });
       return;
     }
-    if (panning) {
-      setPan({ x: panning.px + (e.clientX - panning.sx), y: panning.py + (e.clientY - panning.sy) });
+    if (tool.mode === "pan" && tool.dragging) {
+      const d = tool.dragging;
+      setPan({ x: d.px + (e.clientX - d.sx), y: d.py + (e.clientY - d.sy) });
     }
   };
 
-  const handlePointerUp = () => {
-    if (draftCrop) {
-      const ymin = Math.min(draftCrop.y1, draftCrop.y2);
-      const xmin = Math.min(draftCrop.x1, draftCrop.x2);
-      const ymax = Math.max(draftCrop.y1, draftCrop.y2);
-      const xmax = Math.max(draftCrop.x1, draftCrop.x2);
-      if (ymax - ymin >= 12 && xmax - xmin >= 12) {
-        setPendingCrops((prev) => [...prev, [ymin, xmin, ymax, xmax]]);
-      }
-      setDraftCrop(null);
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (tool.mode === "crop" && tool.draft) {
+      const d = tool.draft;
+      const ymin = Math.min(d.y1, d.y2);
+      const xmin = Math.min(d.x1, d.x2);
+      const ymax = Math.max(d.y1, d.y2);
+      const xmax = Math.max(d.x1, d.x2);
+      const nextPending =
+        ymax - ymin >= 12 && xmax - xmin >= 12
+          ? [...tool.pending, [ymin, xmin, ymax, xmax]]
+          : tool.pending;
+      setTool({ mode: "crop", pending: nextPending, draft: null });
       return;
     }
-    setPanning(null);
+    if (tool.mode === "pan" && tool.dragging) {
+      setTool({ mode: "pan", dragging: null });
+    }
   };
 
   const hasFiles = files.length > 0;
@@ -153,7 +174,7 @@ export function ImageViewer({
             type="button"
             disabled={!hasFiles}
             onClick={() => {
-              setManualZoom(true);
+              setZoomMode("manual");
               setZoom((z) => Math.max(0.1, z - 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
@@ -167,7 +188,7 @@ export function ImageViewer({
             type="button"
             disabled={!hasFiles}
             onClick={() => {
-              setManualZoom(true);
+              setZoomMode("manual");
               setZoom((z) => Math.min(5.0, z + 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
@@ -180,7 +201,7 @@ export function ImageViewer({
             type="button"
             disabled={!hasFiles}
             onClick={() => {
-              setManualZoom(false);
+              setZoomMode("fit");
               fitZoom();
             }}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
@@ -209,9 +230,11 @@ export function ImageViewer({
                 type="button"
                 disabled={!hasFiles || isBusy}
                 onClick={() => {
-                  setCropMode((c) => !c);
-                  setPendingCrops([]);
-                  setDraftCrop(null);
+                  setTool((t) =>
+                    t.mode === "crop"
+                      ? { mode: "pan", dragging: null }
+                      : { mode: "crop", pending: [], draft: null }
+                  );
                 }}
                 className="px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer flex items-center gap-1 disabled:opacity-40"
                 style={{
@@ -267,7 +290,7 @@ export function ImageViewer({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         className={`flex-1 min-h-0 relative overflow-hidden flex items-center justify-center ${
           cropMode ? "cursor-crosshair" : panning ? "cursor-grabbing" : "cursor-grab"
         }`}
@@ -401,8 +424,7 @@ export function ImageViewer({
               disabled={pendingCrops.length === 0 || isBusy}
               onClick={() => {
                 const copy = [...pendingCrops];
-                setPendingCrops([]);
-                setCropMode(false);
+                setTool({ mode: "pan", dragging: null });
                 onConfirmCropRegions(copy);
               }}
               className="px-2.5 py-1 rounded-md font-semibold disabled:opacity-40 cursor-pointer"
@@ -413,9 +435,7 @@ export function ImageViewer({
             <button
               type="button"
               onClick={() => {
-                setPendingCrops([]);
-                setDraftCrop(null);
-                setCropMode(false);
+                setTool({ mode: "pan", dragging: null });
               }}
               className="px-2 py-1 rounded-md border cursor-pointer"
               style={{ borderColor: "var(--border)" }}

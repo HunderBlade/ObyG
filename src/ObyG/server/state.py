@@ -24,7 +24,9 @@ from ObyG.core.config import (
     DEFAULT_REQUEST_DELAY_SEC,
     MAX_LOG_LINES,
     MAX_PAGE_RETRIES,
+    PROMPT_MODE_MANGA_VI,
     RuntimeBatchConfig,
+    TRANSLATION_MODE_BEFORE,
     build_checkpoint_path,
     build_ocr_key_pool,
     clear_all_checkpoints,
@@ -97,6 +99,13 @@ from ObyG.core.prompts import (
 from ObyG.core.set_of_mark import build_request, marks_supported, save_raw_response
 from ObyG.core.text_boxes import refine_boxes_with_ink
 from ObyG.core.translator import translate_chapter
+from ObyG.core.workspace_state import (
+    InvalidStateTransitionError,
+    JobKind,
+    JobSnapshot,
+    WorkspaceMachine,
+    WorkspacePhase,
+)
 
 PREVIEW_CACHE_MAX = 5
 THUMB_CACHE_MAX = 250
@@ -129,11 +138,9 @@ class ServerAppState:
         self.saved_output_path: Path | None = None
         self.active_checkpoint_file: Path | None = None
 
-        self.is_running: bool = False
-        self.is_paused: bool = False
-        self.is_translating: bool = False
-        self.is_reocr_running: bool = False
-        self.is_edit_mode: bool = False
+        self._workspace = WorkspaceMachine()
+        self._job_meta = JobSnapshot(kind=JobKind.IDLE)
+        self._active_key_pool: ApiKeyPool | None = None
         self.progress_ratio: float = 0.0
         self.status_text: str = "Sẵn sàng xử lý"
 
@@ -188,11 +195,54 @@ class ServerAppState:
         self.publish("log", {"message": "", "clear": True})
 
     # ------------------------------------------------------------------
+    # Legacy boolean properties (backed by WorkspaceMachine)
+    # ------------------------------------------------------------------
+    @property
+    def is_running(self) -> bool:
+        return self._workspace.is_running
+
+    @is_running.setter
+    def is_running(self, value: bool) -> None:
+        self._workspace.sync_legacy_flag("is_running", value)
+
+    @property
+    def is_paused(self) -> bool:
+        return self._workspace.is_paused
+
+    @is_paused.setter
+    def is_paused(self, value: bool) -> None:
+        self._workspace.sync_legacy_flag("is_paused", value)
+
+    @property
+    def is_translating(self) -> bool:
+        return self._workspace.is_translating
+
+    @is_translating.setter
+    def is_translating(self, value: bool) -> None:
+        self._workspace.sync_legacy_flag("is_translating", value)
+
+    @property
+    def is_reocr_running(self) -> bool:
+        return self._workspace.is_reocr_running
+
+    @is_reocr_running.setter
+    def is_reocr_running(self, value: bool) -> None:
+        self._workspace.sync_legacy_flag("is_reocr_running", value)
+
+    @property
+    def is_edit_mode(self) -> bool:
+        return self._workspace.is_edit_mode
+
+    @is_edit_mode.setter
+    def is_edit_mode(self, value: bool) -> None:
+        self._workspace.sync_legacy_flag("is_edit_mode", value)
+
+    # ------------------------------------------------------------------
     # Snapshot & Config
     # ------------------------------------------------------------------
     def has_active_job(self) -> bool:
         with self._lock:
-            return bool(self.is_running or self.is_translating or self.is_reocr_running)
+            return self._workspace.has_active_job
 
     def _serialize_config(self) -> dict[str, Any]:
         cfg = self._config
@@ -236,6 +286,14 @@ class ServerAppState:
             pages_summary = {
                 str(idx): len(items) for idx, items in self.ocr_results.items()
             }
+            can_reopen = self._can_reopen_checkpoint()
+            self._job_meta.kind = self._workspace.job
+            self._job_meta.progress_ratio = self.progress_ratio
+            key_pool_status = (
+                self._active_key_pool.get_status_snapshot(self._config.model)
+                if self._active_key_pool is not None
+                else []
+            )
             return {
                 "config": self._serialize_config(),
                 "models": self._serialize_models(),
@@ -244,6 +302,13 @@ class ServerAppState:
                     for i, p in enumerate(self.image_files)
                 ],
                 "current_img_index": self.current_img_index,
+                "phase": self._workspace.phase.value,
+                "job": self._job_meta.to_dict(),
+                "allowed_actions": self._workspace.allowed_actions(
+                    has_ocr_results=bool(self.ocr_results),
+                    can_reopen_checkpoint=can_reopen,
+                ),
+                "key_pool": key_pool_status,
                 "is_running": self.is_running,
                 "is_paused": self.is_paused,
                 "is_translating": self.is_translating,
@@ -251,7 +316,7 @@ class ServerAppState:
                 "is_edit_mode": self.is_edit_mode,
                 "progress_ratio": self.progress_ratio,
                 "status_text": self.status_text,
-                "can_reopen_checkpoint": self._can_reopen_checkpoint(),
+                "can_reopen_checkpoint": can_reopen,
                 "has_any_translation": has_any_translation(self.ocr_results),
                 "output_file": str(self.output_file) if self.output_file else "",
                 "saved_output_path": str(self.saved_output_path) if self.saved_output_path else "",
@@ -346,6 +411,7 @@ class ServerAppState:
         if not extracted:
             raise ValueError("Không tìm thấy ảnh hợp lệ trong đường dẫn đã chọn.")
         with self._lock:
+            self._workspace.on_files_loaded(True)
             self.image_files = extracted
             self.current_img_index = 0
             self.ocr_results.clear()
@@ -356,7 +422,7 @@ class ServerAppState:
             self.folder_output_path = folder_export_path(paths, self.image_files)
             self.saved_output_path = None
             self.active_checkpoint_file = None
-            self.is_edit_mode = False
+            self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self.progress_ratio = 0.0
             self.status_text = "Sẵn sàng xử lý"
             self._preview_cache.clear()
@@ -581,14 +647,14 @@ class ServerAppState:
 
     def start_batch_ocr(self) -> dict[str, Any]:
         with self._lock:
-            if self.is_running or self.is_translating:
-                raise RuntimeError("Đang có tác vụ xử lý khác đang chạy.")
             if not self.image_files:
                 raise ValueError("Chưa chọn ảnh để OCR.")
             cfg = self._build_runtime_config()
             if not cfg.api_key and not cfg.ocr_api_keys:
                 raise ValueError("Chưa nhập API Key.")
+            self._workspace.start_ocr()
             key_pool = ApiKeyPool(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+            self._active_key_pool = key_pool
             files = list(self.image_files)
             cp_file = build_checkpoint_path(self._checkpoints_dir, common_image_root(files))
             clear_checkpoint(cp_file)
@@ -597,61 +663,111 @@ class ServerAppState:
             self.original_ocr_results.clear()
             self.page_ruby.clear()
             self.edit_histories.clear()
-            self.is_running = True
-            self.is_paused = False
-            self.is_edit_mode = False
+            if self._workspace.phase == WorkspacePhase.EDITING:
+                self._workspace.phase = WorkspacePhase.READY
             self.progress_ratio = 0.0
+            self._job_meta = JobSnapshot(kind=JobKind.OCR_RUNNING, progress_ratio=0.0, total=len(files))
             self.status_text = f"Đang khởi tạo {len(files)} trang..."
 
         self.publish("state", self.get_snapshot())
 
         def _on_progress(snap: ProgressSnapshot) -> None:
+            ratio = (snap.completed_total / snap.total) if snap.total > 0 else 1.0
+            status = format_progress_status(snap.completed_total, snap.total, snap.active_threads, snap.eta_sec)
             with self._lock:
-                self.progress_ratio = snap.ratio
-                self.status_text = format_progress_status(snap)
+                self.progress_ratio = ratio
+                self.status_text = status
+                self._job_meta = JobSnapshot(
+                    kind=self._workspace.job,
+                    progress_ratio=ratio,
+                    completed=snap.completed_total,
+                    total=snap.total,
+                    active_threads=snap.active_threads,
+                    eta_sec=snap.eta_sec,
+                )
+                pool_snap = (
+                    self._active_key_pool.get_status_snapshot(self._config.model)
+                    if self._active_key_pool is not None
+                    else []
+                )
+                job_dict = self._job_meta.to_dict()
             self.publish("progress", {
-                "ratio": snap.ratio,
-                "completed": snap.completed,
+                "ratio": ratio,
+                "completed": snap.completed_total,
                 "total": snap.total,
-                "active": snap.active,
-                "status_text": self.status_text,
+                "active": snap.active_threads,
+                "eta_sec": snap.eta_sec,
+                "status_text": status,
+                "job": job_dict,
+                "key_pool": pool_snap,
             })
 
         def _on_page_started(task) -> None:
             with self._lock:
                 if not self.is_paused and self.is_running:
-                    self.current_img_index = task.index
-            self.publish("page_started", {"index": task.index})
+                    self.current_img_index = task.page_index
+            self.publish("page_started", {"index": task.page_index})
 
         def _on_page_completed(res: PageResult) -> None:
             if res.items is not None:
                 items = copy.deepcopy(res.items)
                 with self._lock:
-                    self.ocr_results[res.index] = items
-                    self.original_ocr_results[res.index] = copy.deepcopy(items)
-                self.publish("page_updated", {"index": res.index, "line_count": len(items)})
+                    self.ocr_results[res.page_index] = items
+                    self.original_ocr_results[res.page_index] = copy.deepcopy(items)
+                    self._workspace.has_ocr_results = True
+                self.publish("page_updated", {"index": res.page_index, "line_count": len(items)})
 
         def _on_complete(results: dict[int, PageResult]) -> None:
+            should_auto_translate = False
             with self._lock:
-                self.is_running = False
-                self.is_paused = False
                 self._runner = None
+                self._active_key_pool = None
                 for idx, res in results.items():
                     if res.items is not None:
                         cleaned = self._take_furigana(idx, copy.deepcopy(res.items))
                         self.ocr_results[idx] = cleaned
                         self.original_ocr_results[idx] = copy.deepcopy(cleaned)
+                self._workspace.has_ocr_results = bool(self.ocr_results)
                 self.progress_ratio = 1.0
+                self._job_meta = JobSnapshot(
+                    kind=JobKind.IDLE,
+                    progress_ratio=1.0,
+                    completed=len(self.ocr_results),
+                    total=len(self.image_files),
+                )
                 self.status_text = f"Hoàn tất OCR ({len(self.ocr_results)}/{len(self.image_files)} trang)"
+                has_jp_text = any(
+                    str(it.get("text", "")).strip()
+                    for items in self.ocr_results.values()
+                    for it in items
+                )
+                should_auto_translate = (
+                    self._config.translation_mode == TRANSLATION_MODE_BEFORE
+                    and self._config.prompt_mode != PROMPT_MODE_MANGA_VI
+                    and has_jp_text
+                )
+                self._workspace.finish_ocr(enter_edit=not should_auto_translate)
+                if not should_auto_translate and self.image_files:
+                    self.current_img_index = 0
+                    self._ensure_page_history(0)
             self._persist_checkpoint()
-            self.publish("job_done", {"kind": "ocr", "snapshot": self.get_snapshot()})
+            if should_auto_translate:
+                self.start_translation(scope="chapter", enter_edit_after=True)
+                self.publish("job_done", {"kind": "ocr_to_translate", "snapshot": self.get_snapshot()})
+            else:
+                self.publish("job_done", {"kind": "ocr", "snapshot": self.get_snapshot()})
 
         def _on_fatal(exc: Exception) -> None:
             self.log(f"❌ Lỗi nghiêm trọng: {exc}")
             with self._lock:
-                self.is_running = False
-                self.is_paused = False
+                self._workspace.finish_ocr(enter_edit=False)
                 self._runner = None
+                self._active_key_pool = None
+                self._job_meta = JobSnapshot(
+                    kind=JobKind.IDLE,
+                    error_code="OCR_FATAL",
+                    error_message=str(exc),
+                )
                 self.status_text = f"Dừng do lỗi: {exc}"
             self.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": self.get_snapshot()})
 
@@ -678,36 +794,42 @@ class ServerAppState:
     def pause_ocr(self) -> dict[str, Any]:
         with self._lock:
             runner = self._runner
-            if runner is None or not self.is_running:
-                return {"paused": False}
-            self.is_paused = True
+            changed = self._workspace.pause_ocr()
+            if not changed:
+                return {"paused": True}
             self.status_text = "Đang tạm dừng..."
-        runner.pause()
+        if runner is not None:
+            runner.pause()
         self.publish("state", self.get_snapshot())
         return {"paused": True}
 
     def resume_ocr(self) -> dict[str, Any]:
         with self._lock:
             runner = self._runner
-            if runner is None or not self.is_running:
-                return {"resumed": False}
+            changed = self._workspace.resume_ocr()
+            if not changed:
+                return {"resumed": True}
             cfg = self._build_runtime_config()
-            self.is_paused = False
             self.status_text = "Đang tiếp tục OCR..."
-        runner.resume(cfg)
+        if runner is not None:
+            runner.resume(cfg)
         self.publish("state", self.get_snapshot())
         return {"resumed": True}
 
     def cancel_ocr(self) -> dict[str, Any]:
         with self._lock:
             runner = self._runner
-            self.is_running = False
-            self.is_paused = False
+            changed = self._workspace.request_stop_ocr()
+            if not changed and runner is None:
+                return {"cancelled": False}
             self._runner = None
+            self._active_key_pool = None
+            self._workspace.finish_ocr(enter_edit=False)
+            self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self.status_text = "Đã hủy tác vụ OCR"
-        if runner is not None and hasattr(runner, "cancel"):
+        if runner is not None:
             try:
-                runner.cancel()
+                runner.stop()
             except Exception:
                 pass
         self.publish("state", self.get_snapshot())
@@ -729,7 +851,7 @@ class ServerAppState:
         with self._lock:
             if not self.image_files:
                 raise ValueError("Chưa có ảnh để chỉnh sửa.")
-            self.is_edit_mode = True
+            self._workspace.enter_edit()
             if index is not None and 0 <= index < len(self.image_files):
                 self.current_img_index = index
             cur = self.current_img_index
@@ -740,7 +862,7 @@ class ServerAppState:
 
     def exit_edit_mode(self) -> dict[str, Any]:
         with self._lock:
-            self.is_edit_mode = False
+            self._workspace.exit_edit()
         self._persist_checkpoint()
         snap = self.get_snapshot()
         self.publish("state", snap)
@@ -848,14 +970,12 @@ class ServerAppState:
         with self._lock:
             if not (0 <= index < len(self.image_files)):
                 raise IndexError("Page index out of range")
-            if self.is_reocr_running:
-                raise RuntimeError("Đang chạy Re-OCR.")
-            self.is_reocr_running = True
-            img_path = self.image_files[index]
             cfg = self._build_runtime_config(model_override=model, thinking_override=thinking)
             if not cfg.api_key:
-                self.is_reocr_running = False
                 raise ValueError("Chưa nhập API Key.")
+            self._workspace.start_reocr()
+            self._job_meta = JobSnapshot(kind=JobKind.REOCR_PAGE, target_page=index)
+            img_path = self.image_files[index]
         self.publish("state", self.get_snapshot())
 
         try:
@@ -916,7 +1036,9 @@ class ServerAppState:
                     res_items = self._with_furigana(index, copy.deepcopy(cleaned))
         finally:
             with self._lock:
-                self.is_reocr_running = False
+                self._workspace.finish_reocr()
+                self._workspace.has_ocr_results = bool(self.ocr_results)
+                self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self._persist_checkpoint()
             self.publish("state", self.get_snapshot())
 
@@ -930,16 +1052,17 @@ class ServerAppState:
         honorifics_mode: str | None = None,
         model: str | None = None,
         thinking: str | None = None,
+        enter_edit_after: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
-            if self.is_translating or self.is_running:
-                raise RuntimeError("Đang có tác vụ xử lý khác đang chạy.")
             if not self.ocr_results:
                 raise ValueError("Chưa có dữ liệu OCR để dịch.")
             cfg = self._build_runtime_config(model_override=model, thinking_override=thinking)
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
+            self._workspace.start_translation()
             key_pool = ApiKeyPool(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+            self._active_key_pool = key_pool
             hon = normalize_honorifics_mode(honorifics_mode or self._config.translation_honorifics)
             target_pages = [page_index] if scope == "page" and page_index is not None else sorted(self.ocr_results.keys())
             snapshot_results = {
@@ -949,7 +1072,10 @@ class ServerAppState:
             }
             cancel_ev = threading.Event()
             self._translate_cancel_event = cancel_ev
-            self.is_translating = True
+            self._job_meta = JobSnapshot(
+                kind=JobKind.TRANSLATING,
+                target_page=page_index if scope == "page" else None,
+            )
             self.status_text = "Đang dịch..."
         self.publish("state", self.get_snapshot())
 
@@ -981,7 +1107,11 @@ class ServerAppState:
                             if i < len(cur):
                                 cur[i]["vi_text"] = vi
                         self.edit_histories.pop(p, None)
-                    self.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                    self.status_text = (
+                        f"Đã hủy dịch ({len(res.completed_pages)} trang)"
+                        if res.cancelled
+                        else f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                    )
             except Exception as exc:
                 self.log(f"❌ Lỗi dịch: {exc}")
                 with self._lock:
@@ -993,8 +1123,13 @@ class ServerAppState:
                     except Exception:
                         pass
                 with self._lock:
-                    self.is_translating = False
+                    self._workspace.finish_translation(enter_edit=enter_edit_after)
+                    if enter_edit_after and self.image_files:
+                        self.current_img_index = 0
+                        self._ensure_page_history(0)
+                    self._active_key_pool = None
                     self._translate_cancel_event = None
+                    self._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 self._persist_checkpoint()
                 self.publish("job_done", {"kind": "translate", "snapshot": self.get_snapshot()})
 
@@ -1003,10 +1138,15 @@ class ServerAppState:
 
     def cancel_translation(self) -> dict[str, Any]:
         with self._lock:
+            changed = self._workspace.request_cancel_translation()
             ev = self._translate_cancel_event
+            if changed:
+                self.status_text = "Đang hủy dịch..."
         if ev is not None:
             ev.set()
-        return {"cancelling": True}
+        if changed:
+            self.publish("state", self.get_snapshot())
+        return {"cancelling": bool(changed)}
 
     # ------------------------------------------------------------------
     # Export & Checkpoints
@@ -1078,6 +1218,7 @@ class ServerAppState:
             raise ValueError("Không tìm thấy ảnh trong thư mục gốc của checkpoint.")
         page_keys = build_page_checkpoint_keys(files)
         with self._lock:
+            self._workspace.open_checkpoint()
             self.image_files = files
             self.current_img_index = 0
             self.ocr_results.clear()
@@ -1096,7 +1237,8 @@ class ServerAppState:
                     cleaned = self._take_furigana(idx, copy.deepcopy(raw_items))
                     self.ocr_results[idx] = cleaned
                     self.original_ocr_results[idx] = copy.deepcopy(cleaned)
-            self.is_edit_mode = True
+            self._workspace.has_ocr_results = bool(self.ocr_results)
+            self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self.status_text = f"Đã mở lại Edit Mode ({len(self.ocr_results)} trang)"
         snap = self.get_snapshot()
         self.publish("state", snap)
