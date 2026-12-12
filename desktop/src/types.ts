@@ -64,6 +64,7 @@ export interface AppConfig {
   honorifics_mode: string;
   translation_view_mode: TranslationViewMode;
   editor_text_size: EditorTextSize;
+  editor_font_px: number;
   theme: ThemeMode;
   edit_split_ratio: number;
 }

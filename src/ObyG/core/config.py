@@ -54,6 +54,14 @@ EDITOR_TEXT_SIZE_LABELS = {
     EDITOR_TEXT_SIZE_LARGE: "Lớn",
 }
 EDITOR_TEXT_SIZE_BY_LABEL = {label: key for key, label in EDITOR_TEXT_SIZE_LABELS.items()}
+MIN_EDITOR_FONT_PX = 10
+MAX_EDITOR_FONT_PX = 32
+DEFAULT_EDITOR_FONT_PX = 14
+LEGACY_EDITOR_FONT_PX_MAP = {
+    EDITOR_TEXT_SIZE_SMALL: 12,
+    EDITOR_TEXT_SIZE_MEDIUM: 14,
+    EDITOR_TEXT_SIZE_LARGE: 16,
+}
 TRANSLATION_VIEW_TOGGLE = "toggle"
 TRANSLATION_VIEW_SPLIT3 = "split3"
 TRANSLATION_VIEW_INTERLEAVED = "interleaved"
@@ -163,6 +171,7 @@ class AppConfig:
     edit_split_ratio: float = DEFAULT_EDIT_SPLIT_RATIO
     ocr_api_keys: tuple[str, ...] = ()
     editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
+    editor_font_px: int = DEFAULT_EDITOR_FONT_PX
 
 
 @dataclass(frozen=True)
@@ -279,6 +288,19 @@ def normalize_editor_text_size(value: Any) -> str:
             if lowered == label.lower():
                 return key
     return DEFAULT_EDITOR_TEXT_SIZE
+
+
+def normalize_editor_font_px(value: Any, fallback_text_size: str | None = None) -> int:
+    """Return an integer editor font size in [10, 32], migrating legacy size keys when unset."""
+    if value is not None and not isinstance(value, bool):
+        try:
+            parsed = int(round(float(value)))
+            return max(MIN_EDITOR_FONT_PX, min(MAX_EDITOR_FONT_PX, parsed))
+        except (TypeError, ValueError):
+            pass
+    if fallback_text_size is not None:
+        return LEGACY_EDITOR_FONT_PX_MAP[normalize_editor_text_size(fallback_text_size)]
+    return DEFAULT_EDITOR_FONT_PX
 
 
 def normalize_translation_view_mode(value: Any) -> str:
@@ -471,7 +493,11 @@ def load_config(
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
         ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
-        editor_text_size=normalize_editor_text_size(data.get("editor_text_size")),
+        editor_text_size=(legacy_size := normalize_editor_text_size(data.get("editor_text_size"))),
+        editor_font_px=normalize_editor_font_px(
+            data.get("editor_font_px"),
+            fallback_text_size=legacy_size,
+        ),
     )
 
 
@@ -516,6 +542,7 @@ def save_config(
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
         "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
+        "editor_font_px": normalize_editor_font_px(config.editor_font_px),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

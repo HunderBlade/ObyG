@@ -40,6 +40,7 @@ from ObyG.core.config import (
     mask_api_key,
     normalize_api_mode,
     normalize_edit_split_ratio,
+    normalize_editor_font_px,
     normalize_editor_text_size,
     normalize_honorifics_mode,
     normalize_num_threads,
@@ -258,6 +259,7 @@ class ServerAppState:
             "honorifics_mode": cfg.translation_honorifics,
             "translation_view_mode": cfg.translation_view_mode,
             "editor_text_size": cfg.editor_text_size,
+            "editor_font_px": cfg.editor_font_px,
             "theme": cfg.theme,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
@@ -352,6 +354,7 @@ class ServerAppState:
                     patch.get("translation_view_mode", cfg.translation_view_mode)
                 ),
                 editor_text_size=normalize_editor_text_size(patch.get("editor_text_size", cfg.editor_text_size)),
+                editor_font_px=normalize_editor_font_px(patch.get("editor_font_px", cfg.editor_font_px)),
                 theme=normalize_theme(patch.get("theme", cfg.theme)),
                 edit_split_ratio=normalize_edit_split_ratio(patch.get("edit_split_ratio", cfg.edit_split_ratio)),
             )

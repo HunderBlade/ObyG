@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { BilingualLineItem, EditorTextSize, TranslationViewMode } from "../types";
+import type { BilingualLineItem, TranslationViewMode } from "../types";
 
 interface Props {
   items: BilingualLineItem[];
   selectedRowIndex: number;
-  textSize: EditorTextSize;
+  fontPx: number;
   viewMode: TranslationViewMode;
   onSelectRow: (index: number) => void;
   onDoubleClickEdit: (index: number, field: "text" | "vi_text") => void;
@@ -41,16 +41,10 @@ function renderRubySegments(text: string): ReactNode[] {
   return nodes;
 }
 
-const SIZE_CLASSES: Record<EditorTextSize, string> = {
-  small: "text-xs leading-6",
-  medium: "text-sm leading-7",
-  large: "text-base leading-8",
-};
-
 export function RubyView({
   items,
   selectedRowIndex,
-  textSize,
+  fontPx,
   viewMode,
   onSelectRow,
   onDoubleClickEdit,
@@ -110,8 +104,8 @@ export function RubyView({
                 }
                 setDragFrom(null);
               }}
-              className={`px-3 py-2 flex items-start gap-2.5 transition-colors ${
-                viewMode === "split3" ? "grid grid-cols-[42px_1fr_1fr]" : ""
+              className={`px-2 py-1 flex items-start gap-2 transition-colors ${
+                viewMode === "split3" ? "grid grid-cols-[36px_1fr_1fr]" : ""
               }`}
               style={{
                 background: active ? "var(--row-selected)" : "transparent",
@@ -122,17 +116,18 @@ export function RubyView({
                 draggable
                 onDragStart={() => setDragFrom(idx)}
                 onDragEnd={() => setDragFrom(null)}
-                className="w-10 shrink-0 text-center text-xs font-semibold py-1 rounded cursor-grab select-none"
+                className="w-8 shrink-0 text-center text-xs font-semibold py-0.5 rounded cursor-grab select-none"
                 style={{ color: "var(--text-muted)" }}
                 title="Kéo để sắp xếp lại thứ tự"
               >
                 {item.id}
               </div>
 
-              <div className="flex-1 min-w-0 space-y-1">
+              <div className="flex-1 min-w-0 flex flex-col gap-0">
                 <div
                   onDoubleClick={() => onDoubleClickEdit(idx, "text")}
-                  className={`${SIZE_CLASSES[textSize]} cursor-text break-words`}
+                  className="cursor-text break-words"
+                  style={{ fontSize: `${fontPx}px`, lineHeight: 1.65 }}
                   title={`Double-click để sửa (${stripRuby(item.text).slice(0, 24)})`}
                 >
                   {renderRubySegments(item.text || "")}
@@ -140,8 +135,13 @@ export function RubyView({
                 {viewMode === "interleaved" && (
                   <div
                     onDoubleClick={() => onDoubleClickEdit(idx, "vi_text")}
-                    className="text-xs cursor-text"
-                    style={{ color: item.vi_text ? "var(--text-main)" : "var(--text-muted)" }}
+                    className="cursor-text pl-2.5 break-words"
+                    style={{
+                      fontSize: `${fontPx}px`,
+                      lineHeight: 1.35,
+                      color: item.vi_text ? "var(--text-main)" : "var(--text-muted)",
+                      opacity: item.vi_text ? 0.82 : 1,
+                    }}
                   >
                     {item.vi_text || "Bản dịch tiếng Việt..."}
                   </div>
@@ -151,7 +151,8 @@ export function RubyView({
               {viewMode === "split3" && (
                 <div
                   onDoubleClick={() => onDoubleClickEdit(idx, "vi_text")}
-                  className={`${SIZE_CLASSES[textSize]} cursor-text break-words`}
+                  className="cursor-text break-words"
+                  style={{ fontSize: `${fontPx}px`, lineHeight: 1.35 }}
                 >
                   {item.vi_text || ""}
                 </div>

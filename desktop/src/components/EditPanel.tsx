@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   Check,
   Languages,
+  Minus,
   Plus,
   Redo2,
   RefreshCw,
@@ -16,10 +17,70 @@ import {
 import type {
   BilingualLineItem,
   EditSyncStatus,
-  EditorTextSize,
   TranslationViewMode,
 } from "../types";
 import { RubyView } from "./RubyView";
+
+const MIN_FONT_PX = 10;
+const MAX_FONT_PX = 32;
+const DEFAULT_FONT_PX = 14;
+
+function clampFontPx(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_FONT_PX;
+  return Math.max(MIN_FONT_PX, Math.min(MAX_FONT_PX, Math.round(val)));
+}
+
+interface AutoGrowTextareaProps
+  extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, "rows"> {
+  inputRef?: (el: HTMLTextAreaElement | null) => void;
+  fontPx: number;
+  viewMode: TranslationViewMode;
+}
+
+function AutoGrowTextarea({
+  inputRef,
+  fontPx,
+  viewMode,
+  value,
+  className = "",
+  style,
+  ...rest
+}: AutoGrowTextareaProps) {
+  const localRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncHeight = useCallback(() => {
+    const el = localRef.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [value, fontPx, viewMode, syncHeight]);
+
+  useEffect(() => {
+    const el = localRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncHeight());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncHeight]);
+
+  return (
+    <textarea
+      ref={(el) => {
+        localRef.current = el;
+        inputRef?.(el);
+      }}
+      rows={1}
+      value={value}
+      className={`overflow-hidden resize-none ${className}`}
+      style={{ fontSize: `${fontPx}px`, lineHeight: 1.35, ...style }}
+      {...rest}
+    />
+  );
+}
 
 interface Props {
   pageIndex: number;
@@ -29,7 +90,7 @@ interface Props {
   canRedo: boolean;
   isBusy: boolean;
   hasAnyTranslation: boolean;
-  textSize: EditorTextSize;
+  fontPx: number;
   viewMode: TranslationViewMode;
   showViInToggle: boolean;
   rubyVisible: boolean;
@@ -44,19 +105,13 @@ interface Props {
   onReocrPage: () => void;
   onOpenTranslateModal: () => void;
   onToggleRuby: () => void;
-  onChangeTextSize: (size: EditorTextSize) => void;
+  onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
   onToggleLanguage: () => void;
   onSaveDraft: () => void;
   onSaveAndClose: () => void;
   onCancelEdit: () => void;
 }
-
-const FONT_SIZE_MAP: Record<EditorTextSize, string> = {
-  small: "text-xs leading-5",
-  medium: "text-sm leading-6",
-  large: "text-base leading-7",
-};
 
 export function EditPanel({
   pageIndex,
@@ -66,7 +121,7 @@ export function EditPanel({
   canRedo,
   isBusy,
   hasAnyTranslation,
-  textSize,
+  fontPx,
   viewMode,
   showViInToggle,
   rubyVisible,
@@ -81,7 +136,7 @@ export function EditPanel({
   onReocrPage,
   onOpenTranslateModal,
   onToggleRuby,
-  onChangeTextSize,
+  onChangeFontPx,
   onChangeViewMode,
   onToggleLanguage,
   onSaveDraft,
@@ -90,6 +145,7 @@ export function EditPanel({
 }: Props) {
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
+  const [fontDraft, setFontDraft] = useState<string>(String(fontPx));
   const typingTimerRef = useRef<number | null>(null);
   const pendingEditRef = useRef<{
     pageIndex: number;
@@ -97,6 +153,19 @@ export function EditPanel({
     selectedRow: number;
   } | null>(null);
   const cellRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
+  useEffect(() => {
+    setFontDraft(String(fontPx));
+  }, [fontPx]);
+
+  const commitFontPx = (raw: string) => {
+    const parsed = Number(raw);
+    const next = clampFontPx(raw.trim() === "" ? fontPx : parsed);
+    setFontDraft(String(next));
+    if (next !== fontPx) {
+      onChangeFontPx(next);
+    }
+  };
 
   const flushPendingTyping = async () => {
     if (typingTimerRef.current !== null) {
@@ -443,24 +512,68 @@ export function EditPanel({
         className="px-3 py-1.5 border-b flex items-center justify-between gap-2 text-[11px] shrink-0"
         style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <span style={{ color: "var(--text-muted)" }}>Cỡ chữ:</span>
-          <div className="flex rounded-md border overflow-hidden" style={{ borderColor: "var(--border)" }}>
-            {(["small", "medium", "large"] as EditorTextSize[]).map((sz) => (
-              <button
-                key={sz}
-                type="button"
-                onClick={() => onChangeTextSize(sz)}
-                className="px-2 py-0.5 cursor-pointer"
-                style={{
-                  background: textSize === sz ? "var(--accent)" : "var(--bg-panel)",
-                  color: textSize === sz ? "var(--on-accent)" : "var(--text-main)",
-                }}
-              >
-                {sz === "small" ? "Nhỏ" : sz === "medium" ? "Vừa" : "Lớn"}
-              </button>
-            ))}
+          <div
+            className="flex items-center rounded-md border overflow-hidden"
+            style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+          >
+            <button
+              type="button"
+              disabled={fontPx <= MIN_FONT_PX}
+              onClick={() => onChangeFontPx(clampFontPx(fontPx - 1))}
+              className="px-1.5 py-1 hover:opacity-80 disabled:opacity-35 cursor-pointer"
+              title="Giảm 1px"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <input
+              type="number"
+              min={MIN_FONT_PX}
+              max={MAX_FONT_PX}
+              step={1}
+              value={fontDraft}
+              onChange={(e) => {
+                setFontDraft(e.target.value);
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed) && parsed >= MIN_FONT_PX && parsed <= MAX_FONT_PX) {
+                  onChangeFontPx(Math.round(parsed));
+                }
+              }}
+              onBlur={() => commitFontPx(fontDraft)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  commitFontPx(fontDraft);
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-9 text-center bg-transparent outline-none font-semibold selectable [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              style={{ color: "var(--text-main)" }}
+              title={`Cỡ chữ (${MIN_FONT_PX}–${MAX_FONT_PX}px)`}
+            />
+            <span className="pr-1 text-[10px]" style={{ color: "var(--text-muted)" }}>
+              px
+            </span>
+            <button
+              type="button"
+              disabled={fontPx >= MAX_FONT_PX}
+              onClick={() => onChangeFontPx(clampFontPx(fontPx + 1))}
+              className="px-1.5 py-1 hover:opacity-80 disabled:opacity-35 cursor-pointer"
+              title="Tăng 1px"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
           </div>
+          <button
+            type="button"
+            disabled={fontPx === DEFAULT_FONT_PX}
+            onClick={() => onChangeFontPx(DEFAULT_FONT_PX)}
+            className="p-1 rounded-md border hover:opacity-80 disabled:opacity-35 cursor-pointer"
+            style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}
+            title={`Đặt lại ${DEFAULT_FONT_PX}px`}
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -501,7 +614,7 @@ export function EditPanel({
         <RubyView
           items={items}
           selectedRowIndex={selectedRowIndex}
-          textSize={textSize}
+          fontPx={fontPx}
           viewMode={effectiveView}
           onSelectRow={onSelectRow}
           onDoubleClickEdit={(idx, fld) => {
@@ -531,8 +644,8 @@ export function EditPanel({
                     }
                     setDragFrom(null);
                   }}
-                  className={`px-2.5 py-1.5 flex items-start gap-2 transition-colors ${
-                    effectiveView === "split3" ? "grid grid-cols-[40px_1fr_1fr]" : ""
+                  className={`px-2 py-1 flex items-start gap-2 transition-colors ${
+                    effectiveView === "split3" ? "grid grid-cols-[36px_1fr_1fr]" : ""
                   }`}
                   style={{
                     background: active ? "var(--row-selected)" : "transparent",
@@ -543,7 +656,7 @@ export function EditPanel({
                     draggable
                     onDragStart={() => setDragFrom(idx)}
                     onDragEnd={() => setDragFrom(null)}
-                    className="w-9 shrink-0 text-center text-xs font-semibold py-1.5 rounded cursor-grab select-none"
+                    className="w-8 shrink-0 text-center text-xs font-semibold py-0.5 rounded cursor-grab select-none"
                     style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}
                     title="Kéo để sắp xếp lại thứ tự"
                   >
@@ -552,11 +665,12 @@ export function EditPanel({
 
                   {effectiveView === "split3" ? (
                     <>
-                      <textarea
-                        ref={(el) => {
+                      <AutoGrowTextarea
+                        inputRef={(el) => {
                           cellRefs.current[`${idx}-text`] = el;
                         }}
-                        rows={Math.max(1, Math.ceil((item.text || "").length / 26))}
+                        fontPx={fontPx}
+                        viewMode={effectiveView}
                         value={item.text}
                         onFocus={() => {
                           setFocusField("text");
@@ -564,13 +678,14 @@ export function EditPanel({
                         }}
                         onChange={(e) => handleTextChange(idx, "text", e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, idx, "text")}
-                        className={`w-full bg-transparent outline-none resize-none selectable py-1 px-1.5 rounded ${FONT_SIZE_MAP[textSize]}`}
+                        className="w-full bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
                       />
-                      <textarea
-                        ref={(el) => {
+                      <AutoGrowTextarea
+                        inputRef={(el) => {
                           cellRefs.current[`${idx}-vi_text`] = el;
                         }}
-                        rows={Math.max(1, Math.ceil((item.vi_text || "").length / 26))}
+                        fontPx={fontPx}
+                        viewMode={effectiveView}
                         value={item.vi_text || ""}
                         placeholder="Bản dịch..."
                         onFocus={() => {
@@ -579,16 +694,17 @@ export function EditPanel({
                         }}
                         onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
-                        className={`w-full bg-transparent outline-none resize-none selectable py-1 px-1.5 rounded ${FONT_SIZE_MAP[textSize]}`}
+                        className="w-full bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
                       />
                     </>
                   ) : effectiveView === "interleaved" ? (
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <textarea
-                        ref={(el) => {
+                    <div className="flex-1 min-w-0 flex flex-col gap-0">
+                      <AutoGrowTextarea
+                        inputRef={(el) => {
                           cellRefs.current[`${idx}-text`] = el;
                         }}
-                        rows={Math.max(1, Math.ceil((item.text || "").length / 44))}
+                        fontPx={fontPx}
+                        viewMode={effectiveView}
                         value={item.text}
                         onFocus={() => {
                           setFocusField("text");
@@ -596,13 +712,14 @@ export function EditPanel({
                         }}
                         onChange={(e) => handleTextChange(idx, "text", e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, idx, "text")}
-                        className={`w-full bg-transparent outline-none resize-none selectable py-0.5 px-1.5 rounded ${FONT_SIZE_MAP[textSize]}`}
+                        className="w-full bg-transparent outline-none selectable py-0 px-1.5 rounded"
                       />
-                      <textarea
-                        ref={(el) => {
+                      <AutoGrowTextarea
+                        inputRef={(el) => {
                           cellRefs.current[`${idx}-vi_text`] = el;
                         }}
-                        rows={Math.max(1, Math.ceil((item.vi_text || "").length / 48))}
+                        fontPx={fontPx}
+                        viewMode={effectiveView}
                         value={item.vi_text || ""}
                         placeholder="Bản dịch tiếng Việt..."
                         onFocus={() => {
@@ -611,20 +728,21 @@ export function EditPanel({
                         }}
                         onChange={(e) => handleTextChange(idx, "vi_text", e.target.value)}
                         onKeyDown={(e) => handleCellKeyDown(e, idx, "vi_text")}
-                        className="w-full bg-transparent outline-none resize-none selectable text-xs leading-5 py-0.5 px-1.5 rounded"
-                        style={{ color: item.vi_text ? "var(--text-main)" : "var(--text-muted)" }}
+                        className="w-full bg-transparent outline-none selectable py-0 pl-3 pr-1.5 rounded"
+                        style={{
+                          color: item.vi_text ? "var(--text-main)" : "var(--text-muted)",
+                          opacity: item.vi_text ? 0.82 : 1,
+                        }}
                       />
                     </div>
                   ) : (
-                    <textarea
-                      ref={(el) => {
+                    <AutoGrowTextarea
+                      inputRef={(el) => {
                         const fld = showViInToggle ? "vi_text" : "text";
                         cellRefs.current[`${idx}-${fld}`] = el;
                       }}
-                      rows={Math.max(
-                        1,
-                        Math.ceil(((showViInToggle ? item.vi_text : item.text) || "").length / 44)
-                      )}
+                      fontPx={fontPx}
+                      viewMode={effectiveView}
                       value={(showViInToggle ? item.vi_text : item.text) || ""}
                       placeholder={showViInToggle ? "Bản dịch tiếng Việt..." : "Text mới..."}
                       onFocus={() => {
@@ -637,7 +755,7 @@ export function EditPanel({
                       onKeyDown={(e) =>
                         handleCellKeyDown(e, idx, showViInToggle ? "vi_text" : "text")
                       }
-                      className={`flex-1 min-w-0 bg-transparent outline-none resize-none selectable py-1 px-1.5 rounded ${FONT_SIZE_MAP[textSize]}`}
+                      className="flex-1 min-w-0 bg-transparent outline-none selectable py-0.5 px-1.5 rounded"
                     />
                   )}
                 </div>

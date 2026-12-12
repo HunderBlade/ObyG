@@ -11,16 +11,21 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ObyG.core.config import (  # noqa: E402
+    DEFAULT_EDITOR_FONT_PX,
     DEFAULT_EDITOR_TEXT_SIZE,
     EDITOR_TEXT_SIZE_LABELS,
     EDITOR_TEXT_SIZE_LARGE,
     EDITOR_TEXT_SIZE_MEDIUM,
     EDITOR_TEXT_SIZE_SMALL,
+    MAX_EDITOR_FONT_PX,
+    MIN_EDITOR_FONT_PX,
     AppConfig,
     load_config,
+    normalize_editor_font_px,
     normalize_editor_text_size,
     save_config,
 )
+from ObyG.server.state import ServerAppState  # noqa: E402
 from ObyG.ui.editor_panel import EditorPanelMixin  # noqa: E402
 from ObyG.ui.theme import EDITOR_SIZE_METRICS, get_editor_size_metrics  # noqa: E402
 
@@ -55,6 +60,28 @@ class TestEditorTextSizeConfigAndMetrics(unittest.TestCase):
             cfg_path.write_text(json.dumps({"api_key": "AIzaOld"}), encoding="utf-8")
             legacy = load_config(cfg_path)
             self.assertEqual(legacy.editor_text_size, EDITOR_TEXT_SIZE_MEDIUM)
+            self.assertEqual(legacy.editor_font_px, DEFAULT_EDITOR_FONT_PX)
+
+    def test_editor_font_px_normalization_and_legacy_migration(self) -> None:
+        self.assertEqual(normalize_editor_font_px(5), MIN_EDITOR_FONT_PX)
+        self.assertEqual(normalize_editor_font_px(99), MAX_EDITOR_FONT_PX)
+        self.assertEqual(normalize_editor_font_px("18.4"), 18)
+        self.assertEqual(normalize_editor_font_px(True), DEFAULT_EDITOR_FONT_PX)
+        self.assertEqual(normalize_editor_font_px(None, fallback_text_size="small"), 12)
+        self.assertEqual(normalize_editor_font_px(None, fallback_text_size="medium"), 14)
+        self.assertEqual(normalize_editor_font_px(None, fallback_text_size="large"), 16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(json.dumps({"editor_text_size": "large"}), encoding="utf-8")
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.editor_font_px, 16)
+
+            state = ServerAppState(config_file=cfg_path, checkpoints_dir=tmp_dir / "cps")
+            updated = state.update_config({"editor_font_px": 21})
+            self.assertEqual(updated["editor_font_px"], 21)
+            self.assertEqual(load_config(cfg_path).editor_font_px, 21)
 
     def test_editor_size_metrics_match_agreed_presets(self) -> None:
         small = get_editor_size_metrics("small")

@@ -283,7 +283,7 @@ export default function App() {
               canRedo={Boolean(editPage?.can_redo)}
               isBusy={isBusy}
               hasAnyTranslation={snapshot.has_any_translation}
-              textSize={snapshot.config.editor_text_size}
+              fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               showViInToggle={showViInToggle}
               rubyVisible={rubyVisible}
@@ -320,7 +320,7 @@ export default function App() {
               }
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               onToggleRuby={() => setRubyVisible((v) => !v)}
-              onChangeTextSize={(sz) => updateConfig({ editor_text_size: sz })}
+              onChangeFontPx={(px) => updateConfig({ editor_font_px: px })}
               onChangeViewMode={(mode) => updateConfig({ translation_view_mode: mode })}
               onToggleLanguage={() => setShowViInToggle((v) => !v)}
               onSaveDraft={async () => {
