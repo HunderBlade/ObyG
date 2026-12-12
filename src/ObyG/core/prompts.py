@@ -213,13 +213,13 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 
 
 CROP_OCR_PROMPT = r"""
-Task: Read the Japanese manga text in each numbered crop image (1..N) in order.
-- Each crop is preceded by its numeric label `[Crop #id]`.
-- Return one JSON object per crop: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
-- Read vertical Japanese columns right-to-left, top-to-bottom within each crop; join wrapped lines into a single string with no internal newlines.
-- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate or invent text.
-- If a crop contains only blank space, artwork, or unreadable noise, return `"text": ""`.
-- FURIGANA: put small printed phonetic readings into `ruby` (`{"base": "漢字", "reading": "かんじ"}`) only when actually printed beside the characters; never guess from memory. Keep `text` free of furigana.
+Task: Read the Japanese manga text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original page) to read every character and furigana clearly.
+- Output a JSON array ordered in strict Japanese manga reading order: panels Right-to-Left, Top-to-Bottom; within each panel, bubbles/text blocks Right-to-Left, Top-to-Bottom.
+- Return one JSON object per numbered box: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
+- Read vertical Japanese columns right-to-left, top-to-bottom within each box; join wrapped lines into a single string with no internal newlines.
+- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.
+- If a box contains only blank space, artwork, or unreadable noise, return `"text": ""`.
+- FURIGANA: put small printed phonetic readings into `ruby` (`{"base": "漢字", "reading": "かんじ"}`) only when actually printed beside the characters in Image 1; never guess from memory. Keep `text` free of furigana.
 """
 
 

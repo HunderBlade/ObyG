@@ -1,4 +1,4 @@
-"""Tests for the local ONNX crop-based OCR pipeline."""
+"""Tests for the 2-image (clean + numbered ONNX boxes) OCR pipeline."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> N
     assert req is None
 
 
-def test_build_local_ocr_request_crops_and_parses_with_ruby_and_sfx(tmp_path: Path) -> None:
+def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp_path: Path) -> None:
     img_path = tmp_path / "page.png"
     Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
 
@@ -50,46 +50,35 @@ def test_build_local_ocr_request_crops_and_parses_with_ruby_and_sfx(tmp_path: Pa
 
     assert isinstance(req, LocalOcrRequest)
     assert len(req.boxes) == 2
-    assert len(req.contents) == 5  # [label1, img1, label2, img2, prompt]
+    assert len(req.contents) == 5  # [label1, clean_img, label2, marked_img, prompt]
+    assert "Image 1" in req.contents[0]
+    assert "Image 2" in req.contents[2]
 
+    # Gemini returns box #2 before box #1 (and repeats #2) -> parser preserves #2 then #1 and deduplicates
     raw_response = json.dumps(
         [
-            {
-                "id": 1,
-                "text": "漢字だ",
-                "ruby": [{"base": "漢字", "reading": "かんじ"}],
-                "is_sfx": False,
-            },
-            {
-                "id": 2,
-                "text": "ドゴォォ",
-                "ruby": [],
-                "is_sfx": True,
-            },
-            {
-                "id": 3,  # out-of-range id should be ignored
-                "text": "ノイズ",
-                "ruby": [],
-                "is_sfx": False,
-            },
+            {"id": 2, "text": "ドゴォォ", "ruby": [], "is_sfx": True},
+            {"id": 1, "text": "漢字だ", "ruby": [{"base": "漢字", "reading": "かんじ"}], "is_sfx": False},
+            {"id": 2, "text": "ドゴォォ", "ruby": [], "is_sfx": True},
+            {"id": 3, "text": "ノイズ", "ruby": [], "is_sfx": False},
         ]
     )
     items, has_invalid = req.parse(raw_response)
     assert has_invalid is False
     assert len(items) == 2
-    assert items[0]["text"] == "漢字《かんじ》だ"
-    assert items[0]["box_2d"] == [100, 500, 400, 700]
-    assert items[1]["text"] == "[SFX] ドゴォォ"
-    assert items[1]["box_2d"] == [600, 100, 800, 300]
+    assert items[0]["text"] == "[SFX] ドゴォォ"
+    assert items[0]["box_2d"] == [600, 100, 800, 300]
+    assert items[1]["text"] == "漢字《かんじ》だ"
+    assert items[1]["box_2d"] == [100, 500, 400, 700]
 
 
-def test_parse_skips_sfx_when_include_sfx_false(tmp_path: Path) -> None:
+def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_path: Path) -> None:
     img_path = tmp_path / "page.png"
     Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
 
     detected = [
-        DetectedBox(500.0, 100.0, 700.0, 400.0, 0.92, "text_bubble"),
-        DetectedBox(100.0, 600.0, 300.0, 800.0, 0.85, "text_free"),
+        DetectedBox(100.0, 600.0, 160.0, 700.0, 0.90, "text_bubble", bubble_box=(80.0, 580.0, 180.0, 720.0)),
+        DetectedBox(300.0, 600.0, 450.0, 800.0, 0.85, "text_free", bubble_box=None),
     ]
 
     with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
@@ -100,31 +89,10 @@ def test_parse_skips_sfx_when_include_sfx_false(tmp_path: Path) -> None:
 
     raw_response = json.dumps(
         [
-            {"id": 1, "text": "セリフ", "ruby": [], "is_sfx": False},
+            {"id": 1, "text": "まぁ", "ruby": [], "is_sfx": True},
             {"id": 2, "text": "スパァァァン", "ruby": [], "is_sfx": True},
         ]
     )
-    items, has_invalid = req.parse(raw_response)
-    assert has_invalid is False
-    assert len(items) == 1
-    assert items[0]["text"] == "セリフ"
-
-
-def test_parse_keeps_bubble_text_even_if_marked_sfx_when_include_sfx_false(tmp_path: Path) -> None:
-    img_path = tmp_path / "page.png"
-    Image.new("RGB", (1000, 1000), (255, 255, 255)).save(img_path)
-
-    detected = [
-        DetectedBox(100.0, 600.0, 160.0, 700.0, 0.90, "text_bubble", bubble_box=(80.0, 580.0, 180.0, 720.0)),
-    ]
-
-    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
-        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
-
-    assert req is not None
-    assert "[Crop #1 (speech bubble)]" in req.contents[0]
-
-    raw_response = json.dumps([{"id": 1, "text": "まぁ", "ruby": [], "is_sfx": True}])
     items, has_invalid = req.parse(raw_response)
     assert has_invalid is False
     assert len(items) == 1
