@@ -265,6 +265,20 @@ export function SetupPanel({
           </div>
         </div>
 
+        <div className="flex items-center gap-2">
+          <label className="w-24 shrink-0 font-medium">Kính ngữ</label>
+          <select
+            disabled={is_running}
+            value={config.honorifics_mode}
+            onChange={(e) => onUpdateConfig({ honorifics_mode: e.target.value })}
+            className="flex-1 px-2.5 py-1.5 rounded-lg border outline-none"
+            style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+          >
+            <option value="drop">Bỏ hậu tố (Việt hóa)</option>
+            <option value="keep">Giữ hậu tố (-san, -kun...)</option>
+          </select>
+        </div>
+
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-2 font-medium cursor-pointer">
