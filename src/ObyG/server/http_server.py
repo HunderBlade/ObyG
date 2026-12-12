@@ -10,6 +10,7 @@ import mimetypes
 from pathlib import Path
 import queue
 import secrets
+import sys
 import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -19,7 +20,18 @@ from ObyG.server.state import ServerAppState
 
 
 def _default_dist_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / "desktop" / "dist"
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[3] / "desktop" / "dist",  # repo checkout: <root>/desktop/dist
+        here.parents[2] / "desktop" / "dist",  # packaged layout
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "desktop" / "dist")
+    for cand in candidates:
+        if (cand / "index.html").is_file():
+            return cand
+    return candidates[0]
 
 
 class ObyGLocalServer:
