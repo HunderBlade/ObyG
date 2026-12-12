@@ -332,6 +332,8 @@ export default function App() {
                 })
               }
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
+              isTranslating={snapshot.is_translating}
+              onCancelTranslate={() => void api.cancelTranslation()}
               onToggleRuby={() => {
                 const next = !Boolean(snapshot.config.export_furigana ?? rubyVisible);
                 setRubyVisible(next);
@@ -413,6 +415,9 @@ export default function App() {
           open
           currentPageIndex={snapshot.current_img_index}
           honorificsMode={snapshot.config.honorifics_mode}
+          models={snapshot.models}
+          defaultModel={snapshot.config.model}
+          defaultThinking={snapshot.config.thinking_level}
           defaultContext={
             snapshot.config.translation_context_enabled ? snapshot.config.translation_context_text : ""
           }

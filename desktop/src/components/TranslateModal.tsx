@@ -1,32 +1,55 @@
 import { useState } from "react";
 import { FileText, Languages, X } from "lucide-react";
+import type { ModelOption } from "../types";
 
 interface Props {
   open: boolean;
   currentPageIndex: number;
   honorificsMode: string;
   defaultContext: string;
+  models: ModelOption[];
+  defaultModel: string;
+  defaultThinking: string;
   onClose: () => void;
   onStart: (params: {
     scope: "chapter" | "page";
     page_index?: number;
     context_text: string;
     honorifics_mode: string;
+    model: string;
+    thinking: string;
   }) => void;
 }
 
 const HONORIFIC_OPTIONS = [
-  { value: "keep", label: "Giữ nguyên (-san, -kun, -chan...)" },
-  { value: "localize", label: "Việt hóa tự nhiên (anh, cậu, bé...)" },
+  { value: "drop", label: "Bỏ hậu tố (Việt hóa)" },
+  { value: "keep", label: "Giữ hậu tố (-san, -kun...)" },
 ];
 
-export function TranslateModal({ open, currentPageIndex, honorificsMode, defaultContext, onClose, onStart }: Props) {
+const THINKING_FALLBACK = ["off", "minimal", "low", "medium", "high"];
+
+export function TranslateModal({
+  open,
+  currentPageIndex,
+  honorificsMode,
+  defaultContext,
+  models,
+  defaultModel,
+  defaultThinking,
+  onClose,
+  onStart,
+}: Props) {
   const [scope, setScope] = useState<"chapter" | "page">("chapter");
-  const [honorifics, setHonorifics] = useState(honorificsMode || "keep");
+  const [honorifics, setHonorifics] = useState(honorificsMode || "drop");
+  const [model, setModel] = useState(defaultModel);
+  const [thinking, setThinking] = useState(defaultThinking);
   const [contextText, setContextText] = useState(defaultContext || "");
   const [contextName, setContextName] = useState("");
 
   if (!open) return null;
+
+  const activeModel = models.find((m) => m.name === model);
+  const thinkingLevels = activeModel?.thinking_levels?.length ? activeModel.thinking_levels : THINKING_FALLBACK;
 
   const handlePickContext = async () => {
     const res = await window.pywebview?.api?.pick_context_file();
@@ -78,6 +101,40 @@ export function TranslateModal({ open, currentPageIndex, honorificsMode, default
               >
                 Chỉ trang {currentPageIndex + 1}
               </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block font-medium mb-1">Model dịch</label>
+              <select
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg border outline-none"
+                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              >
+                {models.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.display_name || m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Thinking</label>
+              <select
+                value={thinking}
+                disabled={activeModel ? !activeModel.supports_thinking : false}
+                onChange={(e) => setThinking(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg border outline-none disabled:opacity-50"
+                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              >
+                {thinkingLevels.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -137,6 +194,8 @@ export function TranslateModal({ open, currentPageIndex, honorificsMode, default
                 page_index: scope === "page" ? currentPageIndex : undefined,
                 context_text: contextText,
                 honorifics_mode: honorifics,
+                model,
+                thinking,
               });
               onClose();
             }}

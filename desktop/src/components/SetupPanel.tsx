@@ -34,6 +34,7 @@ export function SetupPanel({
     files,
     is_running,
     is_paused,
+    is_translating,
     progress_ratio,
     status_text,
     can_reopen_checkpoint,
@@ -336,6 +337,17 @@ export function SetupPanel({
               <Square className="w-3.5 h-3.5" /> Hủy
             </button>
           </>
+        )}
+
+        {is_translating && (
+          <button
+            type="button"
+            onClick={() => api.cancelTranslation()}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer"
+            style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+          >
+            <Square className="w-3.5 h-3.5" /> Hủy dịch
+          </button>
         )}
 
         <button

@@ -114,6 +114,8 @@ interface Props {
   onResetPage: () => void;
   onReocrPage: () => void;
   onOpenTranslateModal: () => void;
+  isTranslating?: boolean;
+  onCancelTranslate?: () => void;
   onToggleRuby: () => void;
   onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
@@ -147,6 +149,8 @@ export function EditPanel({
   onResetPage,
   onReocrPage,
   onOpenTranslateModal,
+  isTranslating = false,
+  onCancelTranslate,
   onToggleRuby,
   onChangeFontPx,
   onChangeViewMode,
@@ -410,6 +414,16 @@ export function EditPanel({
           >
             <RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} /> Re-OCR
           </button>
+          {isTranslating && onCancelTranslate && (
+            <button
+              type="button"
+              onClick={onCancelTranslate}
+              className="px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer flex items-center gap-1"
+              style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+            >
+              <X className="w-3 h-3" /> Hủy dịch
+            </button>
+          )}
           {translationEnabled && (
           <button
             type="button"
