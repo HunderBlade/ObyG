@@ -18,7 +18,6 @@ from ObyG.core.config import (
     normalize_prompt_mode,
 )
 from ObyG.core.image_utils import (
-    _encode_clean_image_bytes,
     _load_overlay_font,
     _open_rgb_with_orientation,
 )
@@ -36,6 +35,12 @@ from ObyG.core.prompts import (
     _clean_ocr_text_value,
     format_sfx_text,
 )
+
+
+CLEAN_IMAGE_MIN_SIDE = 1024
+CLEAN_JPEG_QUALITY = 88
+MARKED_IMAGE_MAX_SIDE = 768
+MARKED_JPEG_QUALITY = 80
 
 
 @dataclass(frozen=True)
@@ -67,26 +72,39 @@ def save_raw_response(debug_dir: Path, image_path: Path, raw_text: str) -> None:
         pass
 
 
-def _draw_numbered_boxes(rgb_image: Image.Image, boxes: list[DetectedBox]) -> Image.Image:
-    """Draw crisp numbered rectangles (1..N) onto a copy of rgb_image for Gemini reference."""
-    annotated = rgb_image.copy()
+def _draw_numbered_boxes(
+    rgb_image: Image.Image,
+    boxes: list[DetectedBox],
+    max_side: int = MARKED_IMAGE_MAX_SIDE,
+) -> Image.Image:
+    """Downscale to max_side first, then draw crisp numbered rectangles (1..N) onto a copy."""
+    orig_w, orig_h = rgb_image.size
+    scale = min(1.0, max_side / float(max(1, orig_w, orig_h)))
+    if scale < 1.0:
+        annotated = rgb_image.resize(
+            (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))),
+            Image.Resampling.LANCZOS,
+        )
+    else:
+        annotated = rgb_image.copy()
+
     draw = ImageDraw.Draw(annotated)
     w, h = annotated.size
-    font_size = max(14, min(28, round(min(w, h) * 0.022)))
+    font_size = max(12, min(20, round(min(w, h) * 0.026)))
     font = _load_overlay_font(font_size)
-    stroke_w = max(2, round(min(w, h) * 0.0025))
+    stroke_w = max(2, round(min(w, h) * 0.003))
 
     for idx, det in enumerate(boxes, start=1):
-        px1, py1, px2, py2 = pad_box_for_furigana(det.rect, w, h, bubble_box=det.bubble_box)
-        x1, y1 = max(0, int(round(px1))), max(0, int(round(py1)))
-        x2, y2 = min(w - 1, int(round(px2))), min(h - 1, int(round(py2)))
+        px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
+        x1, y1 = max(0, int(round(px1 * scale))), max(0, int(round(py1 * scale)))
+        x2, y2 = min(w - 1, int(round(px2 * scale))), min(h - 1, int(round(py2 * scale)))
         color = (22, 163, 74) if det.bubble_box is not None else (37, 99, 235)
         draw.rectangle((x1, y1, x2, y2), outline=color, width=stroke_w)
 
         label = str(idx)
         tb = draw.textbbox((0, 0), label, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
-        pad_x, pad_y = 4, 2
+        pad_x, pad_y = 3, 2
         bx1 = x1
         by1 = max(0, y1 - th - pad_y * 2)
         bx2 = min(w - 1, bx1 + tw + pad_x * 2)
@@ -97,18 +115,25 @@ def _draw_numbered_boxes(rgb_image: Image.Image, boxes: list[DetectedBox]) -> Im
     return annotated
 
 
-def _encode_marked_image_bytes(annotated: Image.Image, target_size: int) -> bytes:
-    """Downscale annotated image if larger than target_size and encode as PNG."""
-    w, h = annotated.size
-    short_side = min(w, h)
-    if short_side > target_size > 0:
-        scale = target_size / short_side
-        annotated = annotated.resize(
+def _encode_clean_jpeg(rgb_image: Image.Image, target_min_side: int = CLEAN_IMAGE_MIN_SIDE) -> bytes:
+    """Downscale shortest side to target_min_side if larger and JPEG-encode at q88 (4:4:4)."""
+    w, h = rgb_image.size
+    img = rgb_image
+    if min(w, h) > target_min_side > 0:
+        scale = target_min_side / float(min(w, h))
+        img = rgb_image.resize(
             (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-            Image.Resampling.BILINEAR,
+            Image.Resampling.LANCZOS,
         )
     buf = io.BytesIO()
-    annotated.save(buf, format="PNG")
+    img.save(buf, format="JPEG", quality=CLEAN_JPEG_QUALITY, subsampling=0, optimize=True)
+    return buf.getvalue()
+
+
+def _encode_marked_image_bytes(annotated: Image.Image) -> bytes:
+    """JPEG-encode annotated overview image at q80 (4:4:4)."""
+    buf = io.BytesIO()
+    annotated.save(buf, format="JPEG", quality=MARKED_JPEG_QUALITY, subsampling=0, optimize=True)
     return buf.getvalue()
 
 
@@ -185,7 +210,7 @@ def build_local_ocr_request(
     include_sfx: bool = False,
 ) -> LocalOcrRequest | None:
     """Run local ONNX detection on image_path and build a 2-image (clean + numbered) Gemini request."""
-    rgb_image, orientation = _open_rgb_with_orientation(image_path)
+    rgb_image, _ = _open_rgb_with_orientation(image_path)
     boxes = detect_page_boxes(rgb_image)
     if not boxes:
         return None
@@ -193,16 +218,16 @@ def build_local_ocr_request(
     from google.genai import types
 
     width, height = rgb_image.size
-    clean_bytes, clean_mime = _encode_clean_image_bytes(rgb_image, image_path, orientation, target_size)
-    marked_image = _draw_numbered_boxes(rgb_image, boxes)
-    marked_bytes = _encode_marked_image_bytes(marked_image, target_size)
+    clean_bytes = _encode_clean_jpeg(rgb_image, max(target_size, CLEAN_IMAGE_MIN_SIDE))
+    marked_image = _draw_numbered_boxes(rgb_image, boxes, MARKED_IMAGE_MAX_SIDE)
+    marked_bytes = _encode_marked_image_bytes(marked_image)
 
     prompt = CROP_OCR_PROMPT + (CROP_OCR_SFX_ADDON if include_sfx else CROP_OCR_NO_SFX_ADDON)
     contents: list[Any] = [
         "Image 1 (clean original page):",
-        types.Part.from_bytes(data=clean_bytes, mime_type=clean_mime),
+        types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
         "Image 2 (numbered boxes 1..N):",
-        types.Part.from_bytes(data=marked_bytes, mime_type="image/png"),
+        types.Part.from_bytes(data=marked_bytes, mime_type="image/jpeg"),
         prompt,
     ]
 

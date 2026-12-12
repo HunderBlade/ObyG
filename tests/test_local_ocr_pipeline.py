@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -53,6 +54,10 @@ def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp
     assert len(req.contents) == 5  # [label1, clean_img, label2, marked_img, prompt]
     assert "Image 1" in req.contents[0]
     assert "Image 2" in req.contents[2]
+    assert req.contents[1].inline_data.mime_type == "image/jpeg"
+    assert req.contents[3].inline_data.mime_type == "image/jpeg"
+    with Image.open(io.BytesIO(req.contents[3].inline_data.data)) as marked_img:
+        assert max(marked_img.size) <= 768
 
     # Gemini returns box #2 before box #1 (and repeats #2) -> parser preserves #2 then #1 and deduplicates
     raw_response = json.dumps(
