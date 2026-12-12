@@ -53,6 +53,7 @@ from ObyG.core.config import (
     save_config,
     write_text_atomic,
 )
+from ObyG.core.editor_session import EditorSession
 from ObyG.core.editor_state import (
     EditPageHistory,
     EditSnapshot,
@@ -143,6 +144,7 @@ class ServerAppState:
         self.active_checkpoint_file: Path | None = None
 
         self._workspace = WorkspaceMachine()
+        self._editor_session = EditorSession(self._workspace)
         self._job_meta = JobSnapshot(kind=JobKind.IDLE)
         self._active_key_pool: ApiKeyPool | None = None
         self.progress_ratio: float = 0.0
@@ -853,18 +855,24 @@ class ServerAppState:
         with self._lock:
             if not self.image_files:
                 raise ValueError("Chưa có ảnh để chỉnh sửa.")
-            self._workspace.enter_edit()
-            if index is not None and 0 <= index < len(self.image_files):
-                self.current_img_index = index
-            cur = self.current_img_index
-            self._ensure_page_history(cur)
+            policy = resolve_translation_policy(self._config.translation_mode, self._config.prompt_mode)
+            self._editor_session.current_page = self.current_img_index
+            self._editor_session.histories = self.edit_histories
+            self.current_img_index = self._editor_session.enter(
+                self.ocr_results,
+                len(self.image_files),
+                index=index,
+                translation_enabled=policy.enabled,
+            )
+            self.saved_output_path = None
         snap = self.get_snapshot()
         self.publish("state", snap)
         return snap
 
     def exit_edit_mode(self) -> dict[str, Any]:
         with self._lock:
-            self._workspace.exit_edit()
+            self._editor_session.exit(clear_histories=False)
+            self.saved_output_path = None
         self._persist_checkpoint()
         snap = self.get_snapshot()
         self.publish("state", snap)

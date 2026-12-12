@@ -37,6 +37,7 @@ from ObyG.core.config import (
     save_checkpoint,
     write_text_atomic,
 )
+from ObyG.core.editor_session import EditorSession
 from ObyG.core.editor_state import append_edit_items, renumber_edit_items
 from ObyG.core.export import (
     build_default_export_path,
@@ -493,14 +494,35 @@ class OcrWorkflowMixin:
     # ================================
     # CHUYỂN ĐỔI GIAO DIỆN EDIT
     # ================================
+    def _ensure_editor_session(self) -> EditorSession:
+        session = self.__dict__.get("editor_session")
+        if session is None:
+            session = EditorSession(getattr(self, "workspace", None))
+            self.editor_session = session
+        return session
+
     def enter_edit_mode(self, just_translated: bool = False):
-        ws = getattr(self, "workspace", None)
-        if ws is not None:
-            ws.finish_ocr(enter_edit=True)
+        session = self._ensure_editor_session()
+        if hasattr(self, "workspace") and self.workspace is not None:
+            session.workspace = self.workspace
         else:
-            self.is_running = False
-            self.is_paused = False
-            self.is_edit_mode = True
+            self.workspace = session.workspace
+
+        ocr_results = self.__dict__.get("ocr_results", {})
+        if hasattr(self, "_take_furigana"):
+            for page in list(ocr_results):
+                ocr_results[page] = self._take_furigana(page, ocr_results[page])
+
+        trans_enabled = self._is_translation_ui_enabled() if hasattr(self, "_is_translation_ui_enabled") else True
+        image_files = self.__dict__.get("image_files", [])
+        self.current_img_index = session.enter(
+            ocr_results,
+            len(image_files),
+            index=0,
+            just_translated=just_translated,
+            translation_enabled=trans_enabled,
+            from_ocr=True,
+        )
         self.batch_runner = None
         self.set_config_controls_state("normal")
         self.canvas_frame.configure(border_color=BORDER)
@@ -511,15 +533,9 @@ class OcrWorkflowMixin:
         self.frame_setup.pack_forget()
         self.frame_edit.pack(expand=True, fill="both")
 
-        self.current_img_index = 0
         self.manual_zoom = False
-        self.saved_output_path = None
-        if hasattr(self, "_take_furigana"):
-            for page in list(self.__dict__.get("ocr_results", {})):
-                self.ocr_results[page] = self._take_furigana(page, self.ocr_results[page])
-        has_trans = just_translated or has_any_translation(self.__dict__.get("ocr_results", {}))
-        trans_enabled = self._is_translation_ui_enabled() if hasattr(self, "_is_translation_ui_enabled") else True
-        self.show_vi_in_toggle = bool(has_trans) if trans_enabled else False
+        self.saved_output_path = session.saved_output_path
+        self.show_vi_in_toggle = session.show_vi_in_toggle
         if hasattr(self, "_apply_translation_view_layout"):
             self._apply_translation_view_layout(repopulate=False)
         if hasattr(self, "btn_crop_ocr"):
@@ -1018,7 +1034,7 @@ class OcrWorkflowMixin:
             self.exit_edit_mode(cancelled=True)
 
     def exit_edit_mode(self, cancelled: bool = False):
-        self.is_edit_mode = False
+        self._ensure_editor_session().exit(clear_histories=False)
         self._exit_crop_mode()
         if hasattr(self, "_hide_ruby_view"):
             self._hide_ruby_view()
