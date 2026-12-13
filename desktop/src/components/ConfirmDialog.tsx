@@ -1,0 +1,162 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, X } from "lucide-react";
+
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  variant?: "warning" | "danger";
+}
+
+type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
+
+interface PendingConfirm {
+  options: ConfirmOptions;
+  resolve: (confirmed: boolean) => void;
+}
+
+const ConfirmContext = createContext<ConfirmFn | null>(null);
+
+export function useConfirm(): ConfirmFn {
+  const ctx = useContext(ConfirmContext);
+  if (!ctx) {
+    throw new Error("useConfirm must be used within ConfirmProvider");
+  }
+  return ctx;
+}
+
+export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [pending, setPending] = useState<PendingConfirm | null>(null);
+  const pendingRef = useRef<PendingConfirm | null>(null);
+
+  const settle = useCallback((confirmed: boolean) => {
+    const current = pendingRef.current;
+    if (!current) return;
+    pendingRef.current = null;
+    setPending(null);
+    current.resolve(confirmed);
+  }, []);
+
+  const confirm = useCallback<ConfirmFn>((options) => {
+    if (pendingRef.current) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const next: PendingConfirm = { options, resolve };
+      pendingRef.current = next;
+      setPending(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!pending) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        settle(false);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        settle(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pending, settle]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingRef.current) {
+        pendingRef.current.resolve(false);
+        pendingRef.current = null;
+      }
+    };
+  }, []);
+
+  const variant = pending?.options.variant ?? "warning";
+  const isDanger = variant === "danger";
+
+  return (
+    <ConfirmContext.Provider value={confirm}>
+      {children}
+      {pending && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/55 flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              settle(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-dialog-title"
+            className="w-full max-w-md rounded-xl border shadow-2xl overflow-hidden"
+            style={{
+              background: "var(--bg-panel)",
+              borderColor: "var(--border)",
+              color: "var(--text-main)",
+            }}
+          >
+            <div
+              className="px-4 py-3 border-b flex items-center justify-between gap-2"
+              style={{ borderColor: "var(--border)" }}
+            >
+              <div className="flex items-center gap-2 font-semibold text-sm min-w-0">
+                <AlertTriangle
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: isDanger ? "var(--danger)" : "var(--warning)" }}
+                />
+                <span id="confirm-dialog-title" className="truncate">
+                  {pending.options.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => settle(false)}
+                className="p-1 rounded hover:opacity-75 cursor-pointer shrink-0"
+                aria-label="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-4 text-xs leading-relaxed whitespace-pre-line" style={{ color: "var(--text-muted)" }}>
+              {pending.options.message}
+            </div>
+
+            <div
+              className="px-4 py-3 border-t flex items-center justify-end gap-2"
+              style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+            >
+              <button
+                type="button"
+                onClick={() => settle(false)}
+                className="px-3 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 cursor-pointer"
+                style={{
+                  borderColor: "var(--border)",
+                  background: "var(--bg-panel)",
+                  color: "var(--text-main)",
+                }}
+              >
+                {pending.options.cancelText ?? "Hủy"}
+              </button>
+              <button
+                type="button"
+                onClick={() => settle(true)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold hover:opacity-90 cursor-pointer"
+                style={{
+                  background: isDanger ? "var(--danger)" : "var(--accent)",
+                  color: isDanger ? "#ffffff" : "var(--on-accent)",
+                }}
+              >
+                {pending.options.confirmText ?? "Xác nhận"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </ConfirmContext.Provider>
+  );
+}

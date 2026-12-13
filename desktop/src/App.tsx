@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, eventsUrl } from "./api";
 import { ApiKeysModal } from "./components/ApiKeysModal";
+import { useConfirm } from "./components/ConfirmDialog";
 import { EditPanel } from "./components/EditPanel";
 import { ExportSettingsModal } from "./components/ExportSettingsModal";
 import { HeaderBar } from "./components/HeaderBar";
@@ -12,6 +13,7 @@ import { SplitPane } from "./components/SplitPane";
 import { TranslateModal } from "./components/TranslateModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { deleteRow } from "./rowOps";
+import { getSoundEnabled, playNotificationSound, setSoundEnabled as persistSoundEnabled } from "./sound";
 import type {
   AppConfig,
   BilingualLineItem,
@@ -42,6 +44,7 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
+  const confirm = useConfirm();
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [connState, setConnState] = useState<ConnectionState>("bootstrapping");
 
@@ -55,7 +58,25 @@ export default function App() {
 
   const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
   const autoCheckedRef = useRef(false);
+
+  useEffect(() => {
+    const onRequestClose = async () => {
+      const ok = await confirm({
+        title: "Xác nhận thoát ObyG",
+        message: "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
+        confirmText: "Hủy tác vụ & Thoát",
+        cancelText: "Ở lại",
+        variant: "warning",
+      });
+      if (ok) {
+        await window.pywebview?.api?.confirm_close?.();
+      }
+    };
+    window.addEventListener("obyg:request-close", onRequestClose);
+    return () => window.removeEventListener("obyg:request-close", onRequestClose);
+  }, [confirm]);
 
   const loadEditPage = useCallback(async (idx: number) => {
     try {
@@ -133,11 +154,16 @@ export default function App() {
     });
 
     es.addEventListener("job_done", (ev) => {
-      const { snapshot: snap } = JSON.parse((ev as MessageEvent).data);
+      const { kind, snapshot: snap } = JSON.parse((ev as MessageEvent).data);
       setSnapshot(snap);
       if (snap.is_edit_mode) {
         setEditSync("clean");
         loadEditPage(snap.current_img_index);
+      }
+      if (kind === "ocr" || kind === "translate") {
+        playNotificationSound("success");
+      } else if (kind === "ocr_error") {
+        playNotificationSound("error");
       }
     });
 
@@ -301,6 +327,7 @@ export default function App() {
         fileCount={snapshot.files.length}
         currentPageName={currentFile?.name}
         theme={snapshot.config.theme}
+        soundEnabled={soundEnabled}
         connState={connState}
         disabled={isBusy}
         hasUpdateAvailable={updateState?.status === "update_available"}
@@ -310,6 +337,14 @@ export default function App() {
         onToggleTheme={() =>
           updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
         }
+        onToggleSound={() => {
+          const next = !soundEnabled;
+          setSoundEnabled(next);
+          persistSoundEnabled(next);
+          if (next) {
+            playNotificationSound("success");
+          }
+        }}
         onOpenSavedChapters={() => setActiveModal({ kind: "saved_chapters" })}
         onOpenUpdate={() => {
           setActiveModal({ kind: "update" });
@@ -345,9 +380,15 @@ export default function App() {
             onOpenPagePicker={() => setActiveModal({ kind: "page_picker" })}
             onConfirmCropRegions={async (regions) => {
               await flushEditRef.current?.();
-              const res = await api.reocrPage(snapshot.current_img_index, regions);
-              setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
-              setEditSync("dirty");
+              try {
+                const res = await api.reocrPage(snapshot.current_img_index, regions);
+                setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
+                setEditSync("dirty");
+                playNotificationSound("success");
+              } catch (err) {
+                playNotificationSound("error");
+                throw err;
+              }
             }}
           />
         }
@@ -392,10 +433,17 @@ export default function App() {
                 })
               }
               onReocrPage={() =>
-                api.reocrPage(snapshot.current_img_index).then((res) => {
-                  setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
-                  setEditSync("dirty");
-                })
+                api
+                  .reocrPage(snapshot.current_img_index)
+                  .then((res) => {
+                    setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
+                    setEditSync("dirty");
+                    playNotificationSound("success");
+                  })
+                  .catch((err) => {
+                    playNotificationSound("error");
+                    throw err;
+                  })
               }
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               isTranslating={snapshot.is_translating}

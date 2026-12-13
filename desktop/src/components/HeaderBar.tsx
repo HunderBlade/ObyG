@@ -1,4 +1,4 @@
-import { BookOpen, Download, FolderClock, Moon, RefreshCw, Sun, Wifi, WifiOff } from "lucide-react";
+import { BookOpen, Download, FolderClock, Moon, RefreshCw, Sun, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import type { ConnectionState, ThemeMode } from "../types";
 
 interface Props {
@@ -6,11 +6,13 @@ interface Props {
   fileCount: number;
   currentPageName?: string;
   theme: ThemeMode;
+  soundEnabled: boolean;
   connState: ConnectionState;
   disabled: boolean;
   hasUpdateAvailable: boolean;
   isCheckingUpdate: boolean;
   onToggleTheme: () => void;
+  onToggleSound: () => void;
   onOpenSavedChapters: () => void;
   onOpenUpdate: () => void;
 }
@@ -20,11 +22,13 @@ export function HeaderBar({
   fileCount,
   currentPageName,
   theme,
+  soundEnabled,
   connState,
   disabled,
   hasUpdateAvailable,
   isCheckingUpdate,
   onToggleTheme,
+  onToggleSound,
   onOpenSavedChapters,
   onOpenUpdate,
 }: Props) {
@@ -127,6 +131,21 @@ export function HeaderBar({
         >
           <FolderClock className="w-3.5 h-3.5" />
           <span>Chương đã lưu</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleSound}
+          title={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
+          aria-label={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
+          className="p-1.5 rounded-lg border transition-colors cursor-pointer"
+          style={{
+            background: "var(--bg-input)",
+            borderColor: "var(--border)",
+            color: soundEnabled ? "var(--text-main)" : "var(--text-muted)",
+          }}
+        >
+          {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
         </button>
 
         <button

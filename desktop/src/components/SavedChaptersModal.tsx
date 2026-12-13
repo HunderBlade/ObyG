@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FileText, FolderClock, Trash2, X } from "lucide-react";
 import { api } from "../api";
+import { useConfirm } from "./ConfirmDialog";
 import type { CheckpointSummary, WorkspaceSnapshot } from "../types";
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
+  const confirm = useConfirm();
   const [items, setItems] = useState<CheckpointSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -62,7 +64,14 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
 
   const handleClearAll = async () => {
     if (!items.length) return;
-    if (!window.confirm("Bạn có chắc muốn xóa toàn bộ checkpoint local đã lưu?")) return;
+    const ok = await confirm({
+      title: "Xóa toàn bộ checkpoint?",
+      message: "Bạn có chắc muốn xóa toàn bộ checkpoint local đã lưu?",
+      confirmText: "Xóa toàn bộ",
+      cancelText: "Hủy",
+      variant: "danger",
+    });
+    if (!ok) return;
     await api.clearAllCheckpoints();
     setItems([]);
   };

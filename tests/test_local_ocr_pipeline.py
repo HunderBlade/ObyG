@@ -12,10 +12,12 @@ from PIL import Image
 from ObyG.core.config import PROMPT_MODE_MANGA_JP_EN, PROMPT_MODE_MANGA_JP_SFX, PROMPT_MODE_MANGA_VI
 from ObyG.core.local_ocr_pipeline import (
     LocalOcrRequest,
+    _place_label_rect,
     build_local_ocr_request,
     local_detector_supported,
 )
 from ObyG.core.onnx_detector import DetectedBox
+from ObyG.core.prompts import CROP_OCR_PROMPT
 
 
 def test_local_detector_supported_modes() -> None:
@@ -108,3 +110,18 @@ def test_box_2d_to_pixel_crop_converts_ymin_xmin_ymax_xmax() -> None:
     from ObyG.server.state import _box_2d_to_pixel_crop
 
     assert _box_2d_to_pixel_crop([400, 750, 700, 950], 651, 923) == (488, 369, 618, 646)
+
+
+def test_place_label_rect_avoids_overlapping_close_badges() -> None:
+    placed: list[tuple[int, int, int, int]] = []
+    r1 = _place_label_rect(100, 100, 220, 220, 24, 18, 500, 700, placed)
+    placed.append(r1)
+    r2 = _place_label_rect(105, 102, 225, 222, 24, 18, 500, 700, placed)
+    ix = max(0, min(r1[2], r2[2]) - max(r1[0], r2[0]))
+    iy = max(0, min(r1[3], r2[3]) - max(r1[1], r2[1]))
+    assert ix * iy == 0
+
+
+def test_crop_ocr_prompt_warns_against_numerical_id_order() -> None:
+    assert "NOT the reading order" in CROP_OCR_PROMPT
+    assert "NEVER blindly output `1, 2, 3" in CROP_OCR_PROMPT

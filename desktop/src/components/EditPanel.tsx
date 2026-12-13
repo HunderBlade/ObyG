@@ -21,6 +21,7 @@ import type {
   TranslationViewMode,
 } from "../types";
 import { renderRubySegments } from "./RubyView";
+import { useConfirm } from "./ConfirmDialog";
 import {
   deleteRow,
   insertRowAfter,
@@ -160,6 +161,7 @@ export function EditPanel({
   onCancelEdit,
   onOpenExportSettings,
 }: Props) {
+  const confirm = useConfirm();
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
   const [editingJpRow, setEditingJpRow] = useState<number | null>(null);
@@ -510,13 +512,18 @@ export function EditPanel({
             type="button"
             onClick={async () => {
               await flushPendingTyping();
-              if (
-                (editSync === "dirty" || editSync === "typing") &&
-                !window.confirm(
-                  "Bạn có chỉnh sửa chưa xuất ra file .txt (checkpoint vẫn được tự động lưu). Bạn có chắc muốn thoát Edit Mode?"
-                )
-              ) {
-                return;
+              if (editSync === "dirty" || editSync === "typing") {
+                const ok = await confirm({
+                  title: "Thoát Edit Mode?",
+                  message:
+                    "Bạn có chỉnh sửa chưa xuất ra file .txt (checkpoint vẫn được tự động lưu). Bạn có chắc muốn thoát Edit Mode?",
+                  confirmText: "Thoát Edit Mode",
+                  cancelText: "Ở lại",
+                  variant: "warning",
+                });
+                if (!ok) {
+                  return;
+                }
               }
               onCancelEdit();
             }}

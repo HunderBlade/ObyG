@@ -22,6 +22,7 @@ declare global {
         pick_open_txt: () => Promise<string>;
         pick_save_txt: (defaultName?: string) => Promise<string>;
         pick_context_file: () => Promise<{ name: string; content: string; error?: string }>;
+        confirm_close?: () => Promise<void>;
       };
     };
   }

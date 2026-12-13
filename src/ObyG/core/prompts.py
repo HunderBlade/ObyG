@@ -214,7 +214,8 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 
 CROP_OCR_PROMPT = r"""
 Task: Read the Japanese manga text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original page) to read every character and furigana clearly.
-- Output a JSON array ordered in strict Japanese manga reading order: panels Right-to-Left, Top-to-Bottom; within each panel, bubbles/text blocks Right-to-Left, Top-to-Bottom.
+- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.
+- Reorder the output JSON array in true Japanese manga reading flow: identify panels first (Right-to-Left, Top-to-Bottom); finish all boxes inside a panel (Right-to-Left, Top-to-Bottom) before moving to the next panel.
 - Return one JSON object per numbered box: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
 - Read vertical Japanese columns right-to-left, top-to-bottom within each box; join wrapped lines into a single string with no internal newlines.
 - Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.

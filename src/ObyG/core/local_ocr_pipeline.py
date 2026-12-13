@@ -72,6 +72,53 @@ def save_raw_response(debug_dir: Path, image_path: Path, raw_text: str) -> None:
         pass
 
 
+def _rect_intersection_area(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy
+
+
+def _place_label_rect(
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    badge_w: int,
+    badge_h: int,
+    img_w: int,
+    img_h: int,
+    placed: list[tuple[int, int, int, int]],
+) -> tuple[int, int, int, int]:
+    """Pick a non-overlapping badge rect around (x1, y1, x2, y2), clamping to image bounds."""
+    max_x = max(0, img_w - 1)
+    max_y = max(0, img_h - 1)
+    raw_candidates = [
+        (x1, y1 - badge_h),                  # top-left outside
+        (x2 - badge_w, y1 - badge_h),        # top-right outside
+        (x1, y2),                            # bottom-left outside
+        (x2 - badge_w, y2),                  # bottom-right outside
+        (x1, y1),                            # top-left inside
+    ]
+    candidates: list[tuple[int, int, int, int]] = []
+    for cx, cy in raw_candidates:
+        bx1 = max(0, min(max_x - badge_w, cx))
+        by1 = max(0, min(max_y - badge_h, cy))
+        bx2 = min(max_x, bx1 + badge_w)
+        by2 = min(max_y, by1 + badge_h)
+        candidates.append((bx1, by1, bx2, by2))
+
+    best = candidates[0]
+    best_overlap: int | None = None
+    for cand in candidates:
+        overlap = sum(_rect_intersection_area(cand, p) for p in placed)
+        if overlap == 0:
+            return cand
+        if best_overlap is None or overlap < best_overlap:
+            best_overlap = overlap
+            best = cand
+    return best
+
+
 def _draw_numbered_boxes(
     rgb_image: Image.Image,
     boxes: list[DetectedBox],
@@ -93,6 +140,7 @@ def _draw_numbered_boxes(
     font_size = max(12, min(20, round(min(w, h) * 0.026)))
     font = _load_overlay_font(font_size)
     stroke_w = max(2, round(min(w, h) * 0.003))
+    placed_badges: list[tuple[int, int, int, int]] = []
 
     for idx, det in enumerate(boxes, start=1):
         px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
@@ -105,10 +153,10 @@ def _draw_numbered_boxes(
         tb = draw.textbbox((0, 0), label, font=font)
         tw, th = tb[2] - tb[0], tb[3] - tb[1]
         pad_x, pad_y = 3, 2
-        bx1 = x1
-        by1 = max(0, y1 - th - pad_y * 2)
-        bx2 = min(w - 1, bx1 + tw + pad_x * 2)
-        by2 = by1 + th + pad_y * 2
+        badge_w = tw + pad_x * 2
+        badge_h = th + pad_y * 2
+        bx1, by1, bx2, by2 = _place_label_rect(x1, y1, x2, y2, badge_w, badge_h, w, h, placed_badges)
+        placed_badges.append((bx1, by1, bx2, by2))
         draw.rectangle((bx1, by1, bx2, by2), fill=color)
         draw.text((bx1 + pad_x - tb[0], by1 + pad_y - tb[1]), label, fill=(255, 255, 255), font=font)
 

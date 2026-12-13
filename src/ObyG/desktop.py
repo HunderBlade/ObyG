@@ -25,9 +25,19 @@ class JsBridge:
     def __init__(self, state: ServerAppState) -> None:
         self._state = state
         self._window: webview.Window | None = None
+        self._force_close = False
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
+
+    @property
+    def should_force_close(self) -> bool:
+        return self._force_close
+
+    def confirm_close(self) -> None:
+        self._force_close = True
+        if self._window is not None:
+            self._window.destroy()
 
     def pick_folder(self) -> list[str]:
         if self._window is None:
@@ -119,13 +129,12 @@ def main() -> None:
             pass
 
     def _on_closing() -> bool:
-        if state.has_active_job():
-            ok = window.create_confirmation_dialog(
-                "Xác nhận thoát ObyG",
-                "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
-            )
-            if not ok:
+        if not bridge.should_force_close and state.has_active_job():
+            try:
+                window.evaluate_js("window.dispatchEvent(new CustomEvent('obyg:request-close'))")
                 return False
+            except Exception:
+                pass
         server.stop()
         return True
 

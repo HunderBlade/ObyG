@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import heapq
 import os
 import threading
 from dataclasses import dataclass
@@ -320,7 +321,7 @@ def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
 
 
 def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list[DetectedBox]:
-    """Order detected boxes by manga panel index, then right-to-left, top-to-bottom."""
+    """Order detected boxes by manga panel index, then topological RTL/TTB reading order."""
     if len(boxes) <= 1:
         return list(boxes)
     panels = layout.panels_in_reading_order(gray)
@@ -330,24 +331,40 @@ def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list
         p_idx = layout.panel_index(panels, det.rect)
         by_panel.setdefault(p_idx, []).append(det)
 
+    def _rtl_ttb_key(det: DetectedBox) -> tuple[float, float]:
+        r = det.bubble_box or det.rect
+        return (-(r[0] + r[2]) / 2.0, r[1])
+
     ordered: list[DetectedBox] = []
     for p_idx in sorted(by_panel):
-        group = sorted(
-            by_panel[p_idx],
-            key=lambda d: (
-                -((d.bubble_box or d.rect)[0] + (d.bubble_box or d.rect)[2]) / 2.0,
-                (d.bubble_box or d.rect)[1],
-            ),
-        )
-        for _ in range(len(group)):
-            swapped = False
-            for k in range(len(group) - 1):
-                if _must_read_before(group[k], group[k + 1]):
-                    group[k], group[k + 1] = group[k + 1], group[k]
-                    swapped = True
-            if not swapped:
-                break
-        ordered.extend(group)
+        group = sorted(by_panel[p_idx], key=_rtl_ttb_key)
+        n = len(group)
+        adj: list[list[int]] = [[] for _ in range(n)]
+        in_degree = [0] * n
+        for i in range(n):
+            for j in range(n):
+                if i != j and _must_read_before(group[j], group[i]):
+                    adj[i].append(j)
+                    in_degree[j] += 1
+
+        heap: list[tuple[tuple[float, float], int]] = []
+        for i in range(n):
+            if in_degree[i] == 0:
+                heapq.heappush(heap, (_rtl_ttb_key(group[i]), i))
+
+        visited = [False] * n
+        while heap:
+            _, u = heapq.heappop(heap)
+            visited[u] = True
+            ordered.append(group[u])
+            for v in adj[u]:
+                in_degree[v] -= 1
+                if in_degree[v] == 0:
+                    heapq.heappush(heap, (_rtl_ttb_key(group[v]), v))
+
+        for i in range(n):
+            if not visited[i]:
+                ordered.append(group[i])
     return ordered
 
 

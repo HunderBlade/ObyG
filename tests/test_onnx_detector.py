@@ -151,3 +151,15 @@ def test_sort_boxes_reading_order_keeps_right_column_before_left_in_same_band() 
 
     ordered = sort_boxes_reading_order([b6, b8, b3, b5, b7, b4], gray)
     assert ordered == [b3, b4, b7, b8, b5, b6]
+
+
+def test_sort_boxes_reading_order_topological_across_intermediate_box() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    # upper_left sits clearly above lower_right (even though an intermediate middle_right box sits between them)
+    upper_left = DetectedBox(100.0, 100.0, 220.0, 260.0, 0.9, "text_bubble")
+    middle_right = DetectedBox(500.0, 160.0, 620.0, 320.0, 0.9, "text_bubble")
+    lower_right = DetectedBox(520.0, 480.0, 640.0, 640.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([lower_right, upper_left, middle_right], gray)
+    assert ordered.index(upper_left) < ordered.index(lower_right)
+    assert ordered == [middle_right, upper_left, lower_right]
