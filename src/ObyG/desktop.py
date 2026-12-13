@@ -196,10 +196,23 @@ def _resolve_window_icon() -> str | None:
     return None
 
 
+def _set_windows_app_id() -> None:
+    """Assign an explicit Windows AppUserModelID so taskbar grouping uses ObyG's icon instead of python.exe."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HunderBlade.ObyG")
+    except Exception:
+        pass
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
 
+    _set_windows_app_id()
     state = ServerAppState()
     server = ObyGLocalServer(state=state)
     server.start()

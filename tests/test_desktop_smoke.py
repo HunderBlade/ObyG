@@ -31,6 +31,8 @@ class TestDesktopSmoke(unittest.TestCase):
             self.assertIn("index.html", log_file.read_text(encoding="utf-8"))
 
     def test_resolve_window_icon_returns_existing_ico(self) -> None:
+        import ctypes
+        import sys
         from ObyG.desktop import _resolve_window_icon
 
         icon_path = _resolve_window_icon()
@@ -38,6 +40,11 @@ class TestDesktopSmoke(unittest.TestCase):
         assert icon_path is not None
         self.assertTrue(Path(icon_path).is_file())
         self.assertEqual(Path(icon_path).suffix.lower(), ".ico")
+        if sys.platform.startswith("win"):
+            for size in (32, 16):
+                hicon = ctypes.windll.user32.LoadImageW(None, icon_path, 1, size, size, 0x10)
+                self.assertNotEqual(hicon, 0, f"Windows LoadImageW failed for {size}x{size} icon")
+                ctypes.windll.user32.DestroyIcon(hicon)
 
 
 if __name__ == "__main__":
