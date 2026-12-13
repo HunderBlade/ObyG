@@ -26,6 +26,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WF_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PY'
@@ -78,9 +79,11 @@ jobs:
           event_name = os.environ.get("EVENT_NAME", "")
           head_branch = os.environ.get("HEAD_BRANCH", "")
           wf_conclusion = os.environ.get("WF_CONCLUSION", "")
+          gh_repo = os.environ["GH_REPO"]
 
           raw = run_gh([
               "pr", "list",
+              "--repo", gh_repo,
               "--state", "open",
               "--author", "app/dependabot",
               "--json", "number,url,title,headRefName,baseRefName,commits,comments,statusCheckRollup",
