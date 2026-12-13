@@ -12,14 +12,16 @@ from typing import Any, Callable, Iterable, Mapping
 
 from ObyG.infra.api_errors import ApiErrorKind, classify_api_error
 from ObyG.workspace.config import (
+    DEFAULT_API_MODE,
     DEFAULT_RATE_PAUSE_SEC,
     RATE_WINDOW_SEC,
     build_ocr_key_pool,
     clean_rpm_overrides,
     mask_api_key,
+    normalize_api_mode,
     normalize_ocr_api_keys,
 )
-from ObyG.infra.rate_limiter import default_rpm_for_model
+from ObyG.infra.rate_limiter import resolve_effective_rpm
 
 
 class AllKeysExhaustedError(Exception):
@@ -149,10 +151,12 @@ class ApiKeyPool:
         keys: Iterable[str],
         overrides: Mapping[str, int] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        api_mode: str = DEFAULT_API_MODE,
     ) -> None:
         self._clock = clock
         self._lock = threading.Lock()
         self._overrides = clean_rpm_overrides(overrides or {})
+        self._api_mode = normalize_api_mode(api_mode)
         self._slots: list[KeySlot] = []
         self._cursor = 0
         self.update_keys(keys)
@@ -160,6 +164,14 @@ class ApiKeyPool:
     def set_overrides(self, overrides: Mapping[str, int] | None) -> None:
         with self._lock:
             self._overrides = clean_rpm_overrides(overrides or {})
+
+    def set_api_mode(self, api_mode: str) -> None:
+        with self._lock:
+            self._api_mode = normalize_api_mode(api_mode)
+
+    def rpm_for(self, model: str) -> int | None:
+        with self._lock:
+            return resolve_effective_rpm(model, self._overrides, self._api_mode)
 
     def update_keys(self, keys: Iterable[str]) -> None:
         """Replace the pool key list while preserving rate/cooldown state for unchanged keys."""
@@ -223,9 +235,8 @@ class ApiKeyPool:
                     return slot.key
         return None
 
-    def _slot_wait_locked(self, slot: KeySlot, model: str, now: float) -> float:
+    def _slot_wait_locked(self, slot: KeySlot, now: float, rpm: int | None) -> float:
         pause_wait = max(0.0, slot.pause_until - now)
-        rpm = self._overrides.get(model, default_rpm_for_model(model))
         if rpm is None:
             return pause_wait
         while slot.window and now - slot.window[0] >= RATE_WINDOW_SEC:
@@ -240,6 +251,7 @@ class ApiKeyPool:
                 raise AllKeysExhaustedError("All configured OCR API keys are disabled.")
 
             now = self._clock()
+            eff_rpm = resolve_effective_rpm(model, self._overrides, self._api_mode)
             total = len(self._slots)
             best_wait: float | None = None
             for offset in range(total):
@@ -247,9 +259,10 @@ class ApiKeyPool:
                 slot = self._slots[pos]
                 if slot.disabled:
                     continue
-                wait = self._slot_wait_locked(slot, model, now)
+                wait = self._slot_wait_locked(slot, now, eff_rpm)
                 if wait <= 0.0:
-                    slot.window.append(now)
+                    if eff_rpm is not None:
+                        slot.window.append(now)
                     self._cursor = (pos + 1) % total
                     return slot, 0.0
                 if best_wait is None or wait < best_wait:
@@ -299,7 +312,7 @@ class ApiKeyPool:
         """Return masked per-key status telemetry without exposing raw API keys."""
         now = self._clock()
         with self._lock:
-            rpm = self._overrides.get(model, default_rpm_for_model(model)) if model else None
+            rpm = resolve_effective_rpm(model, self._overrides, self._api_mode) if model else None
             out: list[dict[str, Any]] = []
             for slot in self._slots:
                 cooldown_rem = max(0.0, slot.pause_until - now)

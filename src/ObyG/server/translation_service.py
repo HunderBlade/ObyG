@@ -98,7 +98,11 @@ class TranslationService:
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_translation()
-            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            key_pool = ApiKeyPool(
+                build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys),
+                overrides=s._config.rpm_overrides,
+                api_mode=s._config.api_mode,
+            )
             s._active_key_pool = key_pool
             source_lang = normalize_source_language(s._config.source_language)
             hon = normalize_honorifics_mode(honorifics_mode or s._config.translation_honorifics)
@@ -251,7 +255,11 @@ class TranslationService:
                     if s._config.translation_context_enabled
                     else ""
                 )
-            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            key_pool = ApiKeyPool(
+                build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys),
+                overrides=s._config.rpm_overrides,
+                api_mode=s._config.api_mode,
+            )
             context_tail = _collect_region_context_tail(s.ocr_results, page_index)
 
         from google import genai

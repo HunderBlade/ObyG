@@ -56,6 +56,7 @@ from ObyG.workspace.config import (
     SOURCE_LANG_JP,
     RuntimeBatchConfig,
     build_ocr_key_pool,
+    resolve_request_delay_sec,
 )
 from ObyG.workspace.state import JobKind, JobSnapshot, WorkspacePhase
 
@@ -263,7 +264,12 @@ class OcrService:
             if not cfg.api_key and not cfg.ocr_api_keys:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_ocr()
-            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            key_pool = ApiKeyPool(
+                build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys),
+                overrides=s._config.rpm_overrides,
+                api_mode=s._config.api_mode,
+            )
+            request_delay = resolve_request_delay_sec(s._config.api_mode, s._config.request_delay_sec)
             s._active_key_pool = key_pool
             files = list(s.image_files)
             root_dir = common_image_root(files)
@@ -399,6 +405,7 @@ class OcrService:
             checkpoint_file=cp_file,
             clear_on_complete=False,
             page_keys=build_page_checkpoint_keys(files),
+            request_delay=request_delay,
             key_pool=key_pool,
             checkpoint_source_dir=str(root_dir),
             checkpoint_chapter_name=preserved_chapter_name,
@@ -429,6 +436,9 @@ class OcrService:
             if not changed:
                 return {"resumed": True}
             cfg = self.build_runtime_config()
+            if s._active_key_pool is not None:
+                s._active_key_pool.set_overrides(s._config.rpm_overrides)
+                s._active_key_pool.set_api_mode(s._config.api_mode)
             s.status_text = "Đang tiếp tục OCR..."
         if runner is not None:
             runner.resume(cfg)

@@ -7,23 +7,48 @@ import threading
 import time
 from typing import Callable, Mapping
 
-from ObyG.workspace.config import DEFAULT_RATE_PAUSE_SEC, RATE_WINDOW_SEC, clean_rpm_overrides
+from ObyG.workspace.config import (
+    API_PROVIDER_VERTEX_EXPRESS,
+    DEFAULT_API_MODE,
+    DEFAULT_RATE_PAUSE_SEC,
+    RATE_WINDOW_SEC,
+    clean_rpm_overrides,
+    normalize_api_mode,
+)
 
-# ~80% of the known AI Studio free-tier RPM; models not matched here are unlimited (reactive 429 only).
+# Conservative defaults for AI Studio free tier; Vertex AI Express has no proactive RPM cap.
 _DEFAULT_RPM_RULES: tuple[tuple[str, int], ...] = (
-    ("flash-lite", 12),
-    ("hydrogen", 4),
-    ("flash", 4),
+    ("flash-lite", 15),
+    ("hydrogen", 8),
+    ("flash", 8),
 )
 
 
-def default_rpm_for_model(model: str) -> int | None:
-    """Return the default RPM for a model name, or None when unknown (no proactive limit)."""
+def default_rpm_for_model(model: str, api_mode: str = DEFAULT_API_MODE) -> int | None:
+    """Return default RPM for a model and provider, or None when unlimited (reactive 429 only)."""
+    if normalize_api_mode(api_mode) == API_PROVIDER_VERTEX_EXPRESS:
+        return None
     lower = (model or "").lower()
     for marker, rpm in _DEFAULT_RPM_RULES:
         if marker in lower:
             return rpm
     return None
+
+
+def resolve_effective_rpm(
+    model: str,
+    overrides: Mapping[str, int] | None = None,
+    api_mode: str = DEFAULT_API_MODE,
+) -> int | None:
+    """Resolve effective RPM: exact model override -> '*' wildcard -> provider default; 0 means unlimited."""
+    if overrides:
+        if model and model in overrides:
+            val = overrides[model]
+            return None if val == 0 else val
+        if "*" in overrides:
+            val = overrides["*"]
+            return None if val == 0 else val
+    return default_rpm_for_model(model, api_mode=api_mode)
 
 
 
@@ -35,9 +60,11 @@ class RateLimiter:
         self,
         overrides: Mapping[str, int] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        api_mode: str = DEFAULT_API_MODE,
     ) -> None:
         self._overrides = clean_rpm_overrides(overrides or {})
         self._clock = clock
+        self._api_mode = normalize_api_mode(api_mode)
         self._lock = threading.Lock()
         self._windows: dict[str, deque[float]] = {}
         self._pause_until = 0.0
@@ -46,9 +73,13 @@ class RateLimiter:
         with self._lock:
             self._overrides = clean_rpm_overrides(overrides or {})
 
+    def set_api_mode(self, api_mode: str) -> None:
+        with self._lock:
+            self._api_mode = normalize_api_mode(api_mode)
+
     def rpm_for(self, model: str) -> int | None:
         with self._lock:
-            return self._overrides.get(model, default_rpm_for_model(model))
+            return resolve_effective_rpm(model, self._overrides, self._api_mode)
 
     def pause_all(self, seconds: float | None = None) -> bool:
         """Pause every worker for `seconds`. Returns True only for the first caller of a pause episode."""
@@ -65,7 +96,7 @@ class RateLimiter:
             now = self._clock()
             if now < self._pause_until:
                 return self._pause_until - now
-            rpm = self._overrides.get(model, default_rpm_for_model(model))
+            rpm = resolve_effective_rpm(model, self._overrides, self._api_mode)
             if rpm is None:
                 return 0.0
             window = self._windows.setdefault(model, deque())

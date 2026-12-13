@@ -247,7 +247,7 @@ export function SetupPanel({
               className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
             >
-              {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+              {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => (
                 <option key={n} value={n}>
                   {n} luồng
                 </option>

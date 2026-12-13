@@ -2,9 +2,20 @@ import dataclasses
 import unittest
 
 from ObyG.workspace.config import (
+    API_PROVIDER_AI_STUDIO,
+    API_PROVIDER_VERTEX_EXPRESS,
     CONFIG_PATCH_ALIASES,
+    DEFAULT_REQUEST_DELAY_SEC,
+    DEFAULT_VERTEX_REQUEST_DELAY_SEC,
+    MAX_THREADS,
     AppConfig,
     apply_config_patch,
+    clean_rpm_overrides,
+    load_config,
+    normalize_num_threads,
+    normalize_request_delay_sec,
+    resolve_request_delay_sec,
+    save_config,
 )
 
 from ObyG.workspace.config import API_MODE_OPTIONS, DEFAULT_API_MODE
@@ -33,6 +44,7 @@ SAMPLE_VALUES = {
     "translation_context_enabled": True,
     "translation_context_text": "A gọi B là tiền bối",
     "rpm_overrides": {"gemini-sample-model": 5},
+    "request_delay_sec": 1.25,
     "edit_split_ratio": 0.6,
     "ocr_api_keys": ("AIzaSampleKey1234567890", "AIzaSecondKey0987654321"),
     "editor_text_size": "large",
@@ -117,6 +129,60 @@ class ConfigPatchTests(unittest.TestCase):
             legacy = load_config(cfg_path)
             self.assertEqual(legacy.translation_model, "")
             self.assertEqual(legacy.translation_thinking_level, "")
+
+    def test_max_threads_raised_to_16(self) -> None:
+        self.assertEqual(MAX_THREADS, 16)
+        self.assertEqual(normalize_num_threads(16), 16)
+        self.assertEqual(normalize_num_threads(17), 2)
+
+    def test_clean_rpm_overrides_allows_zero_and_wildcard(self) -> None:
+        cleaned = clean_rpm_overrides(
+            {
+                " * ": 20,
+                "gemini-3.5-flash-lite": 0,
+                "neg": -1,
+                "flag": True,
+                "flag_false": False,
+                "flt": 2.5,
+                "   ": 10,
+            }
+        )
+        self.assertEqual(cleaned, {"*": 20, "gemini-3.5-flash-lite": 0})
+
+    def test_request_delay_sec_normalize_and_resolve(self) -> None:
+        self.assertEqual(DEFAULT_REQUEST_DELAY_SEC, 0.5)
+        self.assertEqual(DEFAULT_VERTEX_REQUEST_DELAY_SEC, 0.0)
+        self.assertIsNone(normalize_request_delay_sec(None))
+        self.assertEqual(normalize_request_delay_sec(0), 0.0)
+        self.assertEqual(normalize_request_delay_sec(0.5), 0.5)
+        self.assertIsNone(normalize_request_delay_sec(-0.1))
+        self.assertIsNone(normalize_request_delay_sec(True))
+        self.assertIsNone(normalize_request_delay_sec(float("nan")))
+        self.assertIsNone(normalize_request_delay_sec(float("inf")))
+
+        self.assertEqual(resolve_request_delay_sec(API_PROVIDER_AI_STUDIO, None), 0.5)
+        self.assertEqual(resolve_request_delay_sec(API_PROVIDER_VERTEX_EXPRESS, None), 0.0)
+        self.assertEqual(resolve_request_delay_sec(API_PROVIDER_AI_STUDIO, 0.0), 0.0)
+        self.assertEqual(resolve_request_delay_sec(API_PROVIDER_VERTEX_EXPRESS, 2.0), 2.0)
+
+    def test_request_delay_and_rpm_overrides_round_trip(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        cfg = AppConfig(
+            api_key="k",
+            rpm_overrides={"*": 0, "gemini-3.5-flash-lite": 30},
+            request_delay_sec=0.25,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            self.assertTrue(save_config(cfg_path, cfg))
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.rpm_overrides, {"*": 0, "gemini-3.5-flash-lite": 30})
+            self.assertEqual(loaded.request_delay_sec, 0.25)
+
+            cleared = apply_config_patch(loaded, {"request_delay_sec": None})
+            self.assertIsNone(cleared.request_delay_sec)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import sys
 from typing import Any, Callable, Iterable
 
 MIN_THREADS = 1
-MAX_THREADS = 8
+MAX_THREADS = 16
 DEFAULT_THREADS = 2
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_THINKING = "high"
@@ -146,7 +146,8 @@ HONORIFICS_LABELS = {
 }
 HONORIFICS_BY_LABEL = {label: key for key, label in HONORIFICS_LABELS.items()}
 THREAD_OPTIONS = tuple(str(n) for n in range(MIN_THREADS, MAX_THREADS + 1))
-DEFAULT_REQUEST_DELAY_SEC = 5.0
+DEFAULT_REQUEST_DELAY_SEC = 0.5
+DEFAULT_VERTEX_REQUEST_DELAY_SEC = 0.0
 DEFAULT_MAX_RETRY_DELAY_SEC = 30.0
 MAX_PAGE_RETRIES = 10  # after this many failed retries a page is skipped and reported
 MAX_CONSECUTIVE_SKIPS = 3
@@ -217,6 +218,7 @@ class AppConfig:
     translation_context_enabled: bool = False
     translation_context_text: str = ""
     rpm_overrides: dict[str, int] = field(default_factory=dict)
+    request_delay_sec: float | None = None
     edit_split_ratio: float = DEFAULT_EDIT_SPLIT_RATIO
     ocr_api_keys: tuple[str, ...] = ()
     editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
@@ -578,14 +580,42 @@ def _emit_error(on_error: Callable[[str], None] | None, message: str) -> None:
 
 
 def clean_rpm_overrides(raw: Any) -> dict[str, int]:
-    """Keep only model -> positive int RPM entries (invalid values are dropped)."""
+    """Keep only model (or '*') -> non-negative int RPM entries (0 disables proactive limit)."""
     if not isinstance(raw, dict):
         return {}
     return {
         k.strip(): v
         for k, v in raw.items()
-        if isinstance(k, str) and k.strip() and isinstance(v, int) and not isinstance(v, bool) and v > 0
+        if isinstance(k, str) and k.strip() and isinstance(v, int) and not isinstance(v, bool) and v >= 0
     }
+
+
+def default_request_delay_for_api_mode(api_mode: str) -> float:
+    """Return default inter-request delay in seconds for the given API provider."""
+    if normalize_api_mode(api_mode) == API_PROVIDER_VERTEX_EXPRESS:
+        return DEFAULT_VERTEX_REQUEST_DELAY_SEC
+    return DEFAULT_REQUEST_DELAY_SEC
+
+
+def normalize_request_delay_sec(raw: Any) -> float | None:
+    """Return finite non-negative delay override in seconds, or None to use provider default."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return None
+    return parsed
+
+
+def resolve_request_delay_sec(api_mode: str, override: Any = None) -> float:
+    """Return explicit delay override when valid, otherwise provider default."""
+    normalized = normalize_request_delay_sec(override)
+    if normalized is not None:
+        return normalized
+    return default_request_delay_for_api_mode(api_mode)
 
 
 def load_config(
@@ -656,6 +686,7 @@ def load_config(
         translation_context_enabled=data.get("translation_context_enabled") is True,
         translation_context_text=data.get("translation_context_text") if isinstance(data.get("translation_context_text"), str) else "",
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
+        request_delay_sec=normalize_request_delay_sec(data.get("request_delay_sec")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
         ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
         editor_text_size=(legacy_size := normalize_editor_text_size(data.get("editor_text_size"))),
@@ -707,6 +738,7 @@ _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "translation_context_enabled": lambda v, c: bool(v),
     "translation_context_text": lambda v, c: str(v or ""),
     "rpm_overrides": lambda v, c: clean_rpm_overrides(v),
+    "request_delay_sec": lambda v, c: normalize_request_delay_sec(v),
     "edit_split_ratio": lambda v, c: normalize_edit_split_ratio(v),
     "editor_text_size": lambda v, c: normalize_editor_text_size(v),
     "editor_font_px": lambda v, c: normalize_editor_font_px(v),
@@ -815,6 +847,7 @@ def save_config(
         "translation_context_enabled": bool(config.translation_context_enabled),
         "translation_context_text": config.translation_context_text if isinstance(config.translation_context_text, str) else "",
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
+        "request_delay_sec": normalize_request_delay_sec(config.request_delay_sec),
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
         "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
