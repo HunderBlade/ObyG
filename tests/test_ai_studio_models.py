@@ -215,7 +215,6 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
             root = Path(tmp)
             img = root / "001.png"
             img.write_bytes(b"fake")
-            out = root / "chapter_ocr.txt"
             seen_configs: list[RuntimeBatchConfig] = []
 
             def fake_ocr(_path: Path, cfg: RuntimeBatchConfig):

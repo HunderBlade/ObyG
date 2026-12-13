@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import traceback
+import urllib.request
 
 import webview
 from webview.dom import DOMEventHandler
 
 from ObyG.infra.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
+from ObyG.infra.updater import get_local_build_identity
 from ObyG.server import ObyGLocalServer, ServerAppState
+from ObyG.workspace.config import resolve_data_dir
 
 
 def _dialog_kind(name: str):
@@ -96,7 +100,62 @@ class JsBridge:
         return {"name": path.name, "content": content}
 
 
+def run_smoke_test(
+    dist_dir: Path | None = None,
+    error_log_path: Path | None = None,
+) -> int:
+    """Headless packaged-app verification: imports, build_info, SPA assets, and HTTP/token API."""
+    log_path = error_log_path or (resolve_data_dir() / "smoke_error.log")
+    server: ObyGLocalServer | None = None
+    try:
+        import cv2  # noqa: F401
+        import google.genai  # noqa: F401
+        import huggingface_hub  # noqa: F401
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        from PIL import Image  # noqa: F401
+
+        identity = get_local_build_identity()
+        if not identity.version:
+            raise RuntimeError("Missing APP_VERSION in build_info.")
+
+        state = ServerAppState()
+        server = ObyGLocalServer(state=state, dist_dir=dist_dir)
+        index_file = server.dist_dir / "index.html"
+        if not index_file.is_file():
+            raise FileNotFoundError(f"Bundled SPA index.html not found at {index_file}")
+
+        server.start()
+        with urllib.request.urlopen(f"{server.base_url}/", timeout=5) as resp_root:
+            html_bytes = resp_root.read()
+            if resp_root.status != 200 or b"<html" not in html_bytes.lower():
+                raise RuntimeError(f"Unexpected root response: HTTP {resp_root.status}")
+
+        for endpoint in ("/api/state", "/api/update/status"):
+            req = urllib.request.Request(
+                f"{server.base_url}{endpoint}",
+                headers={"X-ObyG-Token": server.token},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp_api:
+                if resp_api.status != 200:
+                    raise RuntimeError(f"Endpoint {endpoint} returned HTTP {resp_api.status}")
+        return 0
+    except Exception:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
+        return 1
+    finally:
+        if server is not None:
+            server.stop()
+
+
 def main() -> None:
+    if "--smoke-test" in sys.argv[1:]:
+        raise SystemExit(run_smoke_test())
+
     state = ServerAppState()
     server = ObyGLocalServer(state=state)
     server.start()

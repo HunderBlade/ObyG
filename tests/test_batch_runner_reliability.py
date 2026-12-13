@@ -1,7 +1,6 @@
 from pathlib import Path
 import random
 import tempfile
-import threading
 import time
 import unittest
 
@@ -153,9 +152,6 @@ class TestCheckpointMonotonicOrdering(unittest.TestCase):
             from ObyG.ocr import batch_runner as br_mod
 
             orig_save = br_mod.save_checkpoint
-
-            p1_done = threading.Event()
-            p2_done = threading.Event()
 
             def tracking_save(path, pages, on_error=None):
                 written_counts.append(len(pages))

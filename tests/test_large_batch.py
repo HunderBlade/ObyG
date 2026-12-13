@@ -96,7 +96,6 @@ class TestLargeBatchExecution(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     images = self._make_images(root, count)
-                    out_file = root / "chapter_ocr.txt"
                     cp_file = root / _TEST_CP_FILE
 
                     def fast_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
@@ -131,8 +130,6 @@ class TestLargeBatchExecution(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     images = self._make_images(root, total)
-                    out_full = root / "full.txt"
-                    out_resumed = root / "resumed.txt"
                     cp_file = root / _TEST_CP_FILE
 
                     def det_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
@@ -189,7 +186,6 @@ class TestLargeBatchExecution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 5)
-            out_file = root / "done.txt"
             cp_file = root / _TEST_CP_FILE
             initial_pages = {img.name: [{"id": 1, "text": f"cached-{img.stem}"}] for img in images}
             save_checkpoint(cp_file, initial_pages)
@@ -222,7 +218,6 @@ class TestLargeBatchExecution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 6)
-            out_file = root / "chapter_ocr.txt"
             cp_file = root / _TEST_CP_FILE
 
             def fail_later(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:

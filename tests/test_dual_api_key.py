@@ -92,7 +92,6 @@ class TestDualApiKeySupport(unittest.TestCase):
             p2 = root / "002.png"
             p1.write_bytes(b"1")
             p2.write_bytes(b"2")
-            out = root / "chapter_ocr.txt"
             modes_seen: list[str] = []
 
             def fake_ocr(_path: Path, cfg: RuntimeBatchConfig):
