@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from ObyG.ocr.onnx_detector import _models_cache_dir
 from ObyG.workspace import config
 from conftest import REAL_DATA_DIR
 
@@ -14,7 +15,7 @@ from conftest import REAL_DATA_DIR
 class TestDataIsolation(unittest.TestCase):
     def test_test_run_uses_temp_data_dir_not_real_one(self) -> None:
         real = REAL_DATA_DIR.resolve()
-        for p in (config.BASE_DIR, config.CONFIG_FILE, config.CHECKPOINTS_DIR, config.LOGS_DIR):
+        for p in (config.BASE_DIR, config.CONFIG_FILE, config.CHECKPOINTS_DIR, config.LOGS_DIR, _models_cache_dir()):
             resolved = Path(p).resolve()
             self.assertNotEqual(resolved, real)
             self.assertNotIn(real, resolved.parents)

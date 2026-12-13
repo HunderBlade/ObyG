@@ -35,7 +35,13 @@ jobs:
         run: |
           is_upstream_main="false"
           if [ "${{ github.repository }}" = "HunderBlade/ObyG" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            is_upstream_main="true"
+            git fetch --no-tags origin main
+            remote_main_sha=$(git rev-parse FETCH_HEAD)
+            if git merge-base --is-ancestor "$remote_main_sha" "$GITHUB_SHA"; then
+              is_upstream_main="true"
+            else
+              echo "::warning::Commit $GITHUB_SHA is behind origin/main ($remote_main_sha); disabling release publish to prevent downgrade."
+            fi
           fi
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -240,6 +246,16 @@ jobs:
         run: |
           if ($env:GITHUB_REPOSITORY -ne "HunderBlade/ObyG" -or $env:GITHUB_REF -ne "refs/heads/main") {
             throw "Release publishing is strictly restricted to HunderBlade/ObyG refs/heads/main."
+          }
+
+          git fetch --no-tags origin main
+          if ($LASTEXITCODE -ne 0) { throw "Failed to fetch origin/main." }
+          $remoteMainSha = (git rev-parse FETCH_HEAD).Trim()
+          git merge-base --is-ancestor $remoteMainSha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) {
+            $global:LASTEXITCODE = 0
+            Write-Warning "Skipping publish for superseded commit $($env:GITHUB_SHA) because origin/main has advanced to $remoteMainSha."
+            exit 0
           }
 
           git config user.name "github-actions[bot]"

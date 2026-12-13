@@ -112,8 +112,16 @@ def run_smoke_test(
         import google.genai  # noqa: F401
         import huggingface_hub  # noqa: F401
         import numpy  # noqa: F401
-        import onnxruntime  # noqa: F401
+        import onnxruntime
         from PIL import Image  # noqa: F401
+        from ObyG.ocr.onnx_detector import _models_cache_dir
+
+        providers = onnxruntime.get_available_providers()
+        if not providers:
+            raise RuntimeError("onnxruntime reported no available execution providers.")
+
+        models_dir = _models_cache_dir()
+        models_dir.mkdir(parents=True, exist_ok=True)
 
         identity = get_local_build_identity()
         if not identity.version:
