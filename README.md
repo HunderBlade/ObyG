@@ -12,7 +12,7 @@
 
 ## Tính năng chính
 
-- **OCR đa luồng (`1–8` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key và tự chuyển key khi gặp lỗi/giới hạn.
+- **OCR đa luồng (`1–16` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key theo **Nhà cung cấp API** (`Google AI Studio` / `Vertex AI Express`) và tự chuyển key khi gặp lỗi/giới hạn.
 - **3 chế độ OCR**:
   - **Manga JP / EN**: Nhận diện vùng chữ cục bộ bằng ONNX (RT-DETR-v2 + YOLO11s) kết hợp ảnh kép gửi Gemini (fallback OpenCV khi cần), hỗ trợ Furigana (`漢字《かんじ》` hiển thị `<ruby>`).
   - **Manga JP + SFX**: Giữ và gắn nhãn hiệu ứng âm thanh `[SFX]`.
@@ -22,7 +22,7 @@
   - Hỗ trợ **Context dịch** (bật/tắt, soạn trực tiếp hoặc nạp `.txt`, lưu bền vào cấu hình), chọn **Kính ngữ** mặc định (`Bỏ hậu tố (Việt hóa)` / `Giữ hậu tố`), chọn model/thinking riêng cho từng lần dịch, và **Hủy dịch** tức thì.
 - **Edit Mode 2 chiều kèm ảnh gốc**:
   - Hiển thị khung `box_2d` trên ảnh (click chọn qua lại giữa ảnh và dòng thoại), **xóa box trực tiếp trên ảnh** (nút `✕` ở góc box đang chọn, tự xóa dòng thoại tương ứng).
-  - Zoom/pan mượt, **Re-OCR** trang hoặc **Vùng khoanh** nhiều vùng cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, chế độ xem `Đổi JP/VI` / `3 cột` / `Xen kẽ`, chỉnh cỡ chữ (`10–32px`).
+  - Zoom/pan mượt, **Re-OCR** trang hoặc **Vùng khoanh** nhiều vùng cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, chế độ xem `Đổi JP/VI` / `3 cột` / `So le`, chỉnh cỡ chữ (`10–32px`).
 - **Checkpoint & Xuất file**: Tự lưu tiến trình sau mỗi trang, mở lại chương từ danh sách **Chương đã lưu** hoặc từ file `.txt` đã xuất; xuất riêng hoặc xuất so le (`_bilingual.txt`) tùy biến ký hiệu.
 
 ---

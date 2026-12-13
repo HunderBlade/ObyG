@@ -34,7 +34,7 @@ import {
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.1", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.2", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -473,10 +473,21 @@ export default function App() {
       {activeModal.kind === "api_keys" && (
         <ApiKeysModal
           open
-          keys={snapshot.config.ocr_api_keys}
+          keys={Array.from(
+            new Set(
+              [snapshot.config.api_key, ...(snapshot.config.ocr_api_keys || [])]
+                .map((k) => k.trim())
+                .filter(Boolean)
+            )
+          )}
+          apiMode={snapshot.config.api_mode || "Google AI Studio"}
           onClose={() => setActiveModal({ kind: "none" })}
-          onSaveKeys={async (keys) => {
-            await updateConfig({ api_key: keys[0] || "", ocr_api_keys: keys });
+          onSaveKeys={async (keys, apiMode) => {
+            await updateConfig({
+              api_key: keys[0] || "",
+              ocr_api_keys: keys.slice(1),
+              api_mode: apiMode,
+            });
           }}
         />
       )}

@@ -436,7 +436,7 @@ export function EditToolbar({
                   Đổi {sourceLanguage === "auto" ? "Gốc" : sourceLanguage.toUpperCase()}/VI
                 </option>
                 <option value="split3">3 cột</option>
-                <option value="interleaved">Xen kẽ</option>
+                <option value="interleaved">So le</option>
               </select>
               {viewMode === "toggle" && (
                 <button

@@ -43,3 +43,7 @@ _Avoid_: ocr engine, vision model
 **Model dịch**:
 Model Gemini dùng cho mọi luồng dịch sang tiếng Việt (`Dịch trước`, `Dịch sau` và tự dịch **Vùng khoanh**); có thể chọn model mạnh hơn (như Flash/Pro) kèm mức Thinking riêng, hoặc để trống để dùng chung với **Model OCR**.
 _Avoid_: translator model, llm
+
+**Nhà cung cấp API**:
+Dịch vụ đầu cuối Gemini được chọn để gửi yêu cầu OCR và dịch: `Google AI Studio` (mặc định) hoặc `Vertex AI Express` (ưu tiên RPM cao, không độ trễ giữa các request). Cấu hình trong hộp thoại quản lý API Key.
+_Avoid_: api_mode, provider mode

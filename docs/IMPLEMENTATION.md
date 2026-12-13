@@ -56,12 +56,12 @@ ObyG/
 │   ├── FLOWS.md
 │   └── IMPLEMENTATION.md
 ├── packaging/
-│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.1)
+│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.2)
 │   └── ObyG.spec                      # PyInstaller (--onedir, nhúng desktop/dist)
 ├── src/ObyG/
 │   ├── __init__.py
 │   ├── __main__.py                    # Entrypoint -> ObyG.desktop:main
-│   ├── build_info.py                  # APP_VERSION="0.5.1", BUILD_SHA="dev"
+│   ├── build_info.py                  # APP_VERSION="0.5.2", BUILD_SHA="dev"
 │   ├── desktop.py                     # Edge WebView2 + JsBridge + close guard
 │   ├── ocr/
 │   │   ├── __init__.py
@@ -136,22 +136,9 @@ ObyG/
 
 ### 3.1 Lệch hợp đồng Frontend ↔ Backend & Bug thực tế `[WIP]`
 
-- **Sai value chế độ OCR (`SetupPanel.tsx` vs `workspace/config.py`)**: `desktop/src/features/setup/SetupPanel.tsx` dùng `<option value="manga_jp">`, trong khi backend `workspace/config.py` định nghĩa `PROMPT_MODE_MANGA_JP_EN = "manga_jp_en"`.
-- **Lỗi quản lý API Key (`ApiKeysModal.tsx` & `App.tsx`)**:
-  - `App.tsx` chỉ truyền `snapshot.config.ocr_api_keys` vào `ApiKeysModal` (thiếu `api_key` chính), trong khi khi lưu lại ghi `api_key: keys[0] || "", ocr_api_keys: keys`.
-  - `SetupPanel.tsx` đếm `{config.ocr_api_keys.length || (config.api_key ? 1 : 0)} Keys`, thiếu 1 khi có cả key chính lẫn key phụ.
-  - `ApiKeysModal.tsx` cập nhật `setList(res.reordered_keys)` nhưng chưa sắp lại mảng `health` tương ứng.
-- **Lệch `thinking_level` (`"off"` vs `"none"` / `"xhigh"`)**: `SetupPanel.tsx`, `TranslateModal.tsx` và `server/state.py` cho chọn `"off"`, trong khi `workspace/config.py:normalize_thinking_level()` chỉ nhận `("minimal", "low", "medium", "high", "xhigh")` và `THINKING_UNSUPPORTED_LABEL = "none"`.
-- **Thiếu UI chọn `api_mode`**: Backend hỗ trợ `Google AI Studio` và `Vertex AI Express`, nhưng frontend chưa có control chỉnh `AppConfig.api_mode`.
-- **Bug trong `apply_config_patch()` và `load_checkpoint_summary()`**:
-  - Khi patch `api_key=""` lúc `ocr_api_keys` còn phần tử, `apply_config_patch()` gán cùng `keys[0]` vào cả `api_key` và `ocr_api_keys[0]` trong bộ nhớ.
-  - `_PATCH_COERCERS["thinking_level"]` chưa gọi `normalize_thinking_level()`.
-  - `CheckpointSummary.exported_paths` khai báo `tuple[str, ...]` nhưng `load_checkpoint_summary()` truyền `list[str]`.
-  - `BASE_DIR`, `CONFIG_FILE`, `CHECKPOINTS_DIR`, `LOGS_DIR` gán cứng lúc import module `workspace/config.py`.
 - **Thiếu `ApiKeyPool` & retry ở Re-OCR và dịch đơn key**:
   - `OcrService.reocr_page()` chỉ dùng `cfg.api_key`, bỏ qua `ocr_api_keys` và `ApiKeyPool`.
   - `translator.py:_call_with_failover()` bỏ qua retry/backoff khi `key_pool is None`.
-- **Xuất song ngữ chỉ lưu 1 đường dẫn vào checkpoint**: `EditService.export_to_path()` và `persist_checkpoint()` chỉ ghi `written[0]` vào `BatchCheckpoint.exported_paths`.
 - **Frontend bỏ qua 3 sự kiện SSE**: `useWorkspaceStream.ts` chưa lắng nghe `config`, `models`, `page_updated`.
 - **Thiếu `flushPendingTyping()` & lỗi nhỏ trên UI**:
   - `EditToolbar.tsx` chưa gọi `flushPendingTyping()` trước khi bấm `Đặt lại`, `Re-OCR`, hoặc mở `TranslateModal`.
@@ -160,12 +147,12 @@ ObyG/
   - `ConfirmDialog.tsx` gắn `Enter` cả khi `variant === "danger"`, và `Escape` không dừng lan truyền tới handler của `useGlobalShortcuts.ts`.
   - `App.tsx` buộc trực tiếp nút `ふりがな` vào `config.export_furigana`, trong khi `ExportSettingsModal.tsx` thiếu tùy chọn này.
   - Âm thanh thông báo (`desktop/src/lib/sound.ts`) mới lưu ở `localStorage`, chưa đồng bộ vào `AppConfig`.
+- **`BASE_DIR` / `CONFIG_FILE` / `CHECKPOINTS_DIR` / `LOGS_DIR` gán cứng lúc import** trong `workspace/config.py`.
 
 ### 3.2 Sai lệch State Machine, ADR 0001 & `GLOSSARY.md` `[WIP]`
 
 - **Frontend chưa dùng hợp đồng ADR 0001**: `App.tsx` chưa đọc `snapshot.phase` và `snapshot.job`; `api.ts` đánh rơi chi tiết lỗi HTTP 409; `SetupPanel.tsx` chỉ khóa input theo `is_running`; `HeaderBar.tsx` không chặn `Cập nhật` theo `allowed_actions.check_update`.
 - **Backend chưa nhất quán hoàn toàn với ADR 0001**: `JobKind.ocr_preflight` chưa dùng; `JobKind.ocr_stopping` / `translate_cancelling` về `idle` trong cùng lock; `OcrService.start_batch_ocr()` gán trực tiếp `phase = WorkspacePhase.READY`; `WorkspaceMachine` còn vài lệch nhỏ giữa guard và `allowed_actions()`; `updater.py` truyền string literal thay vì `UpdateStatus`.
-- **Sai lệch với `GLOSSARY.md`**: `TranslationService.start_translation()` không chặn `prompt_mode == "manga_vi"`; UI vẫn trộn một số nhãn như `dòng text`, `Dịch`, `Xen kẽ` thay cho **Dòng thoại**, **Chế độ dịch**, `So le`.
 
 ### 3.3 Pipeline OCR Edge Gaps, Code thừa/cũ & Hardening Local Server
 
@@ -175,7 +162,5 @@ ObyG/
   - `OcrService.prepare_page_request()` chỉ nối `REGION_RUBY_PROMPT` khi `local_detector_supported()` là `True`; `reocr_page()` cho **Vùng khoanh** không nối `REGION_RUBY_PROMPT` nhưng vẫn gọi `PageRuby.take()`.
   - `infra/image_utils.py:prepare_cropped_image_bytes()` chưa trộn nền trắng cho ảnh có kênh alpha.
 - **Code cũ nhỏ còn lại**: `furigana.clean_pairs()`, `_FATAL_*` trong `gemini_client.py`, `BATCH_FATAL_KINDS` trong `api_errors.py`, `ensure_directory_writable()` trong `updater.py`, vài helper Tk trong `editor/state.py` và `infra/image_utils.py`, trường thừa trong `desktop/src/api/types.ts`, và `EditorSession` gắn nửa vời trong `server/edit_service.py`.
-- **Hardening & Concurrency của Local Server**:
-  - `_serve_static()` kiểm tra đường dẫn bằng `str.startswith()` thay vì `Path.is_relative_to()`.
-  - `delete_checkpoint()` nhận đường dẫn qua HTTP chưa ràng buộc nằm trong `_checkpoints_dir`.
+- **Concurrency của Local Server**:
   - `reocr_page()` chạy đồng bộ trên HTTP thread; `cancel_ocr()` chưa có cờ tách sở hữu như `cancel_translation()`.

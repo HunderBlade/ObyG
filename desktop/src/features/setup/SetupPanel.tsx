@@ -62,7 +62,7 @@ export function SetupPanel({
   const activeModel = models.find((m) => m.name === config.model);
   const thinkingLevels = activeModel?.thinking_levels?.length
     ? activeModel.thinking_levels
-    : ["off", "minimal", "low", "medium", "high"];
+    : ["minimal", "low", "medium", "high", "xhigh"];
   const sourceLanguage: SourceLanguage =
     config.source_language ?? (config.prompt_mode === "manga_vi" ? "vi" : "jp");
   const readingDirection: ReadingDirection =
@@ -77,7 +77,11 @@ export function SetupPanel({
   const activeTranslationModel = models.find((m) => m.name === effectiveTranslationModelName);
   const translationThinkingLevels = activeTranslationModel?.thinking_levels?.length
     ? activeTranslationModel.thinking_levels
-    : ["off", "minimal", "low", "medium", "high"];
+    : ["minimal", "low", "medium", "high", "xhigh"];
+  const totalKeyCount = new Set(
+    [config.api_key, ...(config.ocr_api_keys || [])].map((k) => k.trim()).filter(Boolean)
+  ).size;
+  const isVertexProvider = config.api_mode === "Vertex AI Express";
 
   const handlePickFolder = async () => {
     const paths = await window.pywebview?.api?.pick_folder();
@@ -187,10 +191,12 @@ export function SetupPanel({
             onClick={onOpenApiKeysModal}
             className="shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
-            title="Quản lý nhiều API Keys"
+            title="Quản lý API Keys & Nhà cung cấp API"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>{config.ocr_api_keys.length || (config.api_key ? 1 : 0)} Keys</span>
+            <span>
+              {totalKeyCount} Keys · {isVertexProvider ? "Vertex" : "AI Studio"}
+            </span>
           </button>
         </div>
 

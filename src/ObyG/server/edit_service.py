@@ -72,6 +72,7 @@ class EditService:
                 translation_enabled=policy.enabled,
             )
             s.saved_output_path = None
+            s.saved_export_paths.clear()
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
@@ -81,6 +82,7 @@ class EditService:
         with s._lock:
             s._editor_session.exit(clear_histories=False)
             s.saved_output_path = None
+            s.saved_export_paths.clear()
         self.persist_checkpoint()
         snap = s.get_snapshot()
         s.publish("state", snap)
@@ -198,7 +200,11 @@ class EditService:
                     )
             source_dir = str(common_image_root(s.image_files))
             pending_chapter_name = s._pending_chapter_name
-            exported = [str(s.saved_output_path)] if s.saved_output_path else None
+            exported = (
+                list(s.saved_export_paths)
+                if s.saved_export_paths
+                else ([str(s.saved_output_path)] if s.saved_output_path else None)
+            )
         if save_checkpoint(
             cp_file,
             pages_payload,
@@ -256,6 +262,7 @@ class EditService:
             written = [str(dest)]
         with s._lock:
             s.saved_output_path = Path(written[0])
+            s.saved_export_paths = list(written)
         self.persist_checkpoint()
         return written
 
@@ -308,7 +315,10 @@ class EditService:
 
     def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
         s = self._state
-        cp_file = Path(checkpoint_path)
+        cp_dir = s._checkpoints_dir.resolve()
+        cp_file = Path(checkpoint_path).resolve()
+        if not cp_file.is_relative_to(cp_dir) or cp_file.suffix.lower() != ".json":
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
         cp = load_checkpoint(cp_file)
         if not cp.pages:
             raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
@@ -332,6 +342,7 @@ class EditService:
             s.output_file = build_default_export_path(files)
             s.folder_output_path = folder_export_path([cp.source_dir], files)
             s.saved_output_path = Path(cp.exported_paths[0]) if cp.exported_paths else None
+            s.saved_export_paths = list(cp.exported_paths)
             for idx, key in enumerate(page_keys):
                 raw_items = cp.pages.get(key) or cp.pages.get(files[idx].name)
                 if raw_items is not None:
