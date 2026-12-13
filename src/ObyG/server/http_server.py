@@ -15,7 +15,7 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from ObyG.core.workspace_state import InvalidStateTransitionError
+from ObyG.workspace.state import InvalidStateTransitionError
 from ObyG.server.state import ServerAppState
 
 
@@ -324,6 +324,13 @@ class ObyGLocalServer:
                         return
                     if path == "/api/checkpoints/reopen-txt":
                         self._send_json(HTTPStatus.OK, st.reopen_exported_txt(str(body.get("txt_path", ""))))
+                        return
+                    if path == "/api/checkpoints/rename":
+                        item = st.rename_checkpoint(
+                            str(body.get("checkpoint_file", "")),
+                            str(body.get("chapter_name", "")),
+                        )
+                        self._send_json(HTTPStatus.OK, {"item": item})
                         return
                     if path == "/api/checkpoints/clear-all":
                         self._send_json(HTTPStatus.OK, {"removed": st.clear_all_checkpoints()})

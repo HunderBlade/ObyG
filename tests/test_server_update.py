@@ -15,7 +15,7 @@ import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ObyG.core.updater import (  # noqa: E402
+from ObyG.infra.updater import (  # noqa: E402
     BuildIdentity,
     UpdateCancelledError,
     UpdateCheckResult,
@@ -98,8 +98,8 @@ class TestServerUpdateApi(unittest.TestCase):
                     error_message=err_msg,
                 )
                 with (
-                    patch("ObyG.server.state.cleanup_stale_installers", return_value=0),
-                    patch("ObyG.server.state.check_for_update", return_value=fake_res),
+                    patch("ObyG.server.update_service.cleanup_stale_installers", return_value=0),
+                    patch("ObyG.server.update_service.check_for_update", return_value=fake_res),
                 ):
                     status, data = self._req("/api/update/check", method="POST", body={"manual": True})
 
@@ -134,8 +134,8 @@ class TestServerUpdateApi(unittest.TestCase):
             remote_manifest=_sample_manifest(),
         )
         with (
-            patch("ObyG.server.state.cleanup_stale_installers", return_value=0),
-            patch("ObyG.server.state.check_for_update", return_value=fake_res),
+            patch("ObyG.server.update_service.cleanup_stale_installers", return_value=0),
+            patch("ObyG.server.update_service.check_for_update", return_value=fake_res),
         ):
             self._req("/api/update/check", method="POST", body={"manual": False})
 
@@ -151,8 +151,8 @@ class TestServerUpdateApi(unittest.TestCase):
             remote_manifest=_sample_manifest(),
         )
         with (
-            patch("ObyG.server.state.cleanup_stale_installers", return_value=0),
-            patch("ObyG.server.state.check_for_update", return_value=fake_res),
+            patch("ObyG.server.update_service.cleanup_stale_installers", return_value=0),
+            patch("ObyG.server.update_service.check_for_update", return_value=fake_res),
         ):
             self._req("/api/update/check", method="POST", body={"manual": False})
 
@@ -168,9 +168,9 @@ class TestServerUpdateApi(unittest.TestCase):
             return Path(dest_path)
 
         with (
-            patch("ObyG.server.state.get_installer_download_path", return_value=installer_dest),
-            patch("ObyG.server.state.download_update_file", side_effect=fake_download) as mock_dl,
-            patch("ObyG.server.state.launch_windows_installer") as mock_launch,
+            patch("ObyG.server.update_service.get_installer_download_path", return_value=installer_dest),
+            patch("ObyG.server.update_service.download_update_file", side_effect=fake_download) as mock_dl,
+            patch("ObyG.server.update_service.launch_windows_installer") as mock_launch,
         ):
             status, data = self._req("/api/update/install", method="POST", body={})
             self.assertEqual(status, 200)
@@ -193,8 +193,8 @@ class TestServerUpdateApi(unittest.TestCase):
             remote_manifest=_sample_manifest(),
         )
         with (
-            patch("ObyG.server.state.cleanup_stale_installers", return_value=0),
-            patch("ObyG.server.state.check_for_update", return_value=fake_res),
+            patch("ObyG.server.update_service.cleanup_stale_installers", return_value=0),
+            patch("ObyG.server.update_service.check_for_update", return_value=fake_res),
         ):
             self._req("/api/update/check", method="POST", body={"manual": False})
 
@@ -208,8 +208,8 @@ class TestServerUpdateApi(unittest.TestCase):
             raise UpdateCancelledError("cancelled")
 
         with (
-            patch("ObyG.server.state.get_installer_download_path", return_value=installer_dest),
-            patch("ObyG.server.state.download_update_file", side_effect=blocking_download),
+            patch("ObyG.server.update_service.get_installer_download_path", return_value=installer_dest),
+            patch("ObyG.server.update_service.download_update_file", side_effect=blocking_download),
         ):
             self._req("/api/update/install", method="POST", body={})
             self.assertTrue(started.wait(timeout=2.0))

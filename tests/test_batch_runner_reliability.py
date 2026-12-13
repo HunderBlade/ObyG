@@ -1,17 +1,17 @@
 from pathlib import Path
 import random
 import tempfile
-import threading
 import time
 import unittest
 
-from ObyG.core.batch_runner import (
+from ObyG.ocr.batch_runner import (
     OcrBatchRunner,
     is_non_retryable,
     retry_delay_sec,
 )
-from ObyG.core.config import RuntimeBatchConfig, load_checkpoint, save_checkpoint
-from ObyG.core.gemini_client import FatalOcrError
+from ObyG.workspace.checkpoints import load_checkpoint, save_checkpoint
+from ObyG.workspace.config import RuntimeBatchConfig
+from ObyG.infra.gemini_client import FatalOcrError
 
 
 def _cfg(num_threads: int = 1) -> RuntimeBatchConfig:
@@ -149,12 +149,9 @@ class TestCheckpointMonotonicOrdering(unittest.TestCase):
 
             written_counts: list[int] = []
             from unittest.mock import patch
-            from ObyG.core import batch_runner as br_mod
+            from ObyG.ocr import batch_runner as br_mod
 
             orig_save = br_mod.save_checkpoint
-
-            p1_done = threading.Event()
-            p2_done = threading.Event()
 
             def tracking_save(path, pages, on_error=None):
                 written_counts.append(len(pages))
@@ -225,7 +222,7 @@ class TestApiErrorHandling(unittest.TestCase):
         self.assertTrue(any("503" in line for line in logs))
 
     def test_429_pauses_then_succeeds_with_single_ui_line(self) -> None:
-        from ObyG.core.rate_limiter import RateLimiter
+        from ObyG.infra.rate_limiter import RateLimiter
 
         state = {"n": 0}
 

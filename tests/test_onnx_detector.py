@@ -1,0 +1,211 @@
+"""Unit tests for the local ONNX comic/manga text & bubble detector."""
+
+from __future__ import annotations
+
+import numpy as np
+from PIL import Image
+
+from ObyG.ocr.onnx_detector import (
+    DetectedBox,
+    compute_webtoon_tile_slices,
+    detect_page_boxes,
+    letterbox_image,
+    merge_and_group_detections,
+    nms_boxes,
+    pad_box_for_furigana,
+    postprocess_rtdetr,
+    postprocess_yolo11,
+    sort_boxes_reading_order,
+    unletterbox_boxes,
+)
+
+
+def test_letterbox_and_unletterbox_round_trip() -> None:
+    img = Image.new("RGB", (800, 1200), (255, 255, 255))
+    tensor, ratio, pad = letterbox_image(img, target_size=1024)
+    assert tensor.shape == (1, 3, 1024, 1024)
+    assert tensor.dtype == np.float32
+    assert 0.0 <= float(tensor.min()) <= float(tensor.max()) <= 1.0
+
+    # Original box [100, 200, 300, 600] -> forward -> unletterbox
+    orig = np.array([[100.0, 200.0, 300.0, 600.0]], dtype=np.float32)
+    px, py = pad
+    scaled = np.array(
+        [[orig[0, 0] * ratio + px, orig[0, 1] * ratio + py, orig[0, 2] * ratio + px, orig[0, 3] * ratio + py]],
+        dtype=np.float32,
+    )
+    recovered = unletterbox_boxes(scaled, ratio, pad, (800, 1200))
+    assert np.allclose(recovered, orig, atol=1.0)
+
+
+def test_nms_boxes_suppresses_overlapping() -> None:
+    boxes = np.array(
+        [
+            [10.0, 10.0, 100.0, 100.0],
+            [14.0, 12.0, 102.0, 98.0],  # high IoU with 0
+            [200.0, 200.0, 260.0, 280.0],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.9, 0.7, 0.8], dtype=np.float32)
+    keep = nms_boxes(boxes, scores, iou_threshold=0.5)
+    assert keep == [0, 2]
+
+
+def test_nms_boxes_suppresses_nested_box_with_low_iou() -> None:
+    boxes = np.array(
+        [
+            [100.0, 100.0, 200.0, 300.0],  # outer box (area 20,000)
+            [110.0, 120.0, 150.0, 260.0],  # inner box (area 5,600 -> IoU 0.28 < 0.45, IoS 1.0 >= 0.70)
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([0.85, 0.90], dtype=np.float32)
+    keep = nms_boxes(boxes, scores, iou_threshold=0.45, containment_threshold=0.70)
+    assert keep == [1]
+
+
+def test_postprocess_rtdetr_splits_classes_and_filters_conf() -> None:
+    labels = np.array([[0, 1, 2, 1]], dtype=np.int64)
+    boxes = np.array(
+        [
+            [[10, 10, 200, 300], [30, 30, 120, 250], [400, 50, 480, 220], [500, 500, 550, 550]],
+        ],
+        dtype=np.float32,
+    )
+    scores = np.array([[0.85, 0.90, 0.75, 0.20]], dtype=np.float32)
+
+    bubbles, texts = postprocess_rtdetr(labels, boxes, scores, conf_threshold=0.4)
+    assert len(bubbles) == 1
+    assert bubbles[0][:4] == (10.0, 10.0, 200.0, 300.0)
+    assert len(texts) == 2
+    assert texts[0].kind == "text_bubble"
+    assert texts[1].kind == "text_free"
+
+
+def test_postprocess_yolo11_parses_1x5xN() -> None:
+    # Two candidates: one high-conf at center (512, 512) size 100x200, one low-conf
+    out = np.zeros((1, 5, 3), dtype=np.float32)
+    out[0, :, 0] = [512.0, 512.0, 100.0, 200.0, 0.88]
+    out[0, :, 1] = [515.0, 512.0, 98.0, 198.0, 0.65]  # overlaps 0
+    out[0, :, 2] = [100.0, 100.0, 50.0, 50.0, 0.15]  # below threshold
+
+    dets = postprocess_yolo11(out, ratio=1.0, pad=(0.0, 0.0), orig_size=(1024, 1024), conf_threshold=0.35)
+    assert len(dets) == 1
+    d = dets[0]
+    assert d.kind == "text_yolo"
+    assert abs(d.x1 - 462.0) < 1e-3
+    assert abs(d.y1 - 412.0) < 1e-3
+    assert abs(d.x2 - 562.0) < 1e-3
+    assert abs(d.y2 - 612.0) < 1e-3
+
+
+def test_merge_and_group_detections_merges_nms_and_assigns_bubbles() -> None:
+    bubbles = [(50.0, 50.0, 300.0, 400.0, 0.9)]
+    rtdetr_texts = [
+        DetectedBox(80.0, 90.0, 160.0, 320.0, 0.85, "text_bubble"),
+        DetectedBox(500.0, 100.0, 580.0, 300.0, 0.80, "text_free"),
+    ]
+    yolo_texts = [
+        DetectedBox(82.0, 92.0, 158.0, 318.0, 0.92, "text_yolo"),  # overlaps first -> wins NMS
+        DetectedBox(200.0, 100.0, 260.0, 300.0, 0.78, "text_yolo"),  # inside same bubble
+    ]
+    merged = merge_and_group_detections(bubbles, rtdetr_texts, yolo_texts, page_w=800, page_h=1200)
+    assert len(merged) == 3
+    in_bubble = [b for b in merged if b.bubble_box is not None]
+    assert len(in_bubble) == 2
+    assert all(b.bubble_box == (50.0, 50.0, 300.0, 400.0) for b in in_bubble)
+
+
+def test_pad_box_for_furigana_clamps_to_bubble_and_page() -> None:
+    padded = pad_box_for_furigana(
+        (100.0, 100.0, 200.0, 300.0),
+        page_w=800,
+        page_h=1200,
+        bubble_box=(90.0, 80.0, 210.0, 320.0),
+    )
+    assert padded[0] >= 90.0
+    assert padded[1] >= 80.0
+    assert padded[2] <= 210.0
+    assert padded[3] <= 320.0
+    assert padded[2] - padded[0] > 100.0
+
+
+def test_sort_boxes_reading_order_manga_right_to_left_top_to_bottom() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    left_box = DetectedBox(100.0, 100.0, 200.0, 300.0, 0.9, "text_bubble")
+    right_box = DetectedBox(550.0, 120.0, 650.0, 320.0, 0.9, "text_bubble")
+    lower_box = DetectedBox(550.0, 700.0, 650.0, 900.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([left_box, lower_box, right_box], gray)
+    assert ordered == [right_box, left_box, lower_box]
+
+
+def test_sort_boxes_reading_order_keeps_right_column_before_left_in_same_band() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    # Reproduces bottom panel: right (3 -> 4 -> 7 -> 8) before left (5 -> 6) even when 5 sits slightly higher than 7/8
+    b3 = DetectedBox(680.0, 760.0, 740.0, 920.0, 0.9, "text_bubble")
+    b4 = DetectedBox(500.0, 760.0, 570.0, 920.0, 0.9, "text_bubble")
+    b7 = DetectedBox(420.0, 880.0, 490.0, 1080.0, 0.9, "text_bubble")
+    b8 = DetectedBox(330.0, 930.0, 400.0, 1120.0, 0.9, "text_bubble")
+    b5 = DetectedBox(150.0, 750.0, 210.0, 890.0, 0.9, "text_bubble")
+    b6 = DetectedBox(40.0, 840.0, 120.0, 1040.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([b6, b8, b3, b5, b7, b4], gray)
+    assert ordered == [b3, b4, b7, b8, b5, b6]
+
+
+def test_sort_boxes_reading_order_topological_across_intermediate_box() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    # upper_left sits clearly above lower_right (even though an intermediate middle_right box sits between them)
+    upper_left = DetectedBox(100.0, 100.0, 220.0, 260.0, 0.9, "text_bubble")
+    middle_right = DetectedBox(500.0, 160.0, 620.0, 320.0, 0.9, "text_bubble")
+    lower_right = DetectedBox(520.0, 480.0, 640.0, 640.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([lower_right, upper_left, middle_right], gray)
+    assert ordered.index(upper_left) < ordered.index(lower_right)
+    assert ordered == [middle_right, upper_left, lower_right]
+
+
+def test_sort_boxes_reading_order_ltr_orders_left_before_right() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    left_box = DetectedBox(100.0, 120.0, 220.0, 280.0, 0.9, "text_bubble")
+    right_box = DetectedBox(520.0, 100.0, 640.0, 260.0, 0.9, "text_bubble")
+    lower_box = DetectedBox(120.0, 700.0, 240.0, 860.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([right_box, lower_box, left_box], gray, reading_direction="ltr")
+    assert ordered == [left_box, right_box, lower_box]
+
+
+def test_compute_webtoon_tile_slices_and_tiled_detect_page_boxes() -> None:
+    assert compute_webtoon_tile_slices(800, 1600) == [(0, 1600)]
+    slices = compute_webtoon_tile_slices(800, 4000)
+    assert len(slices) >= 3
+    assert slices[0][0] == 0
+    assert slices[-1][1] == 4000
+    for (a1, a2), (b1, b2) in zip(slices, slices[1:]):
+        assert b1 < a2
+        assert b2 > a2
+
+    tall_img = Image.new("RGB", (800, 4000), (255, 255, 255))
+    call_idx = {"n": 0}
+
+    def fake_rtdetr(tile: Image.Image):
+        idx = call_idx["n"]
+        call_idx["n"] += 1
+        return ([(90.0, 90.0 + idx * 10, 310.0, 260.0 + idx * 10, 0.9)], [])
+
+    def fake_yolo(_tile: Image.Image):
+        return [DetectedBox(100.0, 100.0, 300.0, 240.0, 0.85, "text_yolo")]
+
+    from unittest.mock import patch
+
+    with (
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo),
+    ):
+        boxes = detect_page_boxes(tall_img, reading_direction="ltr")
+
+    assert len(boxes) == len(slices)
+    assert boxes[0].y1 < boxes[-1].y1
+    assert boxes[-1].y1 > 2500.0

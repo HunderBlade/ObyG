@@ -5,8 +5,8 @@ import threading
 import unittest
 from pathlib import Path
 
-from ObyG.core.batch_runner import FatalOcrError, OcrBatchRunner, RuntimeBatchConfig
-from ObyG.core.config import load_checkpoint
+from ObyG.ocr.batch_runner import FatalOcrError, OcrBatchRunner, RuntimeBatchConfig
+from ObyG.workspace.checkpoints import load_checkpoint
 
 
 class TestStopBatch(unittest.TestCase):

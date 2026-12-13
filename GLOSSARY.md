@@ -8,10 +8,38 @@ Công cụ OCR và dịch truyện manga: đọc chữ Nhật từ ảnh, cho ng
 Một mục văn bản trên một trang, gồm số thứ tự (No.), text gốc, bản dịch và vị trí box trên ảnh. Box và **Dòng thoại** luôn đi cùng nhau.
 _Avoid_: item, line item, bubble row
 
+**Nhóm chọn**:
+Tập một hoặc nhiều **Dòng thoại** đang được chọn cùng lúc (qua cột `No.` hoặc khung box trên ảnh) để di chuyển hoặc xóa hàng loạt, gồm một dòng chính làm mốc. Tất cả box tương ứng trên ảnh luôn nổi bật đồng bộ với **Nhóm chọn**.
+_Avoid_: multi-row buffer, selection bucket
+
+**Chương đã lưu**:
+Bản lưu tiến trình cục bộ (checkpoint) của một lô ảnh trong quá trình OCR và biên tập, gắn với một thư mục ảnh manga cụ thể và tách biệt với tệp `.txt` đã xuất ra ngoài. Có thể đặt tên hiển thị tùy chỉnh để phân biệt các chương trùng tên thư mục (như `raw`), không làm thay đổi thư mục ảnh trên đĩa hay quy tắc đặt tên file `.txt` xuất ra.
+_Avoid_: project slot, bookmark, session file, backup
+
 **Chế độ dịch**:
 Lựa chọn của người dùng về thời điểm dịch: `after` (Dịch sau: vào Edit Mode rồi bấm dịch) hoặc `before` (Dịch trước: tự dịch ngay sau OCR).
 _Avoid_: translation mode (khi nói với người dùng), Không dịch
 
+**Ngôn ngữ nguồn**:
+Ngôn ngữ chữ gốc trên ảnh truyện (`jp`, `en`, `zh`, `ko`, `vi`, `auto`), quyết định prompt OCR, bật/tắt tách furigana (chỉ `jp`), quy tắc kính ngữ khi dịch (`jp`, `ko`) và **Chính sách dịch**. Giá trị `auto` tự nhận diện các ngôn ngữ khác (Tây Ban Nha, Pháp, Nga, Thái...), tắt furigana và vẫn bật dịch sang tiếng Việt.
+_Avoid_: ocr language, source lang
+
+**Chiều đọc**:
+Thứ tự đọc khung truyện và **Dòng thoại** trên trang: `rtl` (Phải → Trái cho manga Nhật/Việt) hoặc `ltr` (Trái → Phải cho comic, manhwa, manhua).
+_Avoid_: reading flow, text direction
+
 **Chính sách dịch**:
-Quy tắc quyết định khi nào hệ thống dịch và khi nào hiện cột bản Việt, dựa trên **Chế độ dịch**, chế độ OCR và nội dung đã OCR. Prompt Manga VI tắt việc dịch bất kể **Chế độ dịch**.
+Quy tắc quyết định khi nào hệ thống dịch và khi nào hiện cột bản Việt, dựa trên **Chế độ dịch**, **Ngôn ngữ nguồn**, chế độ OCR và nội dung đã OCR. Khi **Ngôn ngữ nguồn** là Tiếng Việt (`vi`, kể cả chế độ legacy `manga_vi`), hệ thống tắt việc dịch bất kể **Chế độ dịch**.
 _Avoid_: translation flag, NONE
+
+**Vùng khoanh**:
+Vùng chữ do người dùng khoanh thủ công trên ảnh để Re-OCR, khác với khung `box_2d` do bộ nhận diện tự động sinh ra. Luôn trích xuất 100% chữ thấy được trong **Vùng khoanh** (bao gồm cả SFX/chữ cách điệu) ngay cả khi đang tắt `Giữ SFX`, và xuất dạng text thuần không gắn tiền tố `[SFX] ` trừ khi người dùng bật `Giữ SFX`. Nếu chương đang mở đã có bản dịch và **Chính sách dịch** đang bật, hệ thống tự động dịch riêng các dòng mới từ **Vùng khoanh** dựa trên ngữ cảnh các câu đã dịch mà không dịch lại các dòng cũ.
+_Avoid_: crop box, marquee
+
+**Model OCR**:
+Model Gemini dùng để đọc chữ từ ảnh (Batch OCR, Re-OCR trang và **Vùng khoanh**), mặc định ưu tiên tốc độ (`flash-lite`).
+_Avoid_: ocr engine, vision model
+
+**Model dịch**:
+Model Gemini dùng cho mọi luồng dịch sang tiếng Việt (`Dịch trước`, `Dịch sau` và tự dịch **Vùng khoanh**); có thể chọn model mạnh hơn (như Flash/Pro) kèm mức Thinking riêng, hoặc để trống để dùng chung với **Model OCR**.
+_Avoid_: translator model, llm

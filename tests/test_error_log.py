@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ObyG.core import error_log
-from ObyG.core.api_errors import classify_api_error
+from ObyG.infra import error_log
+from ObyG.infra.api_errors import classify_api_error
 
 
 class TestErrorLog(unittest.TestCase):

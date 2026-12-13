@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import traceback
+import urllib.request
 
 import webview
 from webview.dom import DOMEventHandler
 
-from ObyG.core.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
+from ObyG.infra.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
+from ObyG.infra.updater import get_local_build_identity
 from ObyG.server import ObyGLocalServer, ServerAppState
+from ObyG.workspace.config import resolve_data_dir
 
 
 def _dialog_kind(name: str):
@@ -25,9 +29,19 @@ class JsBridge:
     def __init__(self, state: ServerAppState) -> None:
         self._state = state
         self._window: webview.Window | None = None
+        self._force_close = False
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
+
+    @property
+    def should_force_close(self) -> bool:
+        return self._force_close
+
+    def confirm_close(self) -> None:
+        self._force_close = True
+        if self._window is not None:
+            self._window.destroy()
 
     def pick_folder(self) -> list[str]:
         if self._window is None:
@@ -86,7 +100,62 @@ class JsBridge:
         return {"name": path.name, "content": content}
 
 
+def run_smoke_test(
+    dist_dir: Path | None = None,
+    error_log_path: Path | None = None,
+) -> int:
+    """Headless packaged-app verification: imports, build_info, SPA assets, and HTTP/token API."""
+    log_path = error_log_path or (resolve_data_dir() / "smoke_error.log")
+    server: ObyGLocalServer | None = None
+    try:
+        import cv2  # noqa: F401
+        import google.genai  # noqa: F401
+        import huggingface_hub  # noqa: F401
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        from PIL import Image  # noqa: F401
+
+        identity = get_local_build_identity()
+        if not identity.version:
+            raise RuntimeError("Missing APP_VERSION in build_info.")
+
+        state = ServerAppState()
+        server = ObyGLocalServer(state=state, dist_dir=dist_dir)
+        index_file = server.dist_dir / "index.html"
+        if not index_file.is_file():
+            raise FileNotFoundError(f"Bundled SPA index.html not found at {index_file}")
+
+        server.start()
+        with urllib.request.urlopen(f"{server.base_url}/", timeout=5) as resp_root:
+            html_bytes = resp_root.read()
+            if resp_root.status != 200 or b"<html" not in html_bytes.lower():
+                raise RuntimeError(f"Unexpected root response: HTTP {resp_root.status}")
+
+        for endpoint in ("/api/state", "/api/update/status"):
+            req = urllib.request.Request(
+                f"{server.base_url}{endpoint}",
+                headers={"X-ObyG-Token": server.token},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp_api:
+                if resp_api.status != 200:
+                    raise RuntimeError(f"Endpoint {endpoint} returned HTTP {resp_api.status}")
+        return 0
+    except Exception:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
+        return 1
+    finally:
+        if server is not None:
+            server.stop()
+
+
 def main() -> None:
+    if "--smoke-test" in sys.argv[1:]:
+        raise SystemExit(run_smoke_test())
+
     state = ServerAppState()
     server = ObyGLocalServer(state=state)
     server.start()
@@ -119,13 +188,12 @@ def main() -> None:
             pass
 
     def _on_closing() -> bool:
-        if state.has_active_job():
-            ok = window.create_confirmation_dialog(
-                "Xác nhận thoát ObyG",
-                "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
-            )
-            if not ok:
+        if not bridge.should_force_close and state.has_active_job():
+            try:
+                window.evaluate_js("window.dispatchEvent(new CustomEvent('obyg:request-close'))")
                 return False
+            except Exception:
+                pass
         server.stop()
         return True
 

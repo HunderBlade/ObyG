@@ -1,7 +1,7 @@
 import threading
 import unittest
 
-from ObyG.core.rate_limiter import RateLimiter, default_rpm_for_model
+from ObyG.infra.rate_limiter import RateLimiter, default_rpm_for_model
 
 
 class FakeClock:

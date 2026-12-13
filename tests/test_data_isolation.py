@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from ObyG.core import config
+from ObyG.workspace import config
 from conftest import REAL_DATA_DIR
 
 

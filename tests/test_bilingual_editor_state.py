@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from ObyG.core.config import load_checkpoint, save_checkpoint
-from ObyG.core.editor_state import (
+from ObyG.workspace.checkpoints import load_checkpoint, save_checkpoint
+from ObyG.editor.state import (
     EditPageHistory,
     EditSnapshot,
     merge_edit_items,

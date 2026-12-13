@@ -146,6 +146,142 @@ class TestLocalServerApi(unittest.TestCase):
         self.assertEqual(bridge.pick_save_txt(), "")
         self.assertEqual(bridge.pick_context_file(), {"name": "", "content": ""})
 
+    def test_load_paths_increments_media_revision_and_serves_new_folder_image(self) -> None:
+        _, _, raw_init = self._req("/api/state")
+        self.assertEqual(json.loads(raw_init.decode("utf-8"))["media_revision"], 0)
+
+        # Load folder A
+        _, _, raw_a = self._req("/api/files/load", method="POST", body={"paths": [str(self.img_dir)]})
+        snap_a = json.loads(raw_a.decode("utf-8"))
+        self.assertEqual(snap_a["media_revision"], 1)
+        _, _, bytes_a = self._req("/api/image/0")
+
+        # Load folder B with a distinct image at index 0
+        folder_b = self.root / "manga_b"
+        folder_b.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (200, 260), (240, 200, 30)).save(folder_b / "001.png")
+
+        _, _, raw_b = self._req("/api/files/load", method="POST", body={"paths": [str(folder_b)]})
+        snap_b = json.loads(raw_b.decode("utf-8"))
+        self.assertEqual(snap_b["media_revision"], 2)
+        _, _, bytes_b = self._req("/api/image/0")
+        self.assertNotEqual(bytes_a, bytes_b)
+
+        # Reload same folder B (e.g., after external image replacement) increments revision again
+        _, _, raw_b2 = self._req("/api/files/load", method="POST", body={"paths": [str(folder_b)]})
+        self.assertEqual(json.loads(raw_b2.decode("utf-8"))["media_revision"], 3)
+
+        # Save & reopen checkpoint increments revision again
+        self._req("/api/edit/enter", method="POST", body={"index": 0})
+        self._req(
+            "/api/edit/page/0",
+            method="PUT",
+            body={"items": [{"id": 1, "text": "Saved", "box_2d": [10, 10, 50, 50]}], "record_history": True},
+        )
+        self._req("/api/edit/exit", method="POST", body={})
+        _, _, raw_cps = self._req("/api/checkpoints")
+        cp_file = json.loads(raw_cps.decode("utf-8"))["items"][0]["checkpoint_file"]
+        _, _, raw_reopen = self._req("/api/checkpoints/open", method="POST", body={"checkpoint_file": cp_file})
+        self.assertEqual(json.loads(raw_reopen.decode("utf-8"))["media_revision"], 4)
+
+    def test_checkpoint_rename_preserves_order_and_survives_resave_and_rejects_outside_path(self) -> None:
+        import shutil
+        import time
+
+        raw_a = self.root / "series_a" / "ch01" / "raw"
+        raw_b = self.root / "series_b" / "ch02" / "raw"
+        raw_a.mkdir(parents=True, exist_ok=True)
+        raw_b.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (100, 140), (10, 20, 30)).save(raw_a / "001.png")
+        Image.new("RGB", (100, 140), (40, 50, 60)).save(raw_b / "001.png")
+
+        # Save checkpoint A first, then checkpoint B 1.1s later so updated_at order is deterministic
+        self._req("/api/files/load", method="POST", body={"paths": [str(raw_a)]})
+        self._req("/api/edit/enter", method="POST", body={"index": 0})
+        self._req(
+            "/api/edit/page/0",
+            method="PUT",
+            body={"items": [{"id": 1, "text": "Line A", "box_2d": [5, 5, 20, 20]}], "record_history": True},
+        )
+        self._req("/api/edit/exit", method="POST", body={})
+
+        time.sleep(1.1)
+
+        self._req("/api/files/load", method="POST", body={"paths": [str(raw_b)]})
+        self._req("/api/edit/enter", method="POST", body={"index": 0})
+        self._req(
+            "/api/edit/page/0",
+            method="PUT",
+            body={"items": [{"id": 1, "text": "Line B", "box_2d": [5, 5, 20, 20]}], "record_history": True},
+        )
+        self._req("/api/edit/exit", method="POST", body={})
+
+        _, _, raw_list = self._req("/api/checkpoints")
+        items = json.loads(raw_list.decode("utf-8"))["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["chapter_name"], "raw")
+        self.assertEqual(items[1]["chapter_name"], "raw")
+        self.assertEqual(items[0]["source_dir"], str(raw_b))
+        self.assertEqual(items[1]["source_dir"], str(raw_a))
+        self.assertTrue(items[0]["source_exists"])
+        self.assertTrue(items[1]["source_exists"])
+
+        cp_a = items[1]["checkpoint_file"]
+        orig_updated_a = items[1]["updated_at"]
+
+        # Rename older checkpoint A -> preserves updated_at and list order
+        st_ren, _, raw_ren = self._req(
+            "/api/checkpoints/rename",
+            method="POST",
+            body={"checkpoint_file": cp_a, "chapter_name": "One Piece Ch.1120"},
+        )
+        self.assertEqual(st_ren, 200)
+        renamed_item = json.loads(raw_ren.decode("utf-8"))["item"]
+        self.assertEqual(renamed_item["chapter_name"], "One Piece Ch.1120")
+        self.assertEqual(renamed_item["updated_at"], orig_updated_a)
+
+        _, _, raw_list2 = self._req("/api/checkpoints")
+        items2 = json.loads(raw_list2.decode("utf-8"))["items"]
+        self.assertEqual([it["checkpoint_file"] for it in items2], [items[0]["checkpoint_file"], cp_a])
+        self.assertEqual(items2[1]["chapter_name"], "One Piece Ch.1120")
+
+        # Reopen renamed checkpoint, edit, and exit edit mode -> custom name survives persist_checkpoint()
+        self._req("/api/checkpoints/open", method="POST", body={"checkpoint_file": cp_a})
+        self._req(
+            "/api/edit/page/0",
+            method="PUT",
+            body={"items": [{"id": 1, "text": "Edited A", "box_2d": [5, 5, 20, 20]}], "record_history": True},
+        )
+        self._req("/api/edit/exit", method="POST", body={})
+
+        _, _, raw_list3 = self._req("/api/checkpoints")
+        by_cp = {it["checkpoint_file"]: it for it in json.loads(raw_list3.decode("utf-8"))["items"]}
+        self.assertEqual(by_cp[cp_a]["chapter_name"], "One Piece Ch.1120")
+
+        # Blank rename resets back to folder leaf name ("raw")
+        _, _, raw_reset = self._req(
+            "/api/checkpoints/rename",
+            method="POST",
+            body={"checkpoint_file": cp_a, "chapter_name": "   "},
+        )
+        self.assertEqual(json.loads(raw_reset.decode("utf-8"))["item"]["chapter_name"], "raw")
+
+        # Deleting source folder A flips source_exists to False
+        shutil.rmtree(raw_a)
+        _, _, raw_list4 = self._req("/api/checkpoints")
+        by_cp4 = {it["checkpoint_file"]: it for it in json.loads(raw_list4.decode("utf-8"))["items"]}
+        self.assertFalse(by_cp4[cp_a]["source_exists"])
+
+        # Outside checkpoint path rejected on both rename and delete
+        outside = str(self.root / "outside.json")
+        Path(outside).write_text("{}", encoding="utf-8")
+        with self.assertRaises(urllib.error.HTTPError) as err_ren:
+            self._req("/api/checkpoints/rename", method="POST", body={"checkpoint_file": outside, "chapter_name": "X"})
+        self.assertEqual(err_ren.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as err_del:
+            self._req("/api/checkpoints", method="DELETE", body={"checkpoint_file": outside})
+        self.assertEqual(err_del.exception.code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

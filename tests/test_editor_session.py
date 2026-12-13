@@ -1,9 +1,9 @@
 import unittest
 from pathlib import Path
 
-from ObyG.core.config import TRANSLATION_VIEW_SPLIT3, TRANSLATION_VIEW_TOGGLE
-from ObyG.core.editor_session import EditorSession
-from ObyG.core.workspace_state import JobKind, WorkspaceMachine, WorkspacePhase
+from ObyG.workspace.config import TRANSLATION_VIEW_SPLIT3, TRANSLATION_VIEW_TOGGLE
+from ObyG.editor.session import EditorSession
+from ObyG.workspace.state import JobKind, WorkspaceMachine, WorkspacePhase
 
 
 class EditorSessionTests(unittest.TestCase):

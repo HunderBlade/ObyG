@@ -5,8 +5,8 @@ import threading
 import time
 import unittest
 
-from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import (
+from ObyG.ocr.batch_runner import OcrBatchRunner
+from ObyG.workspace.config import (
     DEFAULT_THREADS,
     DEFAULT_THINKING,
     AppConfig,
@@ -14,22 +14,23 @@ from ObyG.core.config import (
     load_config,
     save_config,
 )
-from ObyG.core.gemini_client import FatalOcrError, is_fatal_api_error
-from ObyG.core.image_utils import (
+from ObyG.infra.gemini_client import FatalOcrError, is_fatal_api_error
+from ObyG.infra.image_utils import (
     EXTENSIONS,
     build_image_filedialog_pattern,
     collect_image_files,
     prepare_image_bytes,
 )
-from ObyG.core.prompts import (
+from ObyG.ocr.prompts import (
     PROMPT,
     PROMPT_VI,
     REGION_OCR_PROMPT,
     REGION_OCR_PROMPT_VI,
+    build_plain_ocr_prompt,
     get_ocr_prompt,
     parse_ocr_response_texts,
+    strip_sfx_prefix,
 )
-from ObyG.core import set_of_mark, som_types
 
 
 class TestConfigPersistence(unittest.TestCase):
@@ -92,8 +93,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 6)
-            out_1 = root / "out_1.txt"
-            out_2 = root / "out_2.txt"
 
             def uniform_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                 time.sleep(0.08)
@@ -158,7 +157,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 3)
-            out_file = root / "chapter_ocr.txt"
             logs: list[str] = []
             completed: dict[int, object] = {}
             attempts_seen: dict[str, int] = {}
@@ -216,7 +214,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 14)
-            out_file = root / "chapter_ocr.txt"
             seen_configs: list[tuple[str, str, str, int]] = []
             seen_pages: list[str] = []
             first_two_done = threading.Event()
@@ -274,7 +271,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 6)
-            out_file = root / "chapter_ocr.txt"
             progress_ratios: list[float] = []
             logs: list[str] = []
 
@@ -312,9 +308,10 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
         self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "state.py").read_text(encoding="utf-8")
-        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
-        self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=True)", src)
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "ocr_service.py").read_text(encoding="utf-8")
+        self.assertIn("build_plain_ocr_prompt(", src)
+        self.assertIn("is_region=False", src)
+        self.assertIn("is_region=True", src)
 
     def test_parse_ocr_response_texts_decodes_json_and_fenced_json(self) -> None:
         self.assertEqual(
@@ -362,13 +359,6 @@ class TestOcrBatchRunner(unittest.TestCase):
             with Image.open(io.BytesIO(out_bytes)) as prepared:
                 self.assertEqual(prepared.size, (200, 400))
 
-            req = set_of_mark.build_request(img_path, target_size=900)
-            if req is not None:
-                clean_part = req.contents[1]
-                clean_bytes = clean_part.inline_data.data
-                with Image.open(io.BytesIO(clean_bytes)) as som_clean:
-                    self.assertEqual(som_clean.size, (200, 400))
-
     def test_is_fatal_api_error_ignores_incidental_numbers_in_transient_messages(self) -> None:
         self.assertFalse(is_fatal_api_error(RuntimeError("Request timed out after 400ms")))
         self.assertFalse(is_fatal_api_error(RuntimeError("503 Service Unavailable (req-404)")))
@@ -377,7 +367,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertTrue(is_fatal_api_error(RuntimeError("Error: 400 Bad Request")))
 
     def test_format_friendly_api_error_treats_timeout_with_400_or_404_as_network_error(self) -> None:
-        from ObyG.core.gemini_client import format_friendly_api_error
+        from ObyG.infra.gemini_client import format_friendly_api_error
 
         self.assertEqual(
             format_friendly_api_error(RuntimeError("Request timed out after 400ms")),
@@ -391,9 +381,306 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIn("404", format_friendly_api_error(RuntimeError("HTTP 404 Not Found")))
         self.assertIn("401/403", format_friendly_api_error(RuntimeError("HTTP 403 Forbidden")))
 
-    def test_som_types_consolidates_dot_regex_without_any_dots(self) -> None:
-        self.assertTrue(hasattr(som_types, "_HAS_DOTS"))
-        self.assertFalse(hasattr(som_types, "_ANY_DOTS"))
+    def test_region_ocr_prompts_never_exclude_sfx_across_all_languages(self) -> None:
+        for lang in ("jp", "en", "zh", "ko", "vi", "auto"):
+            for rdir in ("rtl", "ltr"):
+                p_skip = build_plain_ocr_prompt(lang, rdir, include_sfx=False, is_region=True)
+                self.assertNotIn("Exclude hand-drawn SFX", p_skip)
+                self.assertIn("NEVER skip or exclude sound effects", p_skip)
+                self.assertIn('WITHOUT any "[SFX] " prefix', p_skip)
+
+                p_keep = build_plain_ocr_prompt(lang, rdir, include_sfx=True, is_region=True)
+                self.assertIn('"[SFX] "', p_keep)
+
+        # Full-page mode must keep SFX exclusion intact when include_sfx=False
+        for lang in ("en", "zh", "ko", "auto"):
+            full_skip = build_plain_ocr_prompt(lang, "ltr", include_sfx=False, is_region=False)
+            self.assertIn("Exclude hand-drawn SFX", full_skip)
+        self.assertIn("WHAT TO EXCLUDE:", PROMPT)
+        self.assertIn("SFX / onomatopoeia", PROMPT)
+
+        self.assertEqual(strip_sfx_prefix("[SFX] ドゴォォン"), "ドゴォォン")
+        self.assertEqual(strip_sfx_prefix("[sfx] [SFX] BOOM"), "BOOM")
+        self.assertEqual(strip_sfx_prefix("Hello"), "Hello")
+        self.assertEqual(strip_sfx_prefix("[SFX] "), "")
+
+    def test_reocr_page_regions_strips_accidental_sfx_prefix_when_skip_sfx_enabled(self) -> None:
+        from unittest.mock import patch
+        from PIL import Image
+        from ObyG.server import ServerAppState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cp_dir = root / "checkpoints"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            img_path = root / "page1.png"
+            Image.new("RGB", (400, 600), "white").save(img_path)
+
+            state = ServerAppState(config_file=cfg_path, checkpoints_dir=cp_dir)
+            state.update_config({"api_key": "test-key", "source_language": "jp", "include_sfx": False})
+            state.load_paths([str(img_path)])
+            state.enter_edit_mode(0)
+
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(
+                    state._ocr,
+                    "call_gemini",
+                    return_value=json.dumps(["[SFX] ドゴォォン", "セリフ"]),
+                ),
+            ):
+                res_single = state.reocr_page(0, regions=[[100, 100, 300, 350]])
+            self.assertEqual([it["text"] for it in res_single["items"]], ["ドゴォォン", "セリフ"])
+
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(
+                    state._ocr,
+                    "call_gemini",
+                    return_value=json.dumps([
+                        {"region_index": 1, "texts": ["[SFX] バッ"]},
+                        {"region_index": 2, "texts": ["大丈夫"]},
+                    ]),
+                ),
+            ):
+                res_multi = state.reocr_page(0, regions=[[100, 100, 200, 200], [300, 100, 400, 200]])
+            self.assertEqual(
+                [it["text"] for it in res_multi["items"]],
+                ["ドゴォォン", "セリフ", "バッ", "大丈夫"],
+            )
+
+            # When include_sfx=True, [SFX] prefix is preserved
+            state.update_config({"include_sfx": True})
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(
+                    state._ocr,
+                    "call_gemini",
+                    return_value=json.dumps(["[SFX] ズドン"]),
+                ),
+            ):
+                res_keep = state.reocr_page(0, regions=[[500, 100, 600, 200]])
+            self.assertEqual(res_keep["items"][-1]["text"], "[SFX] ズドン")
+
+    def test_reocr_page_regions_auto_translates_only_new_lines_when_chapter_translated(self) -> None:
+        from unittest.mock import patch
+        from PIL import Image
+        from ObyG.server import ServerAppState
+        from ObyG.translation.translator import TranslationResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cp_dir = root / "checkpoints"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            img1 = root / "page1.png"
+            img2 = root / "page2.png"
+            Image.new("RGB", (400, 600), "white").save(img1)
+            Image.new("RGB", (400, 600), "white").save(img2)
+
+            state = ServerAppState(config_file=cfg_path, checkpoints_dir=cp_dir)
+            state.update_config({"api_key": "test-key", "source_language": "jp", "include_sfx": False})
+            state.load_paths([str(img1), str(img2)])
+            state.enter_edit_mode(0)
+
+            # 1) Untranslated chapter: region OCR must NOT trigger translation
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["未翻訳"])),
+                patch("ObyG.server.translation_service.translate_chapter") as mock_tr_untranslated,
+            ):
+                res_untranslated = state.reocr_page(0, regions=[[100, 100, 250, 250]])
+            mock_tr_untranslated.assert_not_called()
+            self.assertEqual([it.get("text") for it in res_untranslated["items"]], ["未翻訳"])
+            self.assertEqual(res_untranslated["items"][0].get("vi_text", ""), "")
+
+            # 2) Translated chapter: add translated existing line on page 0 + crop on empty page 1 too
+            state.update_edit_page(
+                0,
+                [{"id": 1, "text": "おはよう", "vi_text": "Chào buổi sáng.", "box_2d": [10, 10, 80, 80]}],
+                record_history=True,
+            )
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["すごい！"])),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={0: ["Tuyệt thật!"]}, completed_pages={0}),
+                ) as mock_tr_active,
+            ):
+                res_auto = state.reocr_page(0, regions=[[200, 200, 320, 340]])
+
+            mock_tr_active.assert_called_once()
+            tr_kwargs = mock_tr_active.call_args.kwargs
+            self.assertEqual([it["text"] for it in tr_kwargs["ocr_results"][0]], ["すごい！"])
+            self.assertEqual(tr_kwargs["initial_context_tail"], [("おはよう", "Chào buổi sáng.")])
+            self.assertEqual(len(res_auto["items"]), 2)
+            self.assertEqual(res_auto["items"][0]["vi_text"], "Chào buổi sáng.")
+            self.assertEqual(res_auto["items"][1]["text"], "すごい！")
+            self.assertEqual(res_auto["items"][1]["vi_text"], "Tuyệt thật!")
+
+            # Undo reverts both newly added OCR + auto-translated vi_text in one step
+            undone = state.undo_page(0)
+            self.assertEqual(len(undone["items"]), 1)
+            self.assertEqual(undone["items"][0]["text"], "おはよう")
+
+            # Cropping on page 1 (which has no local lines yet) still auto-translates because page 0 has vi_text
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["次へ"])),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={1: ["Tiếp theo."]}, completed_pages={1}),
+                ) as mock_tr_page1,
+            ):
+                res_page1 = state.reocr_page(1, regions=[[50, 50, 150, 150]])
+            self.assertEqual(mock_tr_page1.call_args.kwargs["initial_context_tail"], [("おはよう", "Chào buổi sáng.")])
+            self.assertEqual(res_page1["items"][0]["vi_text"], "Tiếp theo.")
+
+            # 3) Translation failure preserves newly OCR'd lines without vi_text
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["大丈夫"])),
+                patch("ObyG.server.translation_service.translate_chapter", side_effect=RuntimeError("429")),
+            ):
+                res_err = state.reocr_page(0, regions=[[300, 300, 400, 400]])
+            self.assertEqual(len(res_err["items"]), 2)
+            self.assertEqual(res_err["items"][1]["text"], "大丈夫")
+            self.assertEqual(res_err["items"][1].get("vi_text", ""), "")
+
+            # 4) Full-page Re-OCR (regions=None) must NOT trigger auto-translation
+            with (
+                patch("ObyG.server.ocr_service.OcrService.ocr_single_page", return_value=[{"id": 1, "text": "全ページ"}]),
+                patch("ObyG.server.translation_service.translate_chapter") as mock_tr_full,
+            ):
+                res_full = state.reocr_page(0, regions=None)
+            mock_tr_full.assert_not_called()
+            self.assertEqual(res_full["items"][0]["text"], "全ページ")
+
+            # 5) source_language == "vi" disables auto-translation even when vi_text exists
+            state.update_config({"source_language": "vi"})
+            state.update_edit_page(
+                0,
+                [{"id": 1, "text": "Xin chào", "vi_text": "giữ nguyên", "box_2d": [10, 10, 80, 80]}],
+                record_history=True,
+            )
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["Cảm ơn"])),
+                patch("ObyG.server.translation_service.translate_chapter") as mock_tr_vi,
+            ):
+                res_vi = state.reocr_page(0, regions=[[200, 200, 300, 300]])
+            mock_tr_vi.assert_not_called()
+            self.assertEqual(res_vi["items"][1]["text"], "Cảm ơn")
+            self.assertEqual(res_vi["items"][1].get("vi_text", ""), "")
+
+    def test_separate_translation_model_and_thinking_persists_and_applies_to_all_translation_flows(self) -> None:
+        import threading
+        from unittest.mock import patch
+        from PIL import Image
+        from ObyG.server import ServerAppState
+        from ObyG.translation.translator import TranslationResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            cp_dir = root / "checkpoints"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            img1 = root / "page1.png"
+            Image.new("RGB", (400, 600), "white").save(img1)
+
+            state = ServerAppState(config_file=cfg_path, checkpoints_dir=cp_dir)
+            state.update_config({
+                "api_key": "test-key",
+                "model": "gemini-3.5-flash-lite",
+                "thinking_level": "low",
+                "translation_model": "gemini-2.5-pro",
+                "translation_thinking_level": "high",
+                "source_language": "jp",
+            })
+            state.load_paths([str(img1)])
+            state.enter_edit_mode(0)
+            state.update_edit_page(
+                0,
+                [{"id": 1, "text": "おはよう", "vi_text": "Chào buổi sáng.", "box_2d": [10, 10, 80, 80]}],
+                record_history=True,
+            )
+
+            # 1) start_translation without explicit overrides uses configured translation_model/thinking
+            started_threads: list[threading.Thread] = []
+            orig_thread_cls = threading.Thread
+
+            def _capture_thread(*args, **kwargs):
+                t = orig_thread_cls(*args, **kwargs)
+                started_threads.append(t)
+                return t
+
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch("ObyG.server.translation_service.threading.Thread", side_effect=_capture_thread),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={0: ["Chào buổi sáng!"]}, completed_pages={0}),
+                ) as mock_tr_batch,
+            ):
+                state.start_translation(scope="page", page_index=0)
+                for t in started_threads:
+                    t.join(timeout=5.0)
+
+            self.assertEqual(mock_tr_batch.call_args.kwargs["model"], "gemini-2.5-pro")
+            self.assertEqual(mock_tr_batch.call_args.kwargs["thinking_level"], "high")
+
+            # 2) maybe_translate_region_items uses translation_model/thinking while OCR still uses config.model
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["すごい"])),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={0: ["Tuyệt!"]}, completed_pages={0}),
+                ) as mock_tr_region,
+            ):
+                state.reocr_page(0, regions=[[100, 100, 200, 200]])
+
+            self.assertEqual(mock_tr_region.call_args.kwargs["model"], "gemini-2.5-pro")
+            self.assertEqual(mock_tr_region.call_args.kwargs["thinking_level"], "high")
+            self.assertEqual(state._config.model, "gemini-3.5-flash-lite")
+
+            # 3) Selecting a new model/thinking in TranslateModal persists to config
+            started_threads.clear()
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch("ObyG.server.translation_service.threading.Thread", side_effect=_capture_thread),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={0: ["Ok", "Tuyệt!"]}, completed_pages={0}),
+                ),
+            ):
+                state.start_translation(
+                    scope="page",
+                    page_index=0,
+                    model="gemini-2.5-flash",
+                    thinking="medium",
+                )
+                for t in started_threads:
+                    t.join(timeout=5.0)
+
+            self.assertEqual(state._config.translation_model, "gemini-2.5-flash")
+            self.assertEqual(state._config.translation_thinking_level, "medium")
+
+            # 4) Empty translation_model falls back to config.model
+            state.update_config({"translation_model": "", "translation_thinking_level": ""})
+            with (
+                patch("google.genai.Client", return_value=object()),
+                patch.object(state._ocr, "call_gemini", return_value=json.dumps(["またね"])),
+                patch(
+                    "ObyG.server.translation_service.translate_chapter",
+                    return_value=TranslationResult(translations={0: ["Hẹn gặp lại."]}, completed_pages={0}),
+                ) as mock_tr_fallback,
+            ):
+                state.reocr_page(0, regions=[[220, 220, 320, 320]])
+            self.assertEqual(mock_tr_fallback.call_args.kwargs["model"], "gemini-3.5-flash-lite")
+            self.assertEqual(mock_tr_fallback.call_args.kwargs["thinking_level"], "low")
 
 
 if __name__ == "__main__":

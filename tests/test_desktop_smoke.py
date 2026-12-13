@@ -1,0 +1,35 @@
+"""Tests for headless --smoke-test mode in ObyG.desktop."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from ObyG.desktop import run_smoke_test
+
+
+class TestDesktopSmoke(unittest.TestCase):
+    def test_smoke_test_succeeds_with_valid_dist_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp) / "dist"
+            dist_dir.mkdir(parents=True, exist_ok=True)
+            (dist_dir / "index.html").write_text(
+                "<!doctype html><html><body>ObyG</body></html>",
+                encoding="utf-8",
+            )
+            rc = run_smoke_test(dist_dir=dist_dir)
+            self.assertEqual(rc, 0)
+
+    def test_smoke_test_fails_and_logs_when_dist_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "missing_dist"
+            log_file = Path(tmp) / "smoke_error.log"
+            rc = run_smoke_test(dist_dir=missing_dir, error_log_path=log_file)
+            self.assertNotEqual(rc, 0)
+            self.assertTrue(log_file.is_file())
+            self.assertIn("index.html", log_file.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 import unittest
 
-from ObyG.core.api_errors import ApiErrorKind, classify_api_error
+from ObyG.infra.api_errors import ApiErrorKind, classify_api_error
 
 
 class _CodedError(Exception):
