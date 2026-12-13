@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
 import traceback
@@ -160,6 +161,22 @@ def run_smoke_test(
             server.stop()
 
 
+def handle_dropped_paths(state: ServerAppState, paths: list[str]) -> str:
+    """Route dropped file/folder paths according to current workspace state."""
+    if not paths:
+        return "empty"
+    if state.has_active_job():
+        return "busy"
+    snap = state.get_snapshot()
+    if snap.get("is_edit_mode"):
+        if snap.get("is_text_only") and len(paths) == 1 and Path(paths[0]).is_dir():
+            state.attach_image_folder(paths[0])
+            return "attached"
+        return "confirm_required"
+    state.load_paths(paths)
+    return "loaded"
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
@@ -183,11 +200,27 @@ def main() -> None:
     def _on_drop(event) -> None:
         files = (event or {}).get("dataTransfer", {}).get("files", []) or []
         paths = [f.get("pywebviewFullPath") for f in files if isinstance(f, dict) and f.get("pywebviewFullPath")]
-        if paths and not state.has_active_job():
+        try:
+            in_left = bool(window.evaluate_js("Boolean(window.__obygLeftDropActive)"))
+        except Exception:
+            in_left = True
+        try:
+            if paths and in_left:
+                outcome = handle_dropped_paths(state, paths)
+                if outcome == "confirm_required":
+                    payload = json.dumps(paths, ensure_ascii=False)
+                    window.evaluate_js(
+                        f"window.dispatchEvent(new CustomEvent('obyg:drop-confirm', {{ detail: {{ paths: {payload} }} }}))"
+                    )
+        except Exception as exc:
+            state.log(f"⚠️ Không thể mở tệp kéo thả: {exc}")
+        finally:
             try:
-                state.load_paths(paths)
-            except Exception as exc:
-                state.log(f"⚠️ Không thể mở tệp kéo thả: {exc}")
+                window.evaluate_js(
+                    "window.__obygLeftDropActive = false; window.dispatchEvent(new CustomEvent('obyg:drop-end'));"
+                )
+            except Exception:
+                pass
 
     def _on_loaded() -> None:
         try:

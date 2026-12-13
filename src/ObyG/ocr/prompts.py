@@ -169,6 +169,7 @@ Task: Read the Japanese manga text inside each numbered box (1..N) shown in Imag
 
 CROP_OCR_SFX_ADDON = r"""
 - SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` and transcribe its exact kana/characters in `text` (without `[SFX]` prefix).
+- UNBOXED SFX RESCUE: if Image 1 contains a clear hand-drawn sound effect / onomatopoeia that is NOT covered by any numbered box `1..N`, insert an item inline in reading order with `"id": 0`, `"text": "<exact SFX text>"`, `"ruby": []`, `"is_sfx": true`, and `"box_2d": [ymin, xmin, ymax, xmax]` (0..1000 coordinates). Exclude incidental lettering on signs, clothes, or background props.
 """
 
 
@@ -295,6 +296,10 @@ def build_crop_ocr_prompt(
         addon = (
             '\n- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` '
             'and transcribe its exact text in `text` (without `[SFX]` prefix).'
+            '\n- UNBOXED SFX RESCUE: if Image 1 contains a clear hand-drawn sound effect / onomatopoeia NOT covered '
+            'by any numbered box `1..N`, insert an item inline in reading order with `"id": 0`, `"text": "<exact SFX>"`, '
+            '"ruby": [], `"is_sfx": true`, and `"box_2d": [ymin, xmin, ymax, xmax]` (0..1000 coordinates). '
+            'Exclude incidental lettering on signs, clothes, or background props.'
         )
     else:
         addon = (
@@ -409,6 +414,7 @@ def __getattr__(name: str) -> Any:
             text: str
             ruby: list[RubyPair] = []
             is_sfx: bool = False
+            box_2d: list[int] | None = None
 
         safety_settings = [
             types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),

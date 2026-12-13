@@ -72,6 +72,18 @@ export function ImageViewer({
     | { mode: "crop"; pending: number[][]; draft: { x1: number; y1: number; x2: number; y2: number } | null };
 
   const [tool, setTool] = useState<ViewerTool>({ mode: "pan", dragging: null });
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    const resetDrop = () => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+    };
+    window.addEventListener("obyg:drop-end", resetDrop);
+    return () => window.removeEventListener("obyg:drop-end", resetDrop);
+  }, []);
 
   const cropMode = tool.mode === "crop";
   const panning = tool.mode === "pan" ? tool.dragging : null;
@@ -211,10 +223,61 @@ export function ImageViewer({
   const hasFiles = files.length > 0;
   const zoomPct = Math.round(zoom * 100);
   const currentHasImage = hasFiles && files[currentIndex]?.has_image !== false;
+  const isTextOnlyMode = hasFiles && files.every((f) => f.has_image === false);
   const noImageTitle = "Không có ảnh gốc (chế độ chỉ văn bản)";
 
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
+    <div
+      data-obyg-dropzone="left"
+      onDragEnter={(e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDragOver(true);
+        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = true;
+      }}
+      onDragOver={(e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = isBusy ? "none" : "copy";
+        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = true;
+      }}
+      onDragLeave={(e) => {
+        if (!hasDraggedFiles(e)) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setIsDragOver(false);
+          (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+        }
+      }}
+      onDrop={(e) => {
+        if (!hasDraggedFiles(e)) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDragOver(false);
+      }}
+      className="flex-1 min-h-0 flex flex-col relative"
+    >
+      {isDragOver && !isBusy && (
+        <div
+          className="absolute inset-2 z-40 rounded-xl border-2 border-dashed flex flex-col items-center justify-center pointer-events-none backdrop-blur-[1px]"
+          style={{
+            borderColor: "var(--accent)",
+            background: "rgba(59, 130, 246, 0.12)",
+            color: "var(--text-main)",
+          }}
+        >
+          <FolderOpen className="w-8 h-8 mb-2" style={{ color: "var(--accent)" }} />
+          <p className="text-sm font-semibold">
+            {isTextOnlyMode
+              ? "Thả thư mục ảnh để gắn vào chương hiện tại"
+              : "Thả ảnh, thư mục, checkpoint (.json) hoặc .txt vào đây"}
+          </p>
+        </div>
+      )}
       {/* Top Viewer Toolbar */}
       <div
         className="h-10 px-2.5 border-b flex items-center justify-between gap-2 shrink-0"

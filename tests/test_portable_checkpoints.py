@@ -323,3 +323,44 @@ def test_reopen_txt_without_checkpoint_reconstructs_edit_mode(tmp_path: Path) ->
     assert state.get_edit_page(0)["items"][0]["text"] == "こんにちは"
     assert state.get_edit_page(1)["items"][0]["text"] == "さようなら"
 
+
+def test_handle_dropped_paths_routes_by_workspace_state(tmp_path: Path) -> None:
+    from ObyG.desktop import handle_dropped_paths
+    from ObyG.server.state import ServerAppState
+    from ObyG.workspace.state import JobKind
+
+    cfg_file = tmp_path / "ObyG_Data" / "config.json"
+    cp_dir = tmp_path / "ObyG_Data" / "checkpoints"
+    img_dir = tmp_path / "ch01"
+    img_dir.mkdir()
+    _make_dummy_png(img_dir / "001.png")
+
+    state = ServerAppState(config_file=cfg_file, checkpoints_dir=cp_dir)
+
+    # 1. Setup/Empty -> loads immediately
+    assert handle_dropped_paths(state, [str(img_dir)]) == "loaded"
+    assert len(state.image_files) == 1
+
+    # 2. Edit Mode with images -> requires confirmation
+    state.ocr_results[0] = [{"id": 1, "text": "keep"}]
+    state.enter_edit_mode(0)
+    other_dir = tmp_path / "ch02"
+    other_dir.mkdir()
+    _make_dummy_png(other_dir / "002.png")
+    assert handle_dropped_paths(state, [str(other_dir)]) == "confirm_required"
+    assert Path(state.image_files[0]).parent == img_dir
+
+    # 3. Edit Mode text-only + dropped image folder -> attaches image folder
+    txt_dir = tmp_path / "txt_only"
+    txt_dir.mkdir()
+    txt_file = txt_dir / "ch03.txt"
+    txt_file.write_text("/001.png\nhello\n", encoding="utf-8")
+    state.load_paths([str(txt_file)])
+    assert state.get_snapshot()["is_text_only"] is True
+    assert handle_dropped_paths(state, [str(img_dir)]) == "attached"
+    assert state.get_snapshot()["is_text_only"] is False
+
+    # 4. Active job -> busy
+    state._workspace.job = JobKind.OCR_RUNNING
+    assert handle_dropped_paths(state, [str(other_dir)]) == "busy"
+

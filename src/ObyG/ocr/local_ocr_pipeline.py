@@ -16,6 +16,7 @@ from ObyG.ocr import furigana
 from ObyG.workspace.config import (
     DEFAULT_READING_DIRECTION,
     SOURCE_LANG_JP,
+    normalize_box_2d,
     normalize_reading_direction,
     normalize_source_language,
 )
@@ -35,6 +36,7 @@ from ObyG.ocr.prompts import (
     _clean_ocr_text_value,
     build_crop_ocr_prompt,
     format_sfx_text,
+    strip_sfx_prefix,
 )
 
 
@@ -216,6 +218,41 @@ def _extract_ruby_pairs(raw_ruby: Any) -> list[tuple[str, str]]:
     return pairs
 
 
+def _boxes_overlap_high(a: list[int], b: list[int], threshold: float = 0.5) -> bool:
+    """Return True when IoU or IoS (intersection / smaller box area) >= threshold."""
+    ay1, ax1, ay2, ax2 = a
+    by1, bx1, by2, bx2 = b
+    iy1 = max(ay1, by1)
+    ix1 = max(ax1, bx1)
+    iy2 = min(ay2, by2)
+    ix2 = min(ax2, bx2)
+    if iy2 <= iy1 or ix2 <= ix1:
+        return False
+    inter = float((iy2 - iy1) * (ix2 - ix1))
+    area_a = float(max(1, (ay2 - ay1) * (ax2 - ax1)))
+    area_b = float(max(1, (by2 - by1) * (bx2 - bx1)))
+    union = area_a + area_b - inter
+    iou = inter / union if union > 0.0 else 0.0
+    ios = inter / min(area_a, area_b)
+    return iou >= threshold or ios >= threshold
+
+
+def _remap_band_box_2d(
+    box: list[int],
+    band_y1: int,
+    band_y2: int,
+    full_height: int,
+) -> list[int]:
+    if full_height <= 0 or (band_y1 == 0 and band_y2 == full_height):
+        return box
+    band_h = max(1, band_y2 - band_y1)
+    ymin = max(0, min(1000, round((band_y1 + (box[0] / 1000.0) * band_h) / full_height * 1000)))
+    ymax = max(0, min(1000, round((band_y1 + (box[2] / 1000.0) * band_h) / full_height * 1000)))
+    if ymin >= ymax:
+        ymax = min(1000, ymin + 1)
+    return [ymin, box[1], ymax, box[3]]
+
+
 def _parse_crop_response(
     raw_text: str,
     boxes: list[DetectedBox],
@@ -223,6 +260,9 @@ def _parse_crop_response(
     height: int,
     furigana_enabled: bool,
     include_sfx: bool,
+    *,
+    band_y1: int = 0,
+    band_y2: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     try:
         parsed = json.loads(raw_text)
@@ -231,29 +271,68 @@ def _parse_crop_response(
     if not isinstance(parsed, list):
         return [], True
 
-    items: list[dict[str, Any]] = []
+    eff_band_y2 = height if band_y2 is None else band_y2
+    staged: list[tuple[bool, str, dict[str, Any]]] = []
     seen_ids: set[int] = set()
+    boxed_texts: set[str] = set()
+    boxed_coords: list[list[int]] = []
+
     for entry in parsed:
         if not isinstance(entry, dict):
             continue
         crop_id = entry.get("id")
+        is_sfx = bool(entry.get("is_sfx"))
+
+        if crop_id == 0:
+            if not (include_sfx and is_sfx):
+                continue
+            norm_box = normalize_box_2d(entry.get("box_2d"))
+            if norm_box is None:
+                continue
+            text = _clean_ocr_text_value(entry.get("text", ""))
+            clean_key = strip_sfx_prefix(text).strip()
+            if not clean_key:
+                continue
+            full_box = _remap_band_box_2d(norm_box, band_y1, eff_band_y2, height)
+            staged.append((True, clean_key, {"text": format_sfx_text(clean_key), "box_2d": full_box}))
+            continue
+
         if not isinstance(crop_id, int) or not (1 <= crop_id <= len(boxes)) or crop_id in seen_ids:
             continue
         seen_ids.add(crop_id)
         det = boxes[crop_id - 1]
-        is_sfx = bool(entry.get("is_sfx"))
         if is_sfx and not include_sfx and det.bubble_box is None:
             continue
         text = _clean_ocr_text_value(entry.get("text", ""))
         if not text:
             continue
+        clean_key = strip_sfx_prefix(text).strip()
         if furigana_enabled:
             pairs = _extract_ruby_pairs(entry.get("ruby"))
             if pairs:
                 text = furigana.annotate(text, pairs)
         if include_sfx and is_sfx:
             text = format_sfx_text(text)
-        items.append({"text": text, "box_2d": _to_box_2d(det, width, height)})
+        box_2d = _to_box_2d(det, width, height)
+        boxed_texts.add(clean_key)
+        boxed_coords.append(box_2d)
+        staged.append((False, clean_key, {"text": text, "box_2d": box_2d}))
+
+    items: list[dict[str, Any]] = []
+    seen_rescued_texts: set[str] = set()
+    seen_rescued_boxes: list[list[int]] = []
+    for is_rescued, clean_key, payload in staged:
+        if is_rescued:
+            if clean_key in boxed_texts or clean_key in seen_rescued_texts:
+                continue
+            cand_box = payload["box_2d"]
+            if any(_boxes_overlap_high(cand_box, b) for b in boxed_coords):
+                continue
+            if any(_boxes_overlap_high(cand_box, b) for b in seen_rescued_boxes):
+                continue
+            seen_rescued_texts.add(clean_key)
+            seen_rescued_boxes.append(cand_box)
+        items.append(payload)
 
     return items, False
 
@@ -332,7 +411,7 @@ def build_local_ocr_requests(
     use_furigana = (lang == SOURCE_LANG_JP) if furigana is None else (bool(furigana) and lang == SOURCE_LANG_JP)
 
     rgb_image, _ = _open_rgb_with_orientation(image_path)
-    boxes = detect_page_boxes(rgb_image, reading_direction=rdir)
+    boxes = detect_page_boxes(rgb_image, reading_direction=rdir, include_sfx=include_sfx)
     if not boxes:
         return []
 
@@ -375,6 +454,8 @@ def build_local_ocr_requests(
 
         def _make_parser(
             expected_boxes: list[DetectedBox],
+            cur_y1: int,
+            cur_y2: int,
         ) -> Callable[[str], tuple[list[dict[str, Any]], bool]]:
             def _parse(raw_text: str) -> tuple[list[dict[str, Any]], bool]:
                 return _parse_crop_response(
@@ -384,6 +465,8 @@ def build_local_ocr_requests(
                     height,
                     use_furigana,
                     include_sfx,
+                    band_y1=cur_y1,
+                    band_y2=cur_y2,
                 )
 
             return _parse
@@ -392,7 +475,7 @@ def build_local_ocr_requests(
             LocalOcrRequest(
                 contents=contents,
                 schema=list[CropOcrItem],
-                parse=_make_parser(orig_band_boxes),
+                parse=_make_parser(orig_band_boxes, by1, by2),
                 boxes=orig_band_boxes,
             )
         )
