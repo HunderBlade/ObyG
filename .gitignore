@@ -64,6 +64,8 @@ desktop.ini
 
 # Local AI assistant notes
 CLAUDE.md
-docs/
+docs/*
+!docs/adr/
+!docs/agents/
 .docs
 graphify-out/

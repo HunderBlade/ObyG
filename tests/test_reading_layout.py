@@ -9,7 +9,7 @@ from ObyG.core import reading_layout as layout  # noqa: E402
 from ObyG.core import set_of_mark as som  # noqa: E402
 from ObyG.core import text_boxes  # noqa: E402
 from test_set_of_mark import TestDotsAndGroups, answer  # noqa: E402
-from test_text_boxes import H, W, blank, covers, draw_char, px, to_box_2d  # noqa: E402
+from test_text_boxes import blank, covers, draw_char, px, to_box_2d  # noqa: E402
 
 number = TestDotsAndGroups.number
 

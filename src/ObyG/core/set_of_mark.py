@@ -51,17 +51,17 @@ from ObyG.core.som_box_repair import (
     _widen_line,
 )
 from ObyG.core.som_candidates import (
-    _grow_halo_chain,
-    _holds_big_glyphs,
-    _physical_columns,
-    _stepped_parts,
-    _wide_dot_chains,
+    _grow_halo_chain as _grow_halo_chain,
+    _holds_big_glyphs as _holds_big_glyphs,
+    _physical_columns as _physical_columns,
+    _stepped_parts as _stepped_parts,
+    _wide_dot_chains as _wide_dot_chains,
     draw_marks,
     find_columns,
-    find_dot_chains,
-    join_dotted_columns,
-    marks_supported,
-    save_raw_response,
+    find_dot_chains as find_dot_chains,
+    join_dotted_columns as join_dotted_columns,
+    marks_supported as marks_supported,
+    save_raw_response as save_raw_response,
 )
 from ObyG.core.som_grouping import (
     _absorb_echoes,
@@ -94,9 +94,9 @@ from ObyG.core.som_grouping import (
     _swallowed_art,
 )
 from ObyG.core.som_types import (
-    DISPLAY_GLYPH_RATIO,
-    MARKED_IMAGE_SIDE,
-    SPIKE_BLACKNESS,
+    DISPLAY_GLYPH_RATIO as DISPLAY_GLYPH_RATIO,
+    MARKED_IMAGE_SIDE as MARKED_IMAGE_SIDE,
+    SPIKE_BLACKNESS as SPIKE_BLACKNESS,
     _DIGITS_ONLY,
     _DOTS_ONLY,
     _HAS_DOTS,
@@ -111,7 +111,7 @@ from ObyG.core.som_types import (
     _area,
     _iou,
     _is_display_block,
-    _is_latin_block,
+    _is_latin_block as _is_latin_block,
     _px,
     _union_all,
     collapse_letter_spacing,

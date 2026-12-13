@@ -4,25 +4,71 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "src/**"
-      - "desktop/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "ObyG.spec"
-      - "installer/**"
-      - ".github/workflows/release-latest.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-latest
+  group: release-latest-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  detect-release:
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+      should_publish: ${{ steps.gate.outputs.should_publish }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Evaluate build and publish gates
+        id: gate
+        run: |
+          is_upstream_main="false"
+          if [ "${{ github.repository }}" = "HunderBlade/ObyG" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            is_upstream_main="true"
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=$is_upstream_main" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$is_upstream_main" != "true" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git fetch --force --no-tags origin refs/tags/latest:refs/tags/latest 2>/dev/null; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git diff --quiet refs/tags/latest HEAD -- \
+            src desktop pyproject.toml uv.lock ObyG.spec installer .github/workflows/release-latest.yml; then
+            echo "No release-impacting changes since refs/tags/latest; skipping installer build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-release:
+    needs: [ci, detect-release]
+    if: needs.detect-release.outputs.should_build == 'true'
     runs-on: windows-latest
 
     steps:
@@ -31,22 +77,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce release only from main
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_REF -ne "refs/heads/main") {
-            throw "Release workflow can only publish from refs/heads/main (got: $($env:GITHUB_REF))."
-          }
-
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
-      - name: Set up Python 3.11 & sync build dependencies
+      - name: Set up Python 3.11 & sync locked build dependencies
         run: |
           uv python install 3.11
-          uv sync --extra build
+          uv sync --locked --extra build
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
@@ -59,23 +98,31 @@ jobs:
         working-directory: desktop
         run: |
           npm ci
-          npx tsc --noEmit
-          npm test
           npm run build
 
-      - name: Run unit tests
-        run: uv run --with pytest pytest tests -q -p no:cacheprovider
+      - name: Compute unified build metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (uv run python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['version'])").Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Failed to read project.version from pyproject.toml."
+          }
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7).ToLowerInvariant()
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $shaAsset = "ObyG-Setup-$shortSha.exe"
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "short_sha=$shortSha" >> $env:GITHUB_OUTPUT
+          "built_at=$builtAt" >> $env:GITHUB_OUTPUT
+          "sha_asset=$shaAsset" >> $env:GITHUB_OUTPUT
 
       - name: Stamp build metadata into build_info.py
         shell: pwsh
         run: |
-          $pyproject = Get-Content -Raw pyproject.toml
-          $version = "0.1.0"
-          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
-            $version = $Matches[1]
-          }
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $version = "${{ steps.meta.outputs.version }}"
+          $shortSha = "${{ steps.meta.outputs.short_sha }}"
+          $builtAt = "${{ steps.meta.outputs.built_at }}"
           $content = @"
           """Embedded build metadata for ObyG (generated by GitHub Actions)."""
 
@@ -102,7 +149,27 @@ jobs:
             throw "dist/ObyG/ObyG.exe not found after PyInstaller build."
           }
 
-      - name: Build Windows Installer (ObyG-Setup.exe)
+      - name: Smoke-test packaged ObyG.exe
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP "obyg-smoke"
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $env:OBYG_DATA_DIR = $smokeDir
+          $proc = Start-Process -FilePath "$PWD\dist\ObyG\ObyG.exe" -ArgumentList "--smoke-test" -PassThru
+          if (-not $proc.WaitForExit(20000)) {
+            $proc.Kill()
+            throw "ObyG.exe --smoke-test timed out after 20s."
+          }
+          if ($proc.ExitCode -ne 0) {
+            $errLog = Join-Path $smokeDir "smoke_error.log"
+            if (Test-Path $errLog) {
+              Write-Host "=== smoke_error.log ==="
+              Get-Content -Raw $errLog | Write-Host
+            }
+            throw "ObyG.exe --smoke-test failed with exit code $($proc.ExitCode)."
+          }
+
+      - name: Build Windows Installer (ObyG-Setup.exe & SHA-stamped copy)
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -117,11 +184,8 @@ jobs:
           if (-not (Test-Path $iscc)) {
             throw "ISCC.exe not found after Inno Setup installation."
           }
-          $pyproject = Get-Content -Raw pyproject.toml
-          $version = "0.1.0"
-          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
-            $version = $Matches[1]
-          }
+          $version = "${{ steps.meta.outputs.version }}"
+          $shaAsset = "${{ steps.meta.outputs.sha_asset }}"
           & $iscc "/DMyAppVersion=$version" "installer\ObyG.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE."
@@ -129,21 +193,19 @@ jobs:
           if (-not (Test-Path "$PWD\dist\ObyG-Setup.exe")) {
             throw "dist/ObyG-Setup.exe not found after Inno Setup build."
           }
+          Copy-Item -Path "$PWD\dist\ObyG-Setup.exe" -Destination "$PWD\dist\$shaAsset" -Force
 
       - name: Generate update_manifest.json
         shell: pwsh
         run: |
-          $setupPath = "$PWD\dist\ObyG-Setup.exe"
+          $version = "${{ steps.meta.outputs.version }}"
+          $shortSha = "${{ steps.meta.outputs.short_sha }}"
+          $builtAt = "${{ steps.meta.outputs.built_at }}"
+          $shaAsset = "${{ steps.meta.outputs.sha_asset }}"
+          $setupPath = "$PWD\dist\$shaAsset"
           if (-not (Test-Path $setupPath)) {
-            throw "dist/ObyG-Setup.exe not found."
+            throw "dist/$shaAsset not found."
           }
-          $pyproject = Get-Content -Raw pyproject.toml
-          $version = "0.1.0"
-          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
-            $version = $Matches[1]
-          }
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           $sha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $commitMsg = (git log -1 --pretty=%s).Trim()
 
@@ -152,60 +214,114 @@ jobs:
             build_sha = $shortSha
             built_at = $builtAt
             sha256 = $sha256
-            asset_name = "ObyG-Setup.exe"
-            download_url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/latest/ObyG-Setup.exe"
+            asset_name = $shaAsset
+            download_url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/latest/$shaAsset"
             release_notes = $commitMsg
           } | ConvertTo-Json -Depth 4
 
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText("$PWD\dist\update_manifest.json", $manifest, $utf8NoBom)
 
-      - name: Update rolling 'latest' GitHub Release
+      - name: Upload installer build artifact (workflow_dispatch / fork test runs)
+        if: github.event_name == 'workflow_dispatch' || needs.detect-release.outputs.should_publish != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ObyG-Setup-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.short_sha }}
+          retention-days: 7
+          path: |
+            dist/ObyG-Setup.exe
+            dist/update_manifest.json
+
+      - name: Publish rolling 'latest' and immutable 'vX.Y.Z' GitHub Releases
+        if: needs.detect-release.outputs.should_publish == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if ($env:GITHUB_REPOSITORY -ne "HunderBlade/ObyG" -or $env:GITHUB_REF -ne "refs/heads/main") {
+            throw "Release publishing is strictly restricted to HunderBlade/ObyG refs/heads/main."
+          }
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          $pyproject = Get-Content -Raw pyproject.toml
-          $version = "0.1.0"
-          if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
-            $version = $Matches[1]
-          }
-          git tag -f latest $env:GITHUB_SHA
-          git push -f origin refs/tags/latest
 
-          $existingVersionTag = git ls-remote --tags origin "refs/tags/v$version"
-          if ([string]::IsNullOrWhiteSpace($existingVersionTag)) {
-            git tag "v$version" $env:GITHUB_SHA
-            git push origin "refs/tags/v$version"
-          }
-
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $version = "${{ steps.meta.outputs.version }}"
+          $shortSha = "${{ steps.meta.outputs.short_sha }}"
+          $shaAsset = "${{ steps.meta.outputs.sha_asset }}"
           $commitMsg = (git log -1 --pretty=%s).Trim()
-          $notes = "Bản build tự động mới nhất từ ``main`` (``$shortSha``): $commitMsg"
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          git tag -f latest $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Failed to tag latest." }
+          git push -f origin refs/tags/latest
+          if ($LASTEXITCODE -ne 0) { throw "Failed to push latest tag." }
+
+          $notes = "Bản build tự động mới nhất từ ``main`` (``$shortSha``): $commitMsg"
           [System.IO.File]::WriteAllText("$PWD\dist\release_notes.md", $notes, $utf8NoBom)
 
           gh release view latest *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload latest dist/ObyG-Setup.exe --clobber
+            # 1. Upload immutable SHA-stamped installer first so manifest cutover never hits a SHA-256 race
+            gh release upload latest "dist/$shaAsset" --clobber
             if ($LASTEXITCODE -ne 0) {
-              throw "Failed to upload ObyG-Setup.exe."
+              throw "Failed to upload $shaAsset."
             }
+            # 2. Cut over update_manifest.json atomically to the already-live SHA asset
             gh release upload latest dist/update_manifest.json --clobber
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to upload update_manifest.json."
+            }
+            # 3. Update stable ObyG-Setup.exe alias for manual downloads on GitHub
+            gh release upload latest dist/ObyG-Setup.exe --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to upload ObyG-Setup.exe."
             }
             gh release edit latest --title "ObyG Latest" --notes-file dist/release_notes.md
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to update release notes."
             }
-            gh release delete-asset latest ObyG.exe --yes *> $null
-            $global:LASTEXITCODE = 0
+
+            # 4. Keep only the 2 most recent SHA-stamped installers on 'latest'
+            $releaseJson = gh release view latest --json assets | ConvertFrom-Json
+            $shaAssets = @(
+              $releaseJson.assets |
+                Where-Object { $_.name -match '^ObyG-Setup-[0-9a-f]{7,}\.exe$' } |
+                Sort-Object -Property updatedAt -Descending
+            )
+            if ($shaAssets.Count -gt 2) {
+              foreach ($old in ($shaAssets | Select-Object -Skip 2)) {
+                if ($old.name -ne $shaAsset) {
+                  Write-Host "Pruning older SHA-stamped installer: $($old.name)"
+                  gh release delete-asset latest $old.name --yes
+                  if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "Could not delete old asset $($old.name)"
+                    $global:LASTEXITCODE = 0
+                  }
+                }
+              }
+            }
           } else {
-            gh release create latest dist/ObyG-Setup.exe dist/update_manifest.json --title "ObyG Latest" --notes-file dist/release_notes.md
+            gh release create latest "dist/$shaAsset" dist/ObyG-Setup.exe dist/update_manifest.json --title "ObyG Latest" --notes-file dist/release_notes.md
             if ($LASTEXITCODE -ne 0) {
               throw "Failed to create latest release."
+            }
+          }
+
+          # 5. Create an immutable vX.Y.Z tag + GitHub Release snapshot once when version advances
+          $existingVersionTag = git ls-remote --tags origin "refs/tags/v$version"
+          if ([string]::IsNullOrWhiteSpace($existingVersionTag)) {
+            git tag "v$version" $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create tag v$version." }
+            git push origin "refs/tags/v$version"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to push tag v$version." }
+
+            $verNotes = "Bản phát hành cố định ObyG ``v$version`` (commit ``$shortSha``): $commitMsg"
+            [System.IO.File]::WriteAllText("$PWD\dist\version_release_notes.md", $verNotes, $utf8NoBom)
+            gh release view "v$version" *> $null
+            if ($LASTEXITCODE -ne 0) {
+              gh release create "v$version" dist/ObyG-Setup.exe --title "ObyG v$version" --notes-file dist/version_release_notes.md
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to create immutable v$version release."
+              }
             }
           }

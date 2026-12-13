@@ -305,8 +305,11 @@ def _keep_marks(selected: list[int], text: str, guess: tuple | None, page: _Page
     def inside(i: int, share: float) -> bool:
         return guess is not None and tb._inter(rects[i], guess) >= share * _area(rects[i])
 
-    width = lambda i: rects[i][2] - rects[i][0]
-    height = lambda i: rects[i][3] - rects[i][1]
+    def width(i: int) -> float:
+        return rects[i][2] - rects[i][0]
+
+    def height(i: int) -> float:
+        return rects[i][3] - rects[i][1]
     solid = [i for i in ink if height(i) >= 0.55 * ch and width(i) >= 0.35 * ch]
     if solid:
         main = max(solid, key=lambda i: _area(rects[i]))
@@ -413,7 +416,8 @@ def _drop_outliers(selected: list[int], text: str, guess: tuple | None, page: _P
         shared = any(i in marks and set(marks) & set(inside) for _, marks in columns)  # one column with a good mark
         if agreed and not shared and tb._rect_gap(r, guess) >= 1.2 * page.ch:
             return True
-        near = lambda j: tb._rect_gap(page.rects[j], guess) <= page.ch
+        def near(j: int) -> bool:
+            return tb._rect_gap(page.rects[j], guess) <= page.ch
         if tb._rect_gap(r, guess) > 2.5 * page.ch and any(i in marks and any(near(j) for j in marks) for _, marks in columns):
             if not any(  # unless it continues a column the model placed wholly elsewhere
                 tb._rect_gap(r, page.rects[j]) <= 1.6 * page.ch
@@ -855,7 +859,9 @@ def _in_reading_order(text: str, columns: list, page: _Page) -> tuple[str, list]
         return text, columns  # horizontal writing
     order = sorted(range(len(columns)), key=lambda k: -(boxes[k][0] + boxes[k][2]))
     side_by_side = all(tb._overlap_ratio(boxes[a][1], boxes[a][3], boxes[b][1], boxes[b][3]) >= 0.5 for a, b in zip(order, order[1:]))
-    squash = lambda value: re.sub(r"\s+", "", value)
+    def squash(value: str) -> str:
+        return re.sub(r"\s+", "", value)
+
     if order == list(range(len(columns))) or not side_by_side or squash("".join(t for t, _ in columns)) != squash(text):
         return text, columns
     swapped = [columns[k] for k in order]
@@ -870,7 +876,9 @@ def _in_reading_order(text: str, columns: list, page: _Page) -> tuple[str, list]
 def _columns_in_text_order(entry_columns: list, text: str, rects: list | None = None) -> list:
     """The model sometimes lists the columns back to front although the block text is right: when every
     column is found in the text, list them in the order the text has them."""
-    squash = lambda value: re.sub(r"\s+", "", value)
+    def squash(value: str) -> str:
+        return re.sub(r"\s+", "", value)
+
     whole = squash(text)
     parts = [squash(t) for _, t in entry_columns]
     if len(parts) < 2 or any(not p or whole.count(p) != 1 for p in parts):

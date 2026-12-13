@@ -1,47 +1,51 @@
 name: CI Tests
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          enable-cache: true
-
-      - name: Set up Python 3.11 & sync dependencies
-        run: |
-          uv python install 3.11
-          uv sync
-
-      - name: Run unit tests
-        run: uv run --with pytest pytest tests -q -p no:cacheprovider
-
   frontend:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    outputs:
+      packaging_changed: ${{ steps.changes.outputs.packaging_changed }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify Python and desktop version sync
+        run: |
+          py_ver=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text("utf-8"))["project"]["version"])')
+          js_ver=$(node -p 'require("./desktop/package.json").version')
+          if [ "$py_ver" != "$js_ver" ]; then
+            echo "::error::Version mismatch: pyproject.toml ($py_ver) != desktop/package.json ($js_ver)"
+            exit 1
+          fi
+
+      - name: Detect packaging-sensitive changes on PR
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}"
+            if git diff --quiet "${{ github.event.pull_request.base.sha }}" HEAD -- \
+              pyproject.toml uv.lock ObyG.spec src/ObyG/desktop.py installer/; then
+              echo "packaging_changed=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "packaging_changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "packaging_changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
@@ -54,9 +58,115 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      - name: Typecheck, test, and build frontend
+      - name: Test, typecheck, and build frontend
         working-directory: desktop
         run: |
-          npx tsc --noEmit
           npm test
           npm run build
+
+  test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11 & sync locked dependencies
+        run: |
+          uv python install 3.11
+          uv sync --locked
+
+      - name: Run Ruff lint checks
+        run: uv run ruff check src tests
+
+      - name: Run unit tests
+        run: uv run pytest tests -q -p no:cacheprovider
+
+  package-smoke:
+    needs: [frontend, test]
+    if: github.event_name == 'pull_request' && needs.frontend.outputs.packaging_changed == 'true'
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11 & sync build dependencies
+        run: |
+          uv python install 3.11
+          uv sync --locked --extra build
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build desktop SPA
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows app directory (PyInstaller --onedir)
+        shell: pwsh
+        run: |
+          uv run pyinstaller ObyG.spec --clean --noconfirm
+          if ($LASTEXITCODE -ne 0) {
+            throw "PyInstaller failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path "$PWD\dist\ObyG\ObyG.exe")) {
+            throw "dist/ObyG/ObyG.exe not found after PyInstaller build."
+          }
+
+      - name: Smoke-test packaged ObyG.exe
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP "obyg-smoke"
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $env:OBYG_DATA_DIR = $smokeDir
+          $proc = Start-Process -FilePath "$PWD\dist\ObyG\ObyG.exe" -ArgumentList "--smoke-test" -PassThru
+          if (-not $proc.WaitForExit(20000)) {
+            $proc.Kill()
+            throw "ObyG.exe --smoke-test timed out after 20s."
+          }
+          if ($proc.ExitCode -ne 0) {
+            $errLog = Join-Path $smokeDir "smoke_error.log"
+            if (Test-Path $errLog) {
+              Write-Host "=== smoke_error.log ==="
+              Get-Content -Raw $errLog | Write-Host
+            }
+            throw "ObyG.exe --smoke-test failed with exit code $($proc.ExitCode)."
+          }
+
+      - name: Verify Inno Setup installer compilation
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y --no-progress
+            }
+          }
+          $version = (uv run python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['version'])").Trim()
+          & $iscc "/DMyAppVersion=$version" "installer\ObyG.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE."
+          }
+          if (-not (Test-Path "$PWD\dist\ObyG-Setup.exe")) {
+            throw "dist/ObyG-Setup.exe not found after Inno Setup build."
+          }

@@ -12,6 +12,7 @@ import threading
 from typing import Any
 
 from ObyG.core.config import normalize_box_2d
+from ObyG.core.image_utils import load_rgb_image
 
 INK_THRESHOLD = 128        # gray value below which a pixel counts as ink
 CLUTTER_MAX = 0.18         # max ink density around a component (excluding itself) for it to count as a character
@@ -97,7 +98,7 @@ def _point_rect_dist(px: float, py: float, r: tuple[float, float, float, float])
 
 def find_text_clusters(gray: Any) -> tuple[list[_Cluster], Any, float, list[int]]:
     """Return (clusters, component stats, typical character size, small punctuation-like marks)."""
-    _ensure_cv2_np()
+    cv2, np = _ensure_cv2_np()
     H, W = gray.shape
     ref = float(min(H, 1.45 * W))  # page-height scale that also works for long webtoon strips
     ink = (gray < INK_THRESHOLD).astype(np.uint8)
@@ -194,6 +195,7 @@ def _absorb_marks(
     """Extend a block along its text direction over trailing small marks (…, 、, 。) lined up with it."""
     if not marks:
         return box
+    _, np = _ensure_cv2_np()
     m = stats[marks]
     mx1, my1 = m[:, 0].astype(float), m[:, 1].astype(float)
     mx2, my2 = mx1 + m[:, 2], my1 + m[:, 3]
@@ -242,9 +244,6 @@ def _capacity(box: tuple[float, float, float, float], ch: float) -> float:
     w, h = max(1.0, box[2] - box[0]), max(1.0, box[3] - box[1])
     along, across = max(w, h), min(w, h)
     return (along / ch) * max(1.0, across / (1.25 * ch))
-
-
-from ObyG.core.image_utils import load_rgb_image
 
 
 def refine_boxes_on_gray(gray: Any, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -411,7 +410,8 @@ def refine_boxes_on_gray(gray: Any, items: list[dict[str, Any]]) -> list[dict[st
 
 def load_gray(image_path: Any) -> Any:
     """Load an image as a grayscale uint8 array (EXIF-rotated), downscaled if it is enormous."""
-    if not ink_refine_available():
+    _, np = _ensure_cv2_np()
+    if np is None or not ink_refine_available():
         return None
     from PIL import Image
 

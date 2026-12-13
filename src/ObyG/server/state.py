@@ -14,16 +14,13 @@ from typing import Any, Callable
 
 from PIL import Image, ImageOps
 
-from ObyG.core.api_errors import PER_KEY_FATAL_KINDS, classify_api_error
+from ObyG.core.api_errors import PER_KEY_FATAL_KINDS
 from ObyG.core.batch_runner import OcrBatchRunner, PageResult, ProgressSnapshot, format_progress_status
 from ObyG.core.config import (
     AppConfig,
     CHECKPOINTS_DIR,
     CONFIG_FILE,
-    DEFAULT_MAX_RETRY_DELAY_SEC,
-    DEFAULT_REQUEST_DELAY_SEC,
     MAX_LOG_LINES,
-    MAX_PAGE_RETRIES,
     RuntimeBatchConfig,
     apply_config_patch,
     build_checkpoint_path,
@@ -36,19 +33,9 @@ from ObyG.core.config import (
     load_checkpoint,
     load_checkpoint_summary,
     load_config,
-    mask_api_key,
-    normalize_api_mode,
     normalize_bilingual_export_mode,
-    normalize_edit_split_ratio,
-    normalize_editor_font_px,
-    normalize_editor_text_size,
     normalize_honorifics_mode,
-    normalize_num_threads,
     normalize_ocr_api_keys,
-    normalize_prompt_mode,
-    normalize_theme,
-    normalize_translation_mode,
-    normalize_translation_view_mode,
     save_checkpoint,
     save_config,
     write_text_atomic,
@@ -68,7 +55,7 @@ from ObyG.core.export import (
     format_chapter_interleaved_export_text,
     has_any_translation,
 )
-from ObyG.core.furigana import PageRuby, parse_segments, strip_ruby
+from ObyG.core.furigana import PageRuby, strip_ruby
 from ObyG.core.gemini_client import (
     DEFAULT_FALLBACK_MODELS,
     FatalOcrError,
@@ -77,7 +64,6 @@ from ObyG.core.gemini_client import (
     build_thinking_config_kwargs,
     create_genai_client,
     fetch_available_models,
-    format_friendly_api_error,
     is_fatal_api_error,
     probe_api_key,
 )
@@ -91,7 +77,7 @@ from ObyG.core.image_utils import (
     prepare_image_bytes,
     render_boxes_overlay,
 )
-from ObyG.core.key_pool import AllKeysExhaustedError, ApiKeyPool, check_api_keys_health, promote_healthy_primary
+from ObyG.core.key_pool import ApiKeyPool, check_api_keys_health, promote_healthy_primary
 from ObyG.core.prompts import (
     REGION_RUBY_PROMPT,
     build_multi_region_crop_prompt,

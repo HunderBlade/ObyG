@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ObyG.core import set_of_mark as som  # noqa: E402
 from ObyG.core import text_boxes  # noqa: E402
 from ObyG.core.batch_runner import OcrBatchRunner  # noqa: E402
-from ObyG.core.config import AppConfig, RuntimeBatchConfig, load_config, save_config  # noqa: E402
-from test_text_boxes import H, W, blank, covers, draw_column, px, to_box_2d  # noqa: E402
+from ObyG.core.config import RuntimeBatchConfig  # noqa: E402
+from test_text_boxes import blank, covers, draw_column, px, to_box_2d  # noqa: E402
 
 
 def answer(*entries) -> str:

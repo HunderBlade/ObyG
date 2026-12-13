@@ -92,8 +92,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 6)
-            out_1 = root / "out_1.txt"
-            out_2 = root / "out_2.txt"
 
             def uniform_ocr(path: Path, cfg: RuntimeBatchConfig) -> list[dict]:
                 time.sleep(0.08)
@@ -158,7 +156,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 3)
-            out_file = root / "chapter_ocr.txt"
             logs: list[str] = []
             completed: dict[int, object] = {}
             attempts_seen: dict[str, int] = {}
@@ -216,7 +213,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 14)
-            out_file = root / "chapter_ocr.txt"
             seen_configs: list[tuple[str, str, str, int]] = []
             seen_pages: list[str] = []
             first_two_done = threading.Event()
@@ -274,7 +270,6 @@ class TestOcrBatchRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             images = self._make_images(root, 6)
-            out_file = root / "chapter_ocr.txt"
             progress_ratios: list[float] = []
             logs: list[str] = []
 
