@@ -422,7 +422,7 @@ export default function App() {
               fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               showViInToggle={showViInToggle}
-              rubyVisible={Boolean(snapshot.config.export_furigana ?? rubyVisible)}
+              rubyVisible={rubyVisible}
               editSync={editSync}
               onEditSyncChange={setEditSync}
               flushRef={flushEditRef}
@@ -467,11 +467,7 @@ export default function App() {
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               isTranslating={snapshot.is_translating}
               onCancelTranslate={() => void api.cancelTranslation()}
-              onToggleRuby={() => {
-                const next = !Boolean(snapshot.config.export_furigana ?? rubyVisible);
-                setRubyVisible(next);
-                void updateConfig({ export_furigana: next });
-              }}
+              onToggleRuby={() => setRubyVisible((v) => !v)}
               onChangeFontPx={(px) => updateConfig({ editor_font_px: px })}
               onChangeViewMode={(mode) => updateConfig({ translation_view_mode: mode })}
               onToggleLanguage={() => setShowViInToggle((v) => !v)}

@@ -271,6 +271,7 @@ export function EditToolbar({
                 background: rubyVisible ? "var(--accent)" : "var(--bg-input)",
                 color: rubyVisible ? "var(--on-accent)" : "var(--text-main)",
               }}
+              title="Hiện/ẩn furigana khi xem trong Edit Mode (không ảnh hưởng file xuất)"
             >
               ふりがな
             </button>
