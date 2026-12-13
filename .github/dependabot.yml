@@ -24,7 +24,17 @@ updates:
     schedule:
       interval: "weekly"
     groups:
+      vite-toolchain:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+          - "vitest"
+          - "@tailwindcss/vite"
       frontend-dependencies:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
