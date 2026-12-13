@@ -40,6 +40,7 @@ from ObyG.workspace.config import (
     AppConfig,
     RuntimeBatchConfig,
     apply_config_patch,
+    build_ocr_key_pool,
     load_config,
     normalize_ocr_api_keys,
     save_config,
@@ -396,6 +397,14 @@ class ServerAppState:
         thinking_override: str | None = None,
     ) -> RuntimeBatchConfig:
         return self._ocr.build_runtime_config(model_override=model_override, thinking_override=thinking_override)
+
+    def build_key_pool(self) -> ApiKeyPool:
+        """Build an ApiKeyPool from the current config (caller holds _lock or reads atomically)."""
+        return ApiKeyPool(
+            build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys),
+            overrides=self._config.rpm_overrides,
+            api_mode=self._config.api_mode,
+        )
 
     def _build_edit_items_from_parsed(self, parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
         return self._ocr.build_edit_items_from_parsed(parsed_items, image_path=image_path)

@@ -181,7 +181,7 @@ class OcrBatchRunner:
         if key_pool is not None:
             self._key_pool: ApiKeyPool | None = key_pool
         elif rate_limiter is None and len(self._config.all_ocr_keys) > 1:
-            self._key_pool = ApiKeyPool(self._config.all_ocr_keys)
+            self._key_pool = ApiKeyPool(self._config.all_ocr_keys, api_mode=self._config.api_mode)
         else:
             self._key_pool = None
 
@@ -373,6 +373,7 @@ class OcrBatchRunner:
         validated = self._validate_config(new_config)
         if self._key_pool is not None:
             self._key_pool.update_keys(validated.all_ocr_keys)
+            self._key_pool.set_api_mode(validated.api_mode)
         with self._lock:
             if self._paused_at is not None:
                 self._paused_total += max(0.0, time.time() - self._paused_at)

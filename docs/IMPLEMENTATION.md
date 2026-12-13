@@ -56,12 +56,12 @@ ObyG/
 │   ├── FLOWS.md
 │   └── IMPLEMENTATION.md
 ├── packaging/
-│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.0)
+│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.1)
 │   └── ObyG.spec                      # PyInstaller (--onedir, nhúng desktop/dist)
 ├── src/ObyG/
 │   ├── __init__.py
 │   ├── __main__.py                    # Entrypoint -> ObyG.desktop:main
-│   ├── build_info.py                  # APP_VERSION="0.5.0", BUILD_SHA="dev"
+│   ├── build_info.py                  # APP_VERSION="0.5.1", BUILD_SHA="dev"
 │   ├── desktop.py                     # Edge WebView2 + JsBridge + close guard
 │   ├── ocr/
 │   │   ├── __init__.py
@@ -142,7 +142,6 @@ ObyG/
   - `SetupPanel.tsx` đếm `{config.ocr_api_keys.length || (config.api_key ? 1 : 0)} Keys`, thiếu 1 khi có cả key chính lẫn key phụ.
   - `ApiKeysModal.tsx` cập nhật `setList(res.reordered_keys)` nhưng chưa sắp lại mảng `health` tương ứng.
 - **Lệch `thinking_level` (`"off"` vs `"none"` / `"xhigh"`)**: `SetupPanel.tsx`, `TranslateModal.tsx` và `server/state.py` cho chọn `"off"`, trong khi `workspace/config.py:normalize_thinking_level()` chỉ nhận `("minimal", "low", "medium", "high", "xhigh")` và `THINKING_UNSUPPORTED_LABEL = "none"`.
-- **Lệch số luồng OCR**: `SetupPanel.tsx` cho chọn `10` và `12` luồng, nhưng `workspace/config.py` giới hạn `MAX_THREADS = 8`.
 - **Thiếu UI chọn `api_mode`**: Backend hỗ trợ `Google AI Studio` và `Vertex AI Express`, nhưng frontend chưa có control chỉnh `AppConfig.api_mode`.
 - **Bug trong `apply_config_patch()` và `load_checkpoint_summary()`**:
   - Khi patch `api_key=""` lúc `ocr_api_keys` còn phần tử, `apply_config_patch()` gán cùng `keys[0]` vào cả `api_key` và `ocr_api_keys[0]` trong bộ nhớ.

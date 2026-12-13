@@ -8,13 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 from ObyG.editor.export import has_any_translation
 from ObyG.infra.gemini_client import create_genai_client
-from ObyG.infra.key_pool import ApiKeyPool
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.translation.translator import TRANSLATION_CONTEXT_TAIL_LINES, translate_chapter
 from ObyG.workspace.config import (
     SOURCE_LANG_VI,
     apply_config_patch,
-    build_ocr_key_pool,
     normalize_honorifics_mode,
     normalize_source_language,
     save_config,
@@ -98,7 +96,7 @@ class TranslationService:
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_translation()
-            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            key_pool = s.build_key_pool()
             s._active_key_pool = key_pool
             source_lang = normalize_source_language(s._config.source_language)
             hon = normalize_honorifics_mode(honorifics_mode or s._config.translation_honorifics)
@@ -251,7 +249,7 @@ class TranslationService:
                     if s._config.translation_context_enabled
                     else ""
                 )
-            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            key_pool = s.build_key_pool()
             context_tail = _collect_region_context_tail(s.ocr_results, page_index)
 
         from google import genai
