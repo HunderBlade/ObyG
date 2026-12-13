@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="icon.png" alt="ObyG" width="72" />
+  <img src="desktop/public/icon.png" alt="ObyG" width="72" />
 </p>
 
 # ObyG
