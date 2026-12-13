@@ -208,6 +208,61 @@ def _set_windows_app_id() -> None:
         pass
 
 
+def _apply_hidpi_window_icon(window: webview.Window, icon_path: str | None) -> list[int]:
+    """Set explicit HiDPI ICON_BIG (256px) and ICON_SMALL (32px) via Win32 WM_SETICON."""
+    if not sys.platform.startswith("win") or not icon_path:
+        return []
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        u32.LoadImageW.restype = ctypes.c_void_p
+        u32.FindWindowW.restype = ctypes.c_void_p
+        u32.SendMessageW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+        ]
+        u32.SendMessageW.restype = ctypes.c_ssize_t
+        u32.DestroyIcon.argtypes = [ctypes.c_void_p]
+
+        hwnd = 0
+        native = getattr(window, "native", None)
+        handle = getattr(native, "Handle", None) if native is not None else None
+        if handle is not None:
+            hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
+        if not hwnd:
+            hwnd = int(u32.FindWindowW(None, window.title) or 0)
+        if not hwnd:
+            return []
+
+        created: list[int] = []
+        for icon_slot, size in ((1, 256), (0, 32)):
+            hicon = u32.LoadImageW(None, icon_path, 1, size, size, 0x10)
+            if hicon:
+                u32.SendMessageW(hwnd, 0x0080, icon_slot, hicon)
+                created.append(int(hicon))
+        return created
+    except Exception:
+        return []
+
+
+def _destroy_window_icons(handles: list[int]) -> None:
+    if not sys.platform.startswith("win") or not handles:
+        return
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        u32.DestroyIcon.argtypes = [ctypes.c_void_p]
+        for h in handles:
+            if h:
+                u32.DestroyIcon(h)
+    except Exception:
+        pass
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
@@ -270,13 +325,21 @@ def main() -> None:
         server.stop()
         return True
 
+    icon_path = _resolve_window_icon()
+    icon_handles: list[int] = []
+
+    def _on_shown() -> None:
+        icon_handles.extend(_apply_hidpi_window_icon(window, icon_path))
+
+    window.events.shown += _on_shown
     window.events.loaded += _on_loaded
     window.events.closing += _on_closing
 
     gui_backend = "edgechromium" if sys.platform.startswith("win") else None
     try:
-        webview.start(gui=gui_backend, debug=False, icon=_resolve_window_icon())
+        webview.start(gui=gui_backend, debug=False, icon=icon_path)
     finally:
+        _destroy_window_icons(icon_handles)
         server.stop()
 
 
