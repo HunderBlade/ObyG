@@ -210,6 +210,8 @@ export function ImageViewer({
 
   const hasFiles = files.length > 0;
   const zoomPct = Math.round(zoom * 100);
+  const currentHasImage = hasFiles && files[currentIndex]?.has_image !== false;
+  const noImageTitle = "Không có ảnh gốc (chế độ chỉ văn bản)";
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -221,53 +223,41 @@ export function ImageViewer({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            disabled={!hasFiles || files[currentIndex]?.has_image === false}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("manual");
               setZoom((z) => Math.max(0.1, z - 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={
-              files[currentIndex]?.has_image === false
-                ? "Không có ảnh gốc (chế độ chỉ văn bản)"
-                : "Thu nhỏ"
-            }
+            title={currentHasImage ? "Thu nhỏ" : noImageTitle}
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <span className="text-xs font-medium w-11 text-center">{zoomPct}%</span>
           <button
             type="button"
-            disabled={!hasFiles || files[currentIndex]?.has_image === false}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("manual");
               setZoom((z) => Math.min(5.0, z + 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={
-              files[currentIndex]?.has_image === false
-                ? "Không có ảnh gốc (chế độ chỉ văn bản)"
-                : "Phóng to"
-            }
+            title={currentHasImage ? "Phóng to" : noImageTitle}
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!hasFiles || files[currentIndex]?.has_image === false}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("fit");
               fitZoom();
             }}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={
-              files[currentIndex]?.has_image === false
-                ? "Không có ảnh gốc (chế độ chỉ văn bản)"
-                : "Vừa khung"
-            }
+            title={currentHasImage ? "Vừa khung" : noImageTitle}
           >
             <Maximize2 className="w-3 h-3" /> Fit
           </button>
@@ -276,7 +266,7 @@ export function ImageViewer({
             <>
               <button
                 type="button"
-                disabled={files[currentIndex]?.has_image === false}
+                disabled={!currentHasImage}
                 onClick={onToggleBoxOverlay}
                 className="ml-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer flex items-center gap-1 disabled:opacity-40"
                 style={{
@@ -284,18 +274,14 @@ export function ImageViewer({
                   background: showBoxOverlay ? "var(--accent)" : "var(--bg-input)",
                   color: showBoxOverlay ? "var(--on-accent)" : "var(--text-main)",
                 }}
-                title={
-                  files[currentIndex]?.has_image === false
-                    ? "Không có ảnh gốc (chế độ chỉ văn bản)"
-                    : "Hiện/ẩn khung box"
-                }
+                title={currentHasImage ? "Hiện/ẩn khung box" : noImageTitle}
               >
                 {showBoxOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                 Box
               </button>
               <button
                 type="button"
-                disabled={!hasFiles || files[currentIndex]?.has_image === false || isBusy}
+                disabled={!currentHasImage || isBusy}
                 onClick={() => {
                   setTool((t) =>
                     t.mode === "crop"
@@ -309,11 +295,7 @@ export function ImageViewer({
                   background: cropMode ? "var(--row-selected)" : "var(--bg-input)",
                   color: cropMode ? "var(--accent)" : "var(--text-main)",
                 }}
-                title={
-                  files[currentIndex]?.has_image === false
-                    ? "Không có ảnh gốc (chế độ chỉ văn bản)"
-                    : "Khoanh vùng Re-OCR"
-                }
+                title={currentHasImage ? "Khoanh vùng Re-OCR" : noImageTitle}
               >
                 <Crop className="w-3 h-3" /> Khoanh vùng
               </button>

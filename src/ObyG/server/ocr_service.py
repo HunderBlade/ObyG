@@ -52,6 +52,7 @@ from ObyG.workspace.checkpoints import (
     load_checkpoint_summary,
 )
 from ObyG.workspace.config import (
+    CHECKPOINT_STORAGE_OCR_FOLDER,
     SOURCE_LANG_JP,
     RuntimeBatchConfig,
     resolve_request_delay_sec,
@@ -277,7 +278,7 @@ class OcrService:
             s.active_checkpoint_file = cp_file
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = root_dir
-            if s._config.checkpoint_storage_mode == "ocr_folder":
+            if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
                 s._register_external_checkpoint(cp_file)
             s._pending_chapter_name = preserved_chapter_name
             s.ocr_results.clear()

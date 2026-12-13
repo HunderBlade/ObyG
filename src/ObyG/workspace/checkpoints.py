@@ -522,6 +522,20 @@ def _file_sort_key(cp_file: Path, updated_at: str) -> tuple[str, float]:
     return (updated_at, mtime)
 
 
+def is_app_copy_newer(
+    ext_file: Path,
+    ext_updated_at: str,
+    app_file: Path,
+    app_updated_at: str,
+) -> bool:
+    """Return True if the app checkpoint copy is strictly newer than the OCR-folder copy."""
+    ext_key = _file_sort_key(ext_file, ext_updated_at)
+    app_key = _file_sort_key(app_file, app_updated_at)
+    return app_key[0] > ext_key[0] or (
+        app_key[0] == ext_key[0] and (app_key[1] - ext_key[1]) >= 1.0
+    )
+
+
 def list_saved_checkpoints(
     checkpoints_dir: Path,
     external_registry_file: Path | None = None,
@@ -558,38 +572,30 @@ def list_saved_checkpoints(
                     break
 
             if paired_app is not None:
-                ext_key = _file_sort_key(ext_summary.checkpoint_file, ext_summary.updated_at)
-                app_key = _file_sort_key(paired_app.checkpoint_file, paired_app.updated_at)
-                app_is_newer = (
-                    app_key[0] > ext_key[0]
-                    or (app_key[0] == ext_key[0] and (app_key[1] - ext_key[1]) >= 1.0)
+                app_is_newer = is_app_copy_newer(
+                    ext_summary.checkpoint_file,
+                    ext_summary.updated_at,
+                    paired_app.checkpoint_file,
+                    paired_app.updated_at,
                 )
-                if app_is_newer:
-                    chosen = CheckpointSummary(
-                        checkpoint_file=paired_app.checkpoint_file,
-                        chapter_name=paired_app.chapter_name,
-                        source_dir=paired_app.source_dir,
-                        page_count=paired_app.page_count,
-                        updated_at=paired_app.updated_at,
-                        has_translation=paired_app.has_translation,
-                        exported_paths=paired_app.exported_paths,
-                        source_exists=paired_app.source_exists,
-                        storage_kind="ocr_folder_with_backup",
-                        backup_file=ext_summary.checkpoint_file.resolve(),
-                    )
-                else:
-                    chosen = CheckpointSummary(
-                        checkpoint_file=ext_summary.checkpoint_file.resolve(),
-                        chapter_name=ext_summary.chapter_name,
-                        source_dir=ext_summary.source_dir,
-                        page_count=ext_summary.page_count,
-                        updated_at=ext_summary.updated_at,
-                        has_translation=ext_summary.has_translation,
-                        exported_paths=ext_summary.exported_paths,
-                        source_exists=ext_summary.source_exists,
-                        storage_kind="ocr_folder_with_backup",
-                        backup_file=paired_app.checkpoint_file.resolve(),
-                    )
+                primary_item = paired_app if app_is_newer else ext_summary
+                secondary_file = (
+                    ext_summary.checkpoint_file.resolve()
+                    if app_is_newer
+                    else paired_app.checkpoint_file.resolve()
+                )
+                chosen = CheckpointSummary(
+                    checkpoint_file=primary_item.checkpoint_file.resolve(),
+                    chapter_name=primary_item.chapter_name,
+                    source_dir=primary_item.source_dir,
+                    page_count=primary_item.page_count,
+                    updated_at=primary_item.updated_at,
+                    has_translation=primary_item.has_translation,
+                    exported_paths=primary_item.exported_paths,
+                    source_exists=primary_item.source_exists,
+                    storage_kind="ocr_folder_with_backup",
+                    backup_file=secondary_file,
+                )
                 sort_k = _file_sort_key(chosen.checkpoint_file, chosen.updated_at)
                 entries.append((sort_k[0], sort_k[1], chosen))
             else:
@@ -659,9 +665,7 @@ def resolve_chapter_checkpoint(
     app_sum = load_checkpoint_summary(app_cp)
 
     if folder_sum is not None and app_sum is not None:
-        f_key = _file_sort_key(folder_cp, folder_sum.updated_at)
-        a_key = _file_sort_key(app_cp, app_sum.updated_at)
-        if a_key[0] > f_key[0] or (a_key[0] == f_key[0] and (a_key[1] - f_key[1]) >= 1.0):
+        if is_app_copy_newer(folder_cp, folder_sum.updated_at, app_cp, app_sum.updated_at):
             return app_cp, folder_cp
         return folder_cp, app_cp
     if folder_sum is not None:

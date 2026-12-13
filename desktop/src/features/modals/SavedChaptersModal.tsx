@@ -235,9 +235,9 @@ export function SavedChaptersModal({
                   ? { background: "var(--accent)", color: "var(--on-accent)" }
                   : { color: "var(--text-muted)" }
               }
-              title="Lưu obyg_checkpoint.json tại thư mục OCR và tự động lưu thêm 1 bản backup trong ứng dụng"
+              title="Lưu obyg_checkpoint.json tại thư mục OCR và tự động lưu thêm bản sao dự phòng trong ứng dụng"
             >
-              Thư mục OCR (+ Backup)
+              Thư mục OCR (+ Dự phòng)
             </button>
           </div>
         </div>
@@ -381,10 +381,10 @@ export function SavedChaptersModal({
                           }}
                         >
                           {s.storage_kind === "ocr_folder_with_backup"
-                            ? "Thư mục OCR + Backup"
+                            ? "Thư mục OCR + Dự phòng"
                             : s.storage_kind === "ocr_folder"
                             ? "Thư mục OCR"
-                            : "App"}
+                            : "Trong ứng dụng"}
                         </span>
                       </div>
                     )}

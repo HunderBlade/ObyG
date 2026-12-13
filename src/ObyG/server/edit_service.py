@@ -16,7 +16,11 @@ from ObyG.editor.export import (
     has_any_translation,
 )
 from ObyG.editor.state import EditPageHistory, EditSnapshot, renumber_edit_items
-from ObyG.editor.txt_import import parse_exported_txt, sync_checkpoint_with_txt
+from ObyG.editor.txt_import import (
+    _find_bilingual_pair_files,
+    parse_exported_txt,
+    sync_checkpoint_with_txt,
+)
 from ObyG.infra.image_utils import (
     build_page_checkpoint_keys,
     collect_image_files,
@@ -31,6 +35,7 @@ from ObyG.workspace.checkpoints import (
     clear_all_checkpoints,
     clear_checkpoint,
     find_portable_checkpoint_for_txt,
+    is_app_copy_newer,
     list_saved_checkpoints,
     load_checkpoint,
     load_checkpoint_summary,
@@ -342,20 +347,22 @@ class EditService:
     def rename_checkpoint(self, checkpoint_path: str, new_name: str) -> dict[str, Any]:
         s = self._state
         with s._lock:
+            cp_file = Path(checkpoint_path).resolve()
+            is_in_app = cp_file.is_relative_to(s._checkpoints_dir.resolve())
             summaries = list_saved_checkpoints(
                 s._checkpoints_dir,
                 external_registry_file=s._external_registry_file,
             )
-            cp_resolved = str(Path(checkpoint_path).resolve())
-            backup_target: Path | None = None
-            for item in summaries:
-                if str(item.checkpoint_file.resolve()) == cp_resolved:
-                    backup_target = item.backup_file
-                    break
+            matched = next(
+                (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
+                None,
+            )
+            if not is_in_app and matched is None:
+                raise ValueError("Đường dẫn checkpoint không hợp lệ.")
             updated = rename_checkpoint(
-                Path(checkpoint_path),
+                cp_file,
                 new_name,
-                backup_file=backup_target,
+                backup_file=matched.backup_file if matched is not None else None,
             )
             return self._serialize_checkpoint_summary(updated)
 
@@ -373,9 +380,8 @@ class EditService:
         has_images: list[bool] = []
         resolved_root: Path | None = None
 
-        # 1. Prefer images in current portable folder when external checkpoint
-        is_external = cp_file is not None and not cp_file.resolve().is_relative_to(s._checkpoints_dir.resolve())
-        if is_external and work_dir.is_dir():
+        # 1. Prefer images in current working folder (supports copied/moved folders)
+        if work_dir.is_dir():
             cand = collect_image_files([str(work_dir)])
             if cand:
                 files = cand
@@ -455,12 +461,17 @@ class EditService:
             cand_backup = build_checkpoint_path(s._checkpoints_dir, work_dir)
             if cand_backup.exists() or s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
                 backup_file = cand_backup
-            # If paired app backup is strictly newer, load the newer copy
+            # If paired app copy is newer (by updated_at or mtime), load the newer copy
             if cand_backup.exists():
                 backup_sum = load_checkpoint_summary(cand_backup)
                 primary_sum = load_checkpoint_summary(cp_file)
                 if backup_sum is not None and primary_sum is not None:
-                    if backup_sum.updated_at > primary_sum.updated_at:
+                    if is_app_copy_newer(
+                        cp_file,
+                        primary_sum.updated_at,
+                        cand_backup,
+                        backup_sum.updated_at,
+                    ):
                         cp = load_checkpoint(cand_backup)
 
         return self._load_checkpoint_into_state(
@@ -471,6 +482,16 @@ class EditService:
             status_message="Đã mở lại Edit Mode ({count} trang)",
         )
 
+    def _parse_txt_with_config(self, target: Path):
+        cfg = self._state._config
+        return parse_exported_txt(
+            target,
+            jp_prefix=cfg.export_jp_prefix,
+            vi_prefix=cfg.export_vi_prefix,
+            pair_separator=cfg.export_pair_separator,
+            include_line_numbers=bool(cfg.export_include_line_numbers),
+        )
+
     def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
         s = self._state
         target = Path(txt_path)
@@ -479,28 +500,24 @@ class EditService:
         if not target.is_file():
             raise ValueError("Không tìm thấy file .txt đã chọn.")
 
-        cfg = s._config
         cp_file = find_portable_checkpoint_for_txt(s._checkpoints_dir, target)
         if cp_file is not None and cp_file.is_file():
             cp = load_checkpoint(cp_file)
             if cp.pages:
                 is_external = not cp_file.resolve().is_relative_to(s._checkpoints_dir.resolve())
-                work_dir = cp_file.parent if is_external else target.parent
+                work_dir = target.parent if target.parent.is_dir() else cp_file.parent
                 backup_file = build_checkpoint_path(s._checkpoints_dir, work_dir) if is_external else None
+                pair = _find_bilingual_pair_files(target)
+                txt_candidates = list(pair) if pair is not None else [target]
                 try:
-                    txt_newer = target.stat().st_mtime > cp_file.stat().st_mtime + 1.0
+                    max_txt_mtime = max(p.stat().st_mtime for p in txt_candidates if p.exists())
+                    txt_newer = max_txt_mtime > cp_file.stat().st_mtime + 1.0
                 except OSError:
                     txt_newer = False
                 warnings: list[str] = []
                 if txt_newer:
                     try:
-                        parsed = parse_exported_txt(
-                            target,
-                            jp_prefix=cfg.export_jp_prefix,
-                            vi_prefix=cfg.export_vi_prefix,
-                            pair_separator=cfg.export_pair_separator,
-                            include_line_numbers=bool(cfg.export_include_line_numbers),
-                        )
+                        parsed = self._parse_txt_with_config(target)
                         merged_pages, warnings = sync_checkpoint_with_txt(cp, parsed)
                         cp = BatchCheckpoint(
                             version=cp.version,
@@ -522,18 +539,17 @@ class EditService:
                     backup_file=backup_file,
                     status_message="Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)",
                 )
-                for w in warnings:
-                    s.log(f"⚠️ {w}")
+                if warnings:
+                    for w in warnings:
+                        s.log(f"⚠️ {w}")
+                    with s._lock:
+                        s.status_text = f"Đã mở lại ({len(s.ocr_results)} trang) — {warnings[0]}"
+                    snap = s.get_snapshot()
+                    s.publish("state", snap)
                 return snap
 
-        # No checkpoint found: reconstruct directly from .txt
-        parsed = parse_exported_txt(
-            target,
-            jp_prefix=cfg.export_jp_prefix,
-            vi_prefix=cfg.export_vi_prefix,
-            pair_separator=cfg.export_pair_separator,
-            include_line_numbers=bool(cfg.export_include_line_numbers),
-        )
+        # No checkpoint found: reconstruct directly from .txt and persist
+        parsed = self._parse_txt_with_config(target)
         new_cp = BatchCheckpoint(
             pages=parsed.pages,
             source_dir=str(target.parent),
@@ -542,13 +558,15 @@ class EditService:
             has_translation=parsed.has_translation,
         )
         new_cp_file, new_backup = s._compute_storage_paths(target.parent)
-        return self._load_checkpoint_into_state(
+        snap = self._load_checkpoint_into_state(
             new_cp,
             work_dir=target.parent,
             cp_file=new_cp_file,
             backup_file=new_backup,
-            status_message="Đã dựng Edit Mode từ file .txt ({count} trang)",
+            status_message="Đã dựng Chương đã lưu từ file .txt ({count} trang)",
         )
+        self.persist_checkpoint()
+        return snap
 
     def attach_image_folder(self, folder_path: str) -> dict[str, Any]:
         s = self._state
