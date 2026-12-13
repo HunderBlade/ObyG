@@ -155,6 +155,11 @@ SLEEP_SLICE_SEC = 0.25
 MAX_RECOMMENDED_BATCH_SIZE = 200
 MAX_LOG_LINES = 500
 CHECKPOINT_VERSION = 1
+CHECKPOINT_STORAGE_APP = "app"
+CHECKPOINT_STORAGE_OCR_FOLDER = "ocr_folder"
+CHECKPOINT_STORAGE_MODES = (CHECKPOINT_STORAGE_APP, CHECKPOINT_STORAGE_OCR_FOLDER)
+DEFAULT_CHECKPOINT_STORAGE_MODE = CHECKPOINT_STORAGE_APP
+FOLDER_CHECKPOINT_FILENAME = "obyg_checkpoint.json"
 MAX_503_RETRIES = 5
 DEFAULT_RATE_PAUSE_SEC = 60.0
 RATE_WINDOW_SEC = 60.0
@@ -229,6 +234,7 @@ class AppConfig:
     export_pair_separator: str = DEFAULT_EXPORT_PAIR_SEPARATOR
     export_include_line_numbers: bool = False
     check_update: bool = True
+    checkpoint_storage_mode: str = DEFAULT_CHECKPOINT_STORAGE_MODE
 
     def __post_init__(self) -> None:
         if (
@@ -490,6 +496,15 @@ def normalize_honorifics_mode(value: Any) -> str:
     return DEFAULT_HONORIFICS_MODE
 
 
+def normalize_checkpoint_storage_mode(value: Any) -> str:
+    """Return 'app' or 'ocr_folder', falling back to DEFAULT_CHECKPOINT_STORAGE_MODE."""
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in CHECKPOINT_STORAGE_MODES:
+            return cleaned
+    return DEFAULT_CHECKPOINT_STORAGE_MODE
+
+
 def normalize_num_threads(value: Any) -> int:
     """Return an integer thread count clamped to MIN_THREADS..MAX_THREADS."""
     if isinstance(value, bool):
@@ -700,6 +715,7 @@ def load_config(
         export_pair_separator=data.get("export_pair_separator") if isinstance(data.get("export_pair_separator"), str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         export_include_line_numbers=data.get("export_include_line_numbers") is True,
         check_update=data.get("check_update") is not False,
+        checkpoint_storage_mode=normalize_checkpoint_storage_mode(data.get("checkpoint_storage_mode")),
     )
 
 
@@ -748,6 +764,7 @@ _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "export_pair_separator": lambda v, c: _keep_text(v, c.export_pair_separator),
     "export_include_line_numbers": lambda v, c: bool(v),
     "check_update": lambda v, c: bool(v),
+    "checkpoint_storage_mode": lambda v, c: normalize_checkpoint_storage_mode(v),
 }
 
 
@@ -862,6 +879,7 @@ def save_config(
         "export_pair_separator": config.export_pair_separator if isinstance(config.export_pair_separator, str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         "export_include_line_numbers": bool(config.export_include_line_numbers),
         "check_update": bool(config.check_update),
+        "checkpoint_storage_mode": normalize_checkpoint_storage_mode(config.checkpoint_storage_mode),
     }
     try:
         write_text_atomic(config_file, json.dumps(payload, indent=2))

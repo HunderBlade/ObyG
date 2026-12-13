@@ -16,6 +16,7 @@ from ObyG.editor.export import (
     has_any_translation,
 )
 from ObyG.editor.state import EditPageHistory, EditSnapshot, renumber_edit_items
+from ObyG.editor.txt_import import parse_exported_txt, sync_checkpoint_with_txt
 from ObyG.infra.image_utils import (
     build_page_checkpoint_keys,
     collect_image_files,
@@ -24,17 +25,23 @@ from ObyG.infra.image_utils import (
 from ObyG.ocr.furigana import strip_ruby
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
+    BatchCheckpoint,
     CheckpointSummary,
     build_checkpoint_path,
     clear_all_checkpoints,
     clear_checkpoint,
-    find_checkpoint_by_exported_path,
+    find_portable_checkpoint_for_txt,
     list_saved_checkpoints,
     load_checkpoint,
+    load_checkpoint_summary,
     rename_checkpoint,
-    save_checkpoint,
+    save_checkpoint_with_backup,
 )
-from ObyG.workspace.config import normalize_bilingual_export_mode, write_text_atomic
+from ObyG.workspace.config import (
+    CHECKPOINT_STORAGE_OCR_FOLDER,
+    normalize_bilingual_export_mode,
+    write_text_atomic,
+)
 from ObyG.workspace.state import JobKind, JobSnapshot
 
 if TYPE_CHECKING:
@@ -62,6 +69,16 @@ class EditService:
         with s._lock:
             if not s.image_files:
                 raise ValueError("Chưa có ảnh để chỉnh sửa.")
+            has_results = bool(s.ocr_results)
+            can_reopen = s._can_reopen_checkpoint()
+            root_dir = common_image_root(s.image_files) if any(s.has_page_images) else None
+
+        if not has_results and can_reopen and root_dir is not None:
+            primary, _ = s._resolve_existing_checkpoint(root_dir)
+            if primary is not None:
+                return self.open_checkpoint(str(primary))
+
+        with s._lock:
             policy = resolve_translation_policy(s._config.translation_mode, s._config.prompt_mode)
             s._editor_session.current_page = s.current_img_index
             s._editor_session.histories = s.edit_histories
@@ -187,10 +204,21 @@ class EditService:
         with s._lock:
             if not s.image_files:
                 return
-            cp_file = s.active_checkpoint_file or build_checkpoint_path(
-                s._checkpoints_dir, common_image_root(s.image_files)
-            )
-            s.active_checkpoint_file = cp_file
+            has_images = any(s.has_page_images)
+            work_dir = common_image_root(s.image_files) if has_images else (s.active_work_dir or s.image_files[0].parent)
+            if s.active_checkpoint_file is not None:
+                cp_file = s.active_checkpoint_file
+                backup_file = s.active_backup_checkpoint_file
+                if backup_file is None and s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
+                    cand_backup = build_checkpoint_path(s._checkpoints_dir, work_dir)
+                    if cand_backup.resolve() != cp_file.resolve():
+                        backup_file = cand_backup
+                        s.active_backup_checkpoint_file = backup_file
+            else:
+                cp_file, backup_file = s._compute_storage_paths(work_dir)
+                s.active_checkpoint_file = cp_file
+                s.active_backup_checkpoint_file = backup_file
+
             page_keys = build_page_checkpoint_keys(s.image_files)
             pages_payload: dict[str, list[dict[str, Any]]] = {}
             for idx in sorted(s.ocr_results.keys()):
@@ -198,20 +226,22 @@ class EditService:
                     pages_payload[page_keys[idx]] = s._with_furigana(
                         idx, copy.deepcopy(s.ocr_results[idx])
                     )
-            source_dir = str(common_image_root(s.image_files))
+            source_dir = str(work_dir)
             pending_chapter_name = s._pending_chapter_name
             exported = (
                 list(s.saved_export_paths)
                 if s.saved_export_paths
                 else ([str(s.saved_output_path)] if s.saved_output_path else None)
             )
-        if save_checkpoint(
+        if save_checkpoint_with_backup(
             cp_file,
             pages_payload,
+            backup_file=backup_file,
             source_dir=source_dir,
             chapter_name=pending_chapter_name,
             exported_paths=exported,
         ):
+            s._register_external_checkpoint(cp_file)
             with s._lock:
                 if s._pending_chapter_name == pending_chapter_name:
                     s._pending_chapter_name = None
@@ -296,41 +326,86 @@ class EditService:
             "updated_at": item.updated_at,
             "has_translation": item.has_translation,
             "exported_paths": list(item.exported_paths),
+            "storage_kind": item.storage_kind,
+            "backup_file": str(item.backup_file) if item.backup_file else None,
         }
 
     def list_checkpoints(self) -> list[dict[str, Any]]:
         return [
             self._serialize_checkpoint_summary(item)
-            for item in list_saved_checkpoints(self._state._checkpoints_dir)
+            for item in list_saved_checkpoints(
+                self._state._checkpoints_dir,
+                external_registry_file=self._state._external_registry_file,
+            )
         ]
 
     def rename_checkpoint(self, checkpoint_path: str, new_name: str) -> dict[str, Any]:
-        with self._state._lock:
+        s = self._state
+        with s._lock:
+            summaries = list_saved_checkpoints(
+                s._checkpoints_dir,
+                external_registry_file=s._external_registry_file,
+            )
+            cp_resolved = str(Path(checkpoint_path).resolve())
+            backup_target: Path | None = None
+            for item in summaries:
+                if str(item.checkpoint_file.resolve()) == cp_resolved:
+                    backup_target = item.backup_file
+                    break
             updated = rename_checkpoint(
                 Path(checkpoint_path),
                 new_name,
-                checkpoints_dir=self._state._checkpoints_dir,
+                backup_file=backup_target,
             )
             return self._serialize_checkpoint_summary(updated)
 
-    def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
+    def _load_checkpoint_into_state(
+        self,
+        cp: BatchCheckpoint,
+        *,
+        work_dir: Path,
+        cp_file: Path | None,
+        backup_file: Path | None,
+        status_message: str,
+    ) -> dict[str, Any]:
         s = self._state
-        cp_dir = s._checkpoints_dir.resolve()
-        cp_file = Path(checkpoint_path).resolve()
-        if not cp_file.is_relative_to(cp_dir) or cp_file.suffix.lower() != ".json":
-            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-        cp = load_checkpoint(cp_file)
-        if not cp.pages:
-            raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
-        if not cp.source_dir or not Path(cp.source_dir).exists():
-            raise ValueError("Thư mục ảnh gốc của checkpoint không còn tồn tại.")
-        files = collect_image_files([cp.source_dir])
+        files: list[Path] = []
+        has_images: list[bool] = []
+        resolved_root: Path | None = None
+
+        # 1. Prefer images in current portable folder when external checkpoint
+        is_external = cp_file is not None and not cp_file.resolve().is_relative_to(s._checkpoints_dir.resolve())
+        if is_external and work_dir.is_dir():
+            cand = collect_image_files([str(work_dir)])
+            if cand:
+                files = cand
+                has_images = [True] * len(cand)
+                resolved_root = work_dir
+
+        # 2. Fallback to cp.source_dir if it exists and contains images
+        if not files and cp.source_dir and Path(cp.source_dir).is_dir():
+            cand = collect_image_files([cp.source_dir])
+            if cand:
+                files = cand
+                has_images = [True] * len(cand)
+                resolved_root = Path(cp.source_dir)
+
+        # 3. Text-only mode: synthesize virtual paths from checkpoint page keys
         if not files:
-            raise ValueError("Không tìm thấy ảnh trong thư mục gốc của checkpoint.")
-        page_keys = build_page_checkpoint_keys(files)
+            page_labels = list(cp.pages.keys())
+            files = [work_dir / label for label in page_labels]
+            has_images = [False] * len(files)
+
+        page_keys = build_page_checkpoint_keys(files) if all(has_images) else list(cp.pages.keys())
+        local_exported = [
+            p for p in cp.exported_paths if Path(p).parent.exists()
+        ]
+        default_export = build_default_export_path([work_dir / p.name for p in files]) if not all(has_images) else build_default_export_path(files)
+
         with s._lock:
             s._workspace.open_checkpoint()
             s.image_files = files
+            s.has_page_images = has_images
             s.current_img_index = 0
             s.ocr_results.clear()
             s.original_ocr_results.clear()
@@ -339,10 +414,17 @@ class EditService:
             s._media.clear()
             s.media_revision += 1
             s.active_checkpoint_file = cp_file
-            s.output_file = build_default_export_path(files)
-            s.folder_output_path = folder_export_path([cp.source_dir], files)
-            s.saved_output_path = Path(cp.exported_paths[0]) if cp.exported_paths else None
-            s.saved_export_paths = list(cp.exported_paths)
+            s.active_backup_checkpoint_file = backup_file
+            s.active_work_dir = resolved_root or work_dir
+            s._pending_chapter_name = cp.chapter_name or None
+            s.output_file = default_export
+            s.folder_output_path = (
+                folder_export_path([str(resolved_root)], files)
+                if resolved_root is not None
+                else default_export
+            )
+            s.saved_output_path = Path(local_exported[0]) if local_exported else None
+            s.saved_export_paths = list(local_exported)
             for idx, key in enumerate(page_keys):
                 raw_items = cp.pages.get(key) or cp.pages.get(files[idx].name)
                 if raw_items is not None:
@@ -351,26 +433,251 @@ class EditService:
                     s.original_ocr_results[idx] = copy.deepcopy(cleaned)
             s._workspace.has_ocr_results = bool(s.ocr_results)
             s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s.status_text = f"Đã mở lại Edit Mode ({len(s.ocr_results)} trang)"
+            s.status_text = status_message.format(count=len(s.ocr_results))
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
 
+    def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
+        s = self._state
+        cp_file = Path(checkpoint_path).resolve()
+        if cp_file.suffix.lower() != ".json" or not cp_file.is_file():
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        cp = load_checkpoint(cp_file)
+        if not cp.pages:
+            raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+
+        is_external = not cp_file.is_relative_to(s._checkpoints_dir.resolve())
+        work_dir = cp_file.parent if is_external else (Path(cp.source_dir) if cp.source_dir else cp_file.parent)
+        backup_file: Path | None = None
+        if is_external:
+            s._register_external_checkpoint(cp_file)
+            cand_backup = build_checkpoint_path(s._checkpoints_dir, work_dir)
+            if cand_backup.exists() or s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
+                backup_file = cand_backup
+            # If paired app backup is strictly newer, load the newer copy
+            if cand_backup.exists():
+                backup_sum = load_checkpoint_summary(cand_backup)
+                primary_sum = load_checkpoint_summary(cp_file)
+                if backup_sum is not None and primary_sum is not None:
+                    if backup_sum.updated_at > primary_sum.updated_at:
+                        cp = load_checkpoint(cand_backup)
+
+        return self._load_checkpoint_into_state(
+            cp,
+            work_dir=work_dir,
+            cp_file=cp_file,
+            backup_file=backup_file,
+            status_message="Đã mở lại Edit Mode ({count} trang)",
+        )
+
     def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
-        cp_file = find_checkpoint_by_exported_path(self._state._checkpoints_dir, txt_path)
-        if cp_file is None or not cp_file.exists():
-            raise ValueError(
-                "Không tìm thấy checkpoint local tương ứng với file .txt này. "
-                "Hãy chọn lại thư mục ảnh gốc hoặc mở từ danh sách chương đã lưu."
-            )
-        return self.open_checkpoint(str(cp_file))
+        s = self._state
+        target = Path(txt_path)
+        if target.suffix.lower() == ".json":
+            return self.open_checkpoint(str(target))
+        if not target.is_file():
+            raise ValueError("Không tìm thấy file .txt đã chọn.")
+
+        cfg = s._config
+        cp_file = find_portable_checkpoint_for_txt(s._checkpoints_dir, target)
+        if cp_file is not None and cp_file.is_file():
+            cp = load_checkpoint(cp_file)
+            if cp.pages:
+                is_external = not cp_file.resolve().is_relative_to(s._checkpoints_dir.resolve())
+                work_dir = cp_file.parent if is_external else target.parent
+                backup_file = build_checkpoint_path(s._checkpoints_dir, work_dir) if is_external else None
+                try:
+                    txt_newer = target.stat().st_mtime > cp_file.stat().st_mtime + 1.0
+                except OSError:
+                    txt_newer = False
+                warnings: list[str] = []
+                if txt_newer:
+                    try:
+                        parsed = parse_exported_txt(
+                            target,
+                            jp_prefix=cfg.export_jp_prefix,
+                            vi_prefix=cfg.export_vi_prefix,
+                            pair_separator=cfg.export_pair_separator,
+                            include_line_numbers=bool(cfg.export_include_line_numbers),
+                        )
+                        merged_pages, warnings = sync_checkpoint_with_txt(cp, parsed)
+                        cp = BatchCheckpoint(
+                            version=cp.version,
+                            pages=merged_pages,
+                            source_dir=cp.source_dir,
+                            chapter_name=cp.chapter_name,
+                            exported_paths=cp.exported_paths,
+                            updated_at=cp.updated_at,
+                            has_translation=cp.has_translation or parsed.has_translation,
+                        )
+                    except ValueError as exc:
+                        warnings.append(str(exc))
+                if is_external:
+                    s._register_external_checkpoint(cp_file)
+                snap = self._load_checkpoint_into_state(
+                    cp,
+                    work_dir=work_dir,
+                    cp_file=cp_file,
+                    backup_file=backup_file,
+                    status_message="Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)",
+                )
+                for w in warnings:
+                    s.log(f"⚠️ {w}")
+                return snap
+
+        # No checkpoint found: reconstruct directly from .txt
+        parsed = parse_exported_txt(
+            target,
+            jp_prefix=cfg.export_jp_prefix,
+            vi_prefix=cfg.export_vi_prefix,
+            pair_separator=cfg.export_pair_separator,
+            include_line_numbers=bool(cfg.export_include_line_numbers),
+        )
+        new_cp = BatchCheckpoint(
+            pages=parsed.pages,
+            source_dir=str(target.parent),
+            chapter_name=target.parent.name or target.stem,
+            exported_paths=tuple(str(p) for p in parsed.source_txt_paths),
+            has_translation=parsed.has_translation,
+        )
+        new_cp_file, new_backup = s._compute_storage_paths(target.parent)
+        return self._load_checkpoint_into_state(
+            new_cp,
+            work_dir=target.parent,
+            cp_file=new_cp_file,
+            backup_file=new_backup,
+            status_message="Đã dựng Edit Mode từ file .txt ({count} trang)",
+        )
+
+    def attach_image_folder(self, folder_path: str) -> dict[str, Any]:
+        s = self._state
+        folder = Path(folder_path)
+        if not folder.is_dir():
+            raise ValueError("Thư mục ảnh không tồn tại.")
+        new_images = collect_image_files([str(folder)])
+        if not new_images:
+            raise ValueError("Không tìm thấy ảnh hợp lệ trong thư mục đã chọn.")
+
+        new_keys = build_page_checkpoint_keys(new_images)
+        new_by_key = {k: (i, p) for i, (k, p) in enumerate(zip(new_keys, new_images))}
+        new_by_name: dict[str, tuple[int, Path]] = {}
+        for i, p in enumerate(new_images):
+            new_by_name.setdefault(p.name, (i, p))
+
+        with s._lock:
+            old_files = list(s.image_files)
+            old_keys = build_page_checkpoint_keys(old_files) if old_files else []
+            old_results = copy.deepcopy(s.ocr_results)
+            old_orig = copy.deepcopy(s.original_ocr_results)
+            old_ruby = dict(s.page_ruby)
+            old_hist = dict(s.edit_histories)
+
+            # Check if any page matches by relative key or filename
+            matched_indices: dict[int, int] = {}
+            used_new: set[int] = set()
+            for old_idx, old_k in enumerate(old_keys):
+                hit = new_by_key.get(old_k) or new_by_name.get(old_files[old_idx].name)
+                if hit is not None and hit[0] not in used_new:
+                    matched_indices[old_idx] = hit[0]
+                    used_new.add(hit[0])
+
+            if not matched_indices and len(new_images) == len(old_files):
+                for idx in range(len(old_files)):
+                    matched_indices[idx] = idx
+                    used_new.add(idx)
+
+            final_files: list[Path] = []
+            final_has_img: list[bool] = []
+            final_results: dict[int, list[dict[str, Any]]] = {}
+            final_orig: dict[int, list[dict[str, Any]]] = {}
+            final_ruby: dict[int, Any] = {}
+            final_hist: dict[int, EditPageHistory] = {}
+
+            if len(matched_indices) == len(old_files) and len(new_images) == len(old_files):
+                # 1-to-1 binding in new image order
+                inv_match = {new_idx: old_idx for old_idx, new_idx in matched_indices.items()}
+                for new_idx, img_p in enumerate(new_images):
+                    final_files.append(img_p)
+                    final_has_img.append(True)
+                    old_idx = inv_match[new_idx]
+                    if old_idx in old_results:
+                        final_results[new_idx] = old_results[old_idx]
+                    if old_idx in old_orig:
+                        final_orig[new_idx] = old_orig[old_idx]
+                    if old_idx in old_ruby:
+                        final_ruby[new_idx] = old_ruby[old_idx]
+                    if old_idx in old_hist:
+                        final_hist[new_idx] = old_hist[old_idx]
+            else:
+                # Partial match: bind matched pages to their images, keep unmatched pages text-only
+                for old_idx, old_p in enumerate(old_files):
+                    if old_idx in matched_indices:
+                        final_files.append(new_images[matched_indices[old_idx]])
+                        final_has_img.append(True)
+                    else:
+                        final_files.append(old_p)
+                        final_has_img.append(False)
+                    if old_idx in old_results:
+                        final_results[old_idx] = old_results[old_idx]
+                    if old_idx in old_orig:
+                        final_orig[old_idx] = old_orig[old_idx]
+                    if old_idx in old_ruby:
+                        final_ruby[old_idx] = old_ruby[old_idx]
+                    if old_idx in old_hist:
+                        final_hist[old_idx] = old_hist[old_idx]
+
+            s.image_files = final_files
+            s.has_page_images = final_has_img
+            s.ocr_results = final_results
+            s.original_ocr_results = final_orig
+            s.page_ruby = final_ruby
+            s.edit_histories = final_hist
+            s._media.clear()
+            s.media_revision += 1
+            s.active_work_dir = folder
+            s.output_file = build_default_export_path(new_images)
+            s.folder_output_path = folder_export_path([str(folder)], new_images)
+            s.status_text = f"Đã gắn thư mục ảnh ({sum(final_has_img)}/{len(final_files)} trang có ảnh)"
+
+        self.persist_checkpoint()
+        snap = s.get_snapshot()
+        s.publish("state", snap)
+        return snap
 
     def delete_checkpoint(self, checkpoint_path: str) -> bool:
-        cp_dir = self._state._checkpoints_dir.resolve()
+        s = self._state
+        cp_dir = s._checkpoints_dir.resolve()
         cp_file = Path(checkpoint_path).resolve()
-        if not cp_file.is_relative_to(cp_dir) or cp_file.suffix.lower() != ".json":
+        if cp_file.suffix.lower() != ".json":
             raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-        return clear_checkpoint(cp_file)
+        is_in_app = cp_file.is_relative_to(cp_dir)
+        summaries = list_saved_checkpoints(
+            s._checkpoints_dir,
+            external_registry_file=s._external_registry_file,
+        )
+        matched_summary = next(
+            (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
+            None,
+        )
+        if not is_in_app and matched_summary is None:
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+
+        ok = clear_checkpoint(cp_file)
+        if matched_summary is not None and matched_summary.backup_file is not None:
+            clear_checkpoint(matched_summary.backup_file)
+            s._unregister_external_checkpoint(matched_summary.backup_file)
+        s._unregister_external_checkpoint(cp_file)
+        return ok
 
     def clear_all_checkpoints(self) -> int:
-        return clear_all_checkpoints(self._state._checkpoints_dir)
+        s = self._state
+        removed = clear_all_checkpoints(s._checkpoints_dir)
+        for item in list_saved_checkpoints(
+            s._checkpoints_dir,
+            external_registry_file=s._external_registry_file,
+        ):
+            if clear_checkpoint(item.checkpoint_file):
+                removed += 1
+            s._unregister_external_checkpoint(item.checkpoint_file)
+        return removed

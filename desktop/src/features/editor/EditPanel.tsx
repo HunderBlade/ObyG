@@ -28,6 +28,7 @@ interface Props {
   canUndo: boolean;
   canRedo: boolean;
   isBusy: boolean;
+  canReocr?: boolean;
   hasAnyTranslation: boolean;
   translationEnabled?: boolean;
   sourceLanguage?: SourceLanguage;
@@ -96,6 +97,7 @@ export function EditPanel({
   canUndo,
   canRedo,
   isBusy,
+  canReocr = true,
   hasAnyTranslation,
   translationEnabled = true,
   sourceLanguage = "jp",
@@ -501,6 +503,7 @@ export function EditPanel({
         canUndo={canUndo}
         canRedo={canRedo}
         isBusy={isBusy}
+        canReocr={canReocr}
         hasAnyTranslation={hasAnyTranslation}
         translationEnabled={translationEnabled}
         sourceLanguage={sourceLanguage}

@@ -66,7 +66,7 @@ class JsBridge:
         res = self._window.create_file_dialog(
             _dialog_kind("OPEN"),
             allow_multiple=False,
-            file_types=("Text files (*.txt)", "All files (*.*)"),
+            file_types=("Checkpoint / Text (*.txt;*.json)", "All files (*.*)"),
         )
         return str(res[0]) if res else ""
 

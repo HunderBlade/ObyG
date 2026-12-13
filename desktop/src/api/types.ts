@@ -4,6 +4,7 @@ export type TranslationViewMode = "toggle" | "split3" | "interleaved";
 export type BilingualExportMode = "separate" | "interleaved" | "all";
 export type SourceLanguage = "jp" | "en" | "zh" | "ko" | "vi" | "auto";
 export type ReadingDirection = "rtl" | "ltr";
+export type CheckpointStorageMode = "app" | "ocr_folder";
 
 export type WorkspacePhase = "empty" | "ready" | "editing";
 export type JobKind =
@@ -82,6 +83,7 @@ export interface AppConfig {
   export_pair_separator?: string;
   export_include_line_numbers?: boolean;
   check_update?: boolean;
+  checkpoint_storage_mode?: CheckpointStorageMode;
   theme: ThemeMode;
   edit_split_ratio: number;
 }
@@ -98,6 +100,7 @@ export interface ImageFileEntry {
   index: number;
   name: string;
   path: string;
+  has_image?: boolean;
 }
 
 export interface BilingualLineItem {
@@ -112,6 +115,7 @@ export interface WorkspaceSnapshot {
   config: AppConfig;
   models: ModelOption[];
   files: ImageFileEntry[];
+  is_text_only?: boolean;
   current_img_index: number;
   media_revision?: number;
   phase?: WorkspacePhase;
@@ -152,6 +156,8 @@ export interface CheckpointSummary {
   updated_at: string;
   has_translation: boolean;
   exported_paths: string[];
+  storage_kind?: "app" | "ocr_folder" | "ocr_folder_with_backup";
+  backup_file?: string | null;
 }
 
 export interface KeyHealthItem {

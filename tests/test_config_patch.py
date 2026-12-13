@@ -55,6 +55,7 @@ SAMPLE_VALUES = {
     "export_pair_separator": "---",
     "export_include_line_numbers": True,
     "check_update": False,
+    "checkpoint_storage_mode": "ocr_folder",
 }
 
 

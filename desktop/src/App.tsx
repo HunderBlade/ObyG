@@ -340,6 +340,15 @@ export default function App() {
                 throw err;
               }
             }}
+            onAttachImageFolder={async () => {
+              const folders = await window.pywebview?.api?.pick_folder();
+              if (!folders?.length) return;
+              const snap = await api.attachImageFolder(folders[0]);
+              setSnapshot(snap);
+              if (snap.is_edit_mode) {
+                void loadEditPage(snap.current_img_index);
+              }
+            }}
           />
         }
         right={
@@ -353,6 +362,7 @@ export default function App() {
               canUndo={Boolean(editPage?.can_undo)}
               canRedo={Boolean(editPage?.can_redo)}
               isBusy={isBusy}
+              canReocr={snapshot.files[snapshot.current_img_index]?.has_image !== false}
               hasAnyTranslation={snapshot.has_any_translation}
               translationEnabled={snapshot.translation_policy?.enabled ?? true}
               sourceLanguage={snapshot.config.source_language ?? "jp"}
@@ -461,6 +471,10 @@ export default function App() {
       {activeModal.kind === "saved_chapters" && (
         <SavedChaptersModal
           open
+          storageMode={snapshot.config.checkpoint_storage_mode ?? "app"}
+          onChangeStorageMode={(mode) => {
+            void updateConfig({ checkpoint_storage_mode: mode });
+          }}
           onClose={() => setActiveModal({ kind: "none" })}
           onOpenedSnapshot={(snap) => {
             setSnapshot(snap);

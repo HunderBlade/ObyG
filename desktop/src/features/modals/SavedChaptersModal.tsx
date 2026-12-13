@@ -12,15 +12,27 @@ import {
 } from "lucide-react";
 import { api } from "../../api/api";
 import { useConfirm } from "../layout/ConfirmDialog";
-import type { CheckpointSummary, WorkspaceSnapshot } from "../../api/types";
+import type {
+  CheckpointStorageMode,
+  CheckpointSummary,
+  WorkspaceSnapshot,
+} from "../../api/types";
 
 interface Props {
   open: boolean;
+  storageMode: CheckpointStorageMode;
+  onChangeStorageMode: (mode: CheckpointStorageMode) => void;
   onClose: () => void;
   onOpenedSnapshot: (snap: WorkspaceSnapshot) => void;
 }
 
-export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
+export function SavedChaptersModal({
+  open,
+  storageMode,
+  onChangeStorageMode,
+  onClose,
+  onOpenedSnapshot,
+}: Props) {
   const confirm = useConfirm();
   const [items, setItems] = useState<CheckpointSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -109,12 +121,23 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
     }
   };
 
-  const handleDeleteOne = async (cpFile: string) => {
+  const handleDeleteOne = async (item: CheckpointSummary) => {
+    if (item.storage_kind && item.storage_kind !== "app") {
+      const ok = await confirm({
+        title: "Xóa checkpoint ở thư mục OCR?",
+        message:
+          "Thao tác này sẽ xóa file obyg_checkpoint.json trong thư mục OCR và bản sao dự phòng trong ứng dụng (không xóa ảnh gốc hoặc file .txt).",
+        confirmText: "Xóa checkpoint",
+        cancelText: "Hủy",
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
     try {
-      const res = await api.deleteCheckpoint(cpFile);
+      const res = await api.deleteCheckpoint(item.checkpoint_file);
       if (res.deleted) {
-        setItems((prev) => prev.filter((it) => it.checkpoint_file !== cpFile));
-        if (editingFile === cpFile) {
+        setItems((prev) => prev.filter((it) => it.checkpoint_file !== item.checkpoint_file));
+        if (editingFile === item.checkpoint_file) {
           setEditingFile(null);
         }
       }
@@ -168,7 +191,7 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
               className="flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs cursor-pointer"
               style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
             >
-              <FileText className="w-3.5 h-3.5" /> Mở từ file .txt
+              <FileText className="w-3.5 h-3.5" /> Mở .txt / checkpoint
             </button>
             <button
               type="button"
@@ -176,6 +199,45 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
               className="p-1 rounded hover:opacity-75 cursor-pointer"
             >
               <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="px-4 py-2.5 border-b flex items-center justify-between gap-2 text-xs"
+          style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+        >
+          <span className="font-medium" style={{ color: "var(--text-muted)" }}>
+            Nơi lưu checkpoint mặc định:
+          </span>
+          <div
+            className="inline-flex rounded-lg border p-0.5"
+            style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeStorageMode("app")}
+              className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
+              style={
+                storageMode === "app"
+                  ? { background: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-muted)" }
+              }
+            >
+              Trong ứng dụng
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeStorageMode("ocr_folder")}
+              className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
+              style={
+                storageMode === "ocr_folder"
+                  ? { background: "var(--accent)", color: "var(--on-accent)" }
+                  : { color: "var(--text-muted)" }
+              }
+              title="Lưu obyg_checkpoint.json tại thư mục OCR và tự động lưu thêm 1 bản backup trong ứng dụng"
+            >
+              Thư mục OCR (+ Backup)
             </button>
           </div>
         </div>
@@ -301,15 +363,29 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
                           <span
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
                             style={{
-                              color: "var(--danger)",
-                              background: "rgba(239,68,68,0.12)",
+                              color: "#F59E0B",
+                              background: "rgba(245,158,11,0.14)",
                             }}
-                            title="Thư mục ảnh gốc không còn tồn tại trên đĩa"
+                            title="Thư mục ảnh gốc không còn tồn tại; có thể mở ở chế độ chỉ văn bản hoặc gắn lại thư mục ảnh"
                           >
                             <AlertTriangle className="w-3 h-3" />
-                            Thiếu thư mục
+                            Chỉ văn bản
                           </span>
                         )}
+                        <span
+                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 border"
+                          style={{
+                            borderColor: "var(--border)",
+                            color: "var(--text-muted)",
+                            background: "var(--bg-panel)",
+                          }}
+                        >
+                          {s.storage_kind === "ocr_folder_with_backup"
+                            ? "Thư mục OCR + Backup"
+                            : s.storage_kind === "ocr_folder"
+                            ? "Thư mục OCR"
+                            : "App"}
+                        </span>
                       </div>
                     )}
 
@@ -352,7 +428,7 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
                     <button
                       type="button"
                       disabled={renaming}
-                      onClick={() => handleDeleteOne(s.checkpoint_file)}
+                      onClick={() => handleDeleteOne(s)}
                       className="p-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
                       style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
                       title="Xóa checkpoint này"
@@ -361,13 +437,13 @@ export function SavedChaptersModal({ open, onClose, onOpenedSnapshot }: Props) {
                     </button>
                     <button
                       type="button"
-                      disabled={missingSource || renaming}
+                      disabled={renaming}
                       onClick={() => handleOpenCheckpoint(s.checkpoint_file)}
                       className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{ background: "var(--accent)", color: "var(--on-accent)" }}
                       title={
                         missingSource
-                          ? "Thư mục ảnh gốc không còn tồn tại trên đĩa"
+                          ? "Mở ở chế độ chỉ văn bản (có thể gắn lại thư mục ảnh sau)"
                           : "Mở chương đã lưu"
                       }
                     >
