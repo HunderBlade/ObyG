@@ -54,12 +54,11 @@ export function HeaderBar({
       style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <div
-          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm shrink-0"
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-        >
-          O
-        </div>
+        <img
+          src="/icon.png"
+          alt="ObyG"
+          className="w-7 h-7 rounded-lg object-cover shrink-0"
+        />
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-semibold text-sm tracking-tight">ObyG</span>
           <span

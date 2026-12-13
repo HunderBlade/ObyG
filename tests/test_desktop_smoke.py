@@ -30,6 +30,15 @@ class TestDesktopSmoke(unittest.TestCase):
             self.assertTrue(log_file.is_file())
             self.assertIn("index.html", log_file.read_text(encoding="utf-8"))
 
+    def test_resolve_window_icon_returns_existing_ico(self) -> None:
+        from ObyG.desktop import _resolve_window_icon
+
+        icon_path = _resolve_window_icon()
+        self.assertIsNotNone(icon_path)
+        assert icon_path is not None
+        self.assertTrue(Path(icon_path).is_file())
+        self.assertEqual(Path(icon_path).suffix.lower(), ".ico")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
-datas = [("../desktop/dist", "desktop/dist")]
+datas = [("../desktop/dist", "desktop/dist"), ("icon.ico", "packaging")]
 binaries = []
 hiddenimports = collect_submodules("ObyG")
 
@@ -26,6 +26,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="ObyG",
+    icon="icon.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

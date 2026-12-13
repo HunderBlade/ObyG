@@ -181,6 +181,21 @@ def handle_dropped_paths(state: ServerAppState, paths: list[str]) -> DropOutcome
     return "loaded"
 
 
+def _resolve_window_icon() -> str | None:
+    """Return path to packaging/icon.ico for dev or frozen builds, or None if missing."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "packaging" / "icon.ico")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "_internal" / "packaging" / "icon.ico")
+    candidates.append(Path(__file__).resolve().parents[2] / "packaging" / "icon.ico")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
@@ -247,7 +262,7 @@ def main() -> None:
 
     gui_backend = "edgechromium" if sys.platform.startswith("win") else None
     try:
-        webview.start(gui=gui_backend, debug=False)
+        webview.start(gui=gui_backend, debug=False, icon=_resolve_window_icon())
     finally:
         server.stop()
 

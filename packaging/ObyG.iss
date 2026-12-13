@@ -19,6 +19,7 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\dist
 OutputBaseFilename=ObyG-Setup
+SetupIconFile=icon.ico
 CloseApplications=force
 CloseApplicationsFilter=*.exe
 RestartApplications=no

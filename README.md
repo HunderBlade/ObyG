@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="icon.png" alt="ObyG" width="72" />
+</p>
+
 # ObyG
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
