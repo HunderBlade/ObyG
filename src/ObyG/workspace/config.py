@@ -265,10 +265,10 @@ class RuntimeBatchConfig:
 
 
 def normalize_thinking_level(value: Any) -> str:
-    """Return a valid thinking level, mapping legacy 'none' to 'minimal'."""
+    """Return a valid thinking level, mapping legacy 'none'/'off' to 'minimal'."""
     if isinstance(value, str):
         candidate = value.strip().lower()
-        if candidate == THINKING_UNSUPPORTED_LABEL:
+        if candidate in (THINKING_UNSUPPORTED_LABEL, "off"):
             return "minimal"
         if candidate in THINKING_OPTIONS:
             return candidate
@@ -721,7 +721,7 @@ def _keep_text(value: Any, current: str) -> str:
 # coupled api_key/ocr_api_keys pair must have an entry (enforced by tests).
 _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "model": lambda v, c: str(v or c.model).strip(),
-    "thinking_level": lambda v, c: str(v or c.thinking_level).strip(),
+    "thinking_level": lambda v, c: normalize_thinking_level(v) if isinstance(v, str) and v.strip() else c.thinking_level,
     "translation_model": lambda v, c: normalize_optional_model(v),
     "translation_thinking_level": lambda v, c: normalize_optional_thinking_level(v),
     "num_threads": lambda v, c: normalize_num_threads(v),
@@ -794,9 +794,13 @@ def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
     if "api_key" in normalized or "ocr_api_keys" in normalized:
         raw_primary = normalized.get("api_key", config.api_key)
         raw_keys = normalized.get("ocr_api_keys")
-        keys = normalize_ocr_api_keys(raw_keys if raw_keys is not None else config.ocr_api_keys, raw_primary)
-        changes["api_key"] = str(raw_primary or "").strip() or (keys[0] if keys else "")
-        changes["ocr_api_keys"] = tuple(keys)
+        source_keys = raw_keys if raw_keys is not None else config.ocr_api_keys
+        eff_primary = str(raw_primary or "").strip()
+        if not eff_primary:
+            deduped = normalize_ocr_api_keys(source_keys, "")
+            eff_primary = deduped[0] if deduped else ""
+        changes["api_key"] = eff_primary
+        changes["ocr_api_keys"] = normalize_ocr_api_keys(source_keys, eff_primary)
 
     return replace(config, **changes)
 

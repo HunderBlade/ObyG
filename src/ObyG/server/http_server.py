@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlparse
 from ObyG.workspace.state import InvalidStateTransitionError
 from ObyG.server.state import ServerAppState
 
+MAX_JSON_BODY_BYTES = 16 * 1024 * 1024
+
 
 def _default_dist_dir() -> Path:
     here = Path(__file__).resolve()
@@ -98,6 +100,8 @@ class ObyGLocalServer:
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 if length <= 0:
                     return {}
+                if length > MAX_JSON_BODY_BYTES:
+                    raise ValueError(f"Request body too large ({length} bytes > {MAX_JSON_BODY_BYTES} limit).")
                 raw = self.rfile.read(length)
                 data = json.loads(raw.decode("utf-8"))
                 if not isinstance(data, dict):
@@ -108,7 +112,7 @@ class ObyGLocalServer:
                 dist = server_ref.dist_dir.resolve()
                 rel = raw_path.lstrip("/") or "index.html"
                 target = (dist / rel).resolve()
-                if not str(target).startswith(str(dist)) or not target.is_file():
+                if not target.is_relative_to(dist) or not target.is_file():
                     target = (dist / "index.html").resolve()
                 if not target.is_file():
                     self._send_json(
@@ -252,7 +256,10 @@ class ObyGLocalServer:
                         self._send_json(HTTPStatus.OK, {"models": st.refresh_models()})
                         return
                     if path == "/api/keys/health":
-                        self._send_json(HTTPStatus.OK, st.check_keys_health(body.get("keys")))
+                        self._send_json(
+                            HTTPStatus.OK,
+                            st.check_keys_health(body.get("keys"), api_mode=body.get("api_mode")),
+                        )
                         return
                     if path == "/api/files/load":
                         self._send_json(HTTPStatus.OK, st.load_paths(body.get("paths", [])))

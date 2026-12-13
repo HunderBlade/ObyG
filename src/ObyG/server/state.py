@@ -22,7 +22,7 @@ from ObyG.infra.gemini_client import (
     probe_api_key,
 )
 from ObyG.infra.image_utils import collect_image_files, common_image_root
-from ObyG.infra.key_pool import ApiKeyPool, check_api_keys_health, promote_healthy_primary
+from ObyG.infra.key_pool import ApiKeyPool, check_api_keys_health
 from ObyG.infra.updater import UpdateManifest
 from ObyG.ocr.batch_runner import OcrBatchRunner
 from ObyG.ocr.furigana import PageRuby
@@ -37,11 +37,13 @@ from ObyG.workspace.config import (
     CHECKPOINTS_DIR,
     CONFIG_FILE,
     MAX_LOG_LINES,
+    THINKING_OPTIONS,
     AppConfig,
     RuntimeBatchConfig,
     apply_config_patch,
     build_ocr_key_pool,
     load_config,
+    normalize_api_mode,
     normalize_ocr_api_keys,
     save_config,
 )
@@ -73,6 +75,7 @@ class ServerAppState:
         self.output_file: Path | None = None
         self.folder_output_path: Path | None = None
         self.saved_output_path: Path | None = None
+        self.saved_export_paths: list[str] = []
         self.active_checkpoint_file: Path | None = None
         self._pending_chapter_name: str | None = None
 
@@ -244,7 +247,7 @@ class ServerAppState:
                 "name": m.name,
                 "display_name": m.name,
                 "supports_thinking": m.supports_thinking,
-                "thinking_levels": ["off", "minimal", "low", "medium", "high"],
+                "thinking_levels": list(THINKING_OPTIONS),
                 "is_preview": "preview" in m.name.lower(),
             }
             for m in self.model_options.values()
@@ -325,28 +328,38 @@ class ServerAppState:
         self.publish("models", {"models": serialized})
         return serialized
 
-    def check_keys_health(self, keys: list[str] | None = None) -> dict[str, Any]:
+    def check_keys_health(
+        self,
+        keys: list[str] | None = None,
+        api_mode: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             cfg = self._config
-            target_keys = normalize_ocr_api_keys(keys if keys is not None else cfg.ocr_api_keys, cfg.api_key)
-            api_mode = cfg.api_mode
+            target_keys = (
+                list(normalize_ocr_api_keys(keys, ""))
+                if keys is not None
+                else list(build_ocr_key_pool(cfg.api_key, cfg.ocr_api_keys))
+            )
+            eff_api_mode = normalize_api_mode(api_mode) if api_mode is not None else cfg.api_mode
         if not target_keys:
             raise ValueError("Chưa có API Key để kiểm tra.")
-        results = check_api_keys_health(target_keys, lambda k: probe_api_key(k, api_mode=api_mode))
-        dead_set = {r.key for r in results if not r.ok and r.kind in PER_KEY_FATAL_KINDS}
-        new_keys = promote_healthy_primary(target_keys, dead_set)
-        if new_keys and new_keys != target_keys:
-            self.update_config({"api_key": new_keys[0], "ocr_api_keys": new_keys})
+        results = check_api_keys_health(target_keys, lambda k: probe_api_key(k, api_mode=eff_api_mode))
+        dead_set = {r.key for r in results if not r.ok and r.error_kind in PER_KEY_FATAL_KINDS}
+        new_keys = [k for k in target_keys if k not in dead_set] + [k for k in target_keys if k in dead_set]
+        by_key = {r.key: r for r in results}
+        ordered_results = [by_key[k] for k in new_keys if k in by_key]
+        if keys is None and new_keys and new_keys != target_keys:
+            self.update_config({"api_key": new_keys[0], "ocr_api_keys": new_keys[1:]})
         return {
             "results": [
                 {
-                    "index": r.index,
+                    "index": idx,
                     "label": r.label,
                     "ok": r.ok,
-                    "kind": r.kind,
-                    "detail": r.detail,
+                    "kind": str(r.error_kind) if r.error_kind is not None else None,
+                    "detail": r.message_vi,
                 }
-                for r in results
+                for idx, r in enumerate(ordered_results)
             ],
             "reordered_keys": new_keys,
         }
@@ -369,6 +382,7 @@ class ServerAppState:
             self.output_file = build_default_export_path(self.image_files)
             self.folder_output_path = folder_export_path(paths, self.image_files)
             self.saved_output_path = None
+            self.saved_export_paths.clear()
             self.active_checkpoint_file = None
             self._pending_chapter_name = None
             self._last_translation_settings.clear()

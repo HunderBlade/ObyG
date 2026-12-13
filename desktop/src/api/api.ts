@@ -72,10 +72,13 @@ export const api = {
   updateConfig: (patch: Partial<AppConfig>) =>
     request<AppConfig>("/api/config", { method: "PUT", body: JSON.stringify(patch) }),
   refreshModels: () => request<{ models: ModelOption[] }>("/api/models/refresh", { method: "POST" }),
-  checkKeysHealth: (keys?: string[]) =>
+  checkKeysHealth: (keys?: string[], apiMode?: string) =>
     request<{ results: KeyHealthItem[]; reordered_keys: string[] }>("/api/keys/health", {
       method: "POST",
-      body: JSON.stringify(keys ? { keys } : {}),
+      body: JSON.stringify({
+        ...(keys ? { keys } : {}),
+        ...(apiMode ? { api_mode: apiMode } : {}),
+      }),
     }),
   loadFiles: (paths: string[]) =>
     request<WorkspaceSnapshot>("/api/files/load", { method: "POST", body: JSON.stringify({ paths }) }),

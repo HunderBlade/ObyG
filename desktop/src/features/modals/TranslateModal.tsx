@@ -32,7 +32,7 @@ const KO_HONORIFIC_OPTIONS = [
   { value: "keep", label: "Giữ kính ngữ (-nim, oppa, hyung...)" },
 ];
 
-const THINKING_FALLBACK = ["off", "minimal", "low", "medium", "high"];
+const THINKING_FALLBACK = ["minimal", "low", "medium", "high", "xhigh"];
 
 export function TranslateModal({
   open,

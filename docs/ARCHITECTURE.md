@@ -133,7 +133,7 @@ flowchart LR
 |---|---|---|---|
 | `src/ObyG/__main__.py` | `main()` | Điểm vào CLI/executable gọi `ObyG.desktop:main()`. | Ổn định |
 | `src/ObyG/desktop.py` | `JsBridge`, `main()`, `_on_closing()`, `_on_drop()` | Khởi tạo `ServerAppState`, `ObyGLocalServer`, cửa sổ `pywebview` (`1360x860`, tối thiểu `1020x660`), đăng ký kéo-thả tệp, native file dialogs và close guard (`confirm_close()`). | Ổn định |
-| `src/ObyG/build_info.py` | `APP_VERSION`, `BUILD_SHA`, `BUILT_AT`, `GITHUB_REPO`, `RELEASE_TAG`, `ASSET_NAME`, `MANIFEST_NAME` | Lưu metadata bản dựng mặc định (`0.5.1`, `"dev"`); được ghi đè khi chạy release workflow trên CI. | Ổn định |
+| `src/ObyG/build_info.py` | `APP_VERSION`, `BUILD_SHA`, `BUILT_AT`, `GITHUB_REPO`, `RELEASE_TAG`, `ASSET_NAME`, `MANIFEST_NAME` | Lưu metadata bản dựng mặc định (`0.5.2`, `"dev"`); được ghi đè khi chạy release workflow trên CI. | Ổn định |
 
 ### 4.2 Local HTTP/SSE Bridge (`src/ObyG/server/`)
 
@@ -190,7 +190,7 @@ flowchart LR
 | `desktop/src/api/api.ts`, `desktop/src/api/types.ts` | `api`, `eventsUrl()`, `WorkspaceSnapshot`, `AppConfig`, `BilingualLineItem` | Client HTTP/SSE, bridge `window.pywebview.api` và định nghĩa kiểu TypeScript. | Đánh rơi chi tiết 409 khi throw `Error`. |
 | `desktop/src/lib/` | `rowOps.ts`, `sound.ts`, `ruby.tsx` (`renderRubySegments`) | Phép biến đổi thuần **Dòng thoại**, Web Audio notification và render `<ruby><rt>`. | Ổn định |
 | `desktop/src/features/layout/` | `HeaderBar.tsx`, `SplitPane.tsx`, `ConfirmDialog.tsx` | Thanh tiêu đề, chia đôi màn hình kéo giãn và hộp thoại xác nhận in-app. | `SplitPane` có rò listener `window.blur` khi kéo. |
-| `desktop/src/features/setup/` | `SetupPanel.tsx` | Chọn thư mục/ảnh, API Key, model/thinking/luồng, chế độ OCR, **Chế độ dịch**, context và nhật ký. | Còn lệch value `manga_jp` / `off` / `10,12` luồng. |
+| `desktop/src/features/setup/` | `SetupPanel.tsx` | Chọn thư mục/ảnh, API Key, model/thinking/luồng, ngôn ngữ nguồn, chiều đọc, **Chế độ dịch**, context và nhật ký. | Ổn định |
 | `desktop/src/features/editor/` | `EditPanel.tsx`, `EditToolbar.tsx`, `AutoGrowTextarea.tsx`, `ImageViewer.tsx` | Biên tập **Dòng thoại** 2 chiều, thanh công cụ, textarea tự giãn, zoom/pan/overlay/vùng khoanh. | Thiếu `flushPendingTyping()` ở vài nút; `ImageViewer` thiếu `ResizeObserver` ở `fit`. |
 | `desktop/src/features/modals/` | `ApiKeysModal`, `ExportSettingsModal`, `PagePickerModal`, `SavedChaptersModal`, `TranslateModal`, `UpdateModal` | Các hộp thoại quản lý key, xuất file, chọn trang, **Chương đã lưu**, dịch và cập nhật. | Chi tiết tồn đọng ở `docs/IMPLEMENTATION.md`. |
 
@@ -199,7 +199,7 @@ flowchart LR
 | Đường dẫn | Thành phần chính | Trách nhiệm | Trạng thái |
 |---|---|---|---|
 | `packaging/ObyG.spec` | `Analysis`, `EXE`, `COLLECT` | Cấu hình PyInstaller `--onedir` nhúng `desktop/dist` xuất `dist/ObyG/ObyG.exe`. | Đã đồng bộ |
-| `packaging/ObyG.iss` | Inno Setup 6 script | Đóng gói `dist/ObyG/*` thành `dist/ObyG-Setup.exe` (`MyAppVersion` `0.5.1`). | Đã đồng bộ |
+| `packaging/ObyG.iss` | Inno Setup 6 script | Đóng gói `dist/ObyG/*` thành `dist/ObyG-Setup.exe` (`MyAppVersion` `0.5.2`). | Đã đồng bộ |
 | `.github/workflows/ci.yml` | Jobs `test` & `frontend` | Chạy `pytest`, `tsc --noEmit`, `vitest`, và `vite build` trên mọi push/PR. | Đã đồng bộ |
 | `.github/workflows/release-latest.yml` | Job `build-and-release` | Build React SPA, chạy `pytest`, stamp `build_info.py`, build PyInstaller + Inno Setup, tạo `update_manifest.json` và đẩy release `latest`. | Đã đồng bộ |
 
