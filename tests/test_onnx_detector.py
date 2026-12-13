@@ -7,6 +7,7 @@ from PIL import Image
 
 from ObyG.ocr.onnx_detector import (
     DetectedBox,
+    _models_cache_dir,
     compute_webtoon_tile_slices,
     detect_page_boxes,
     letterbox_image,
@@ -209,3 +210,19 @@ def test_compute_webtoon_tile_slices_and_tiled_detect_page_boxes() -> None:
     assert len(boxes) == len(slices)
     assert boxes[0].y1 < boxes[-1].y1
     assert boxes[-1].y1 > 2500.0
+
+
+def test_models_cache_dir_uses_writable_data_dir_when_frozen() -> None:
+    import os
+    from pathlib import Path
+    from unittest.mock import patch
+
+    with patch.dict(os.environ, {"OBYG_MODELS_DIR": "", "OBYG_DATA_DIR": ""}, clear=False):
+        frozen_dir = _models_cache_dir(is_frozen=True, local_appdata=r"C:\Users\alice\AppData\Local")
+        assert frozen_dir == Path(r"C:\Users\alice\AppData\Local\ObyG\ObyG_Data\models")
+
+    with patch.dict(os.environ, {"OBYG_MODELS_DIR": "", "OBYG_DATA_DIR": r"C:\tmp\obyg_custom"}, clear=False):
+        assert _models_cache_dir(is_frozen=True) == Path(r"C:\tmp\obyg_custom\models")
+
+    with patch.dict(os.environ, {"OBYG_MODELS_DIR": r"D:\onnx_cache"}, clear=False):
+        assert _models_cache_dir(is_frozen=True) == Path(r"D:\onnx_cache")

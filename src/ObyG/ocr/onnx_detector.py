@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from ObyG.ocr import reading_layout as layout
+from ObyG.workspace.config import resolve_data_dir
 
 RTDETR_REPO_ID = "ogkalu/comic-text-and-bubble-detector"
 RTDETR_FILENAME = "detector.onnx"
@@ -64,11 +65,14 @@ def onnx_detector_available() -> bool:
         return False
 
 
-def _models_cache_dir() -> Path:
+def _models_cache_dir(
+    is_frozen: bool | None = None,
+    local_appdata: str | None = None,
+) -> Path:
     custom = os.environ.get("OBYG_MODELS_DIR", "").strip()
     if custom:
         return Path(custom)
-    return Path("ObyG_Data") / "models"
+    return resolve_data_dir(is_frozen=is_frozen, local_appdata=local_appdata) / "models"
 
 
 def _get_session(repo_id: str, filename: str) -> Any:
