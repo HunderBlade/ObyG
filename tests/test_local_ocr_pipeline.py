@@ -271,3 +271,32 @@ def test_build_local_ocr_requests_passes_include_sfx_and_rescue_prompt(tmp_path:
             include_sfx=True,
         )
     assert mock_detect.call_args.kwargs.get("include_sfx") is True
+
+
+def test_parse_crop_response_orders_rescued_sfx_by_reading_direction() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [
+        DetectedBox(600.0, 100.0, 800.0, 200.0, 0.9, "text_bubble"),  # right
+        DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_bubble"),  # left
+    ]
+    # Gemini emits id=0 at the end, in the middle horizontally (xmin=400, xmax=500)
+    raw = (
+        '['
+        '{"id": 1, "text": "右", "ruby": [], "is_sfx": false},'
+        '{"id": 2, "text": "左", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "ザッ", "ruby": [], "is_sfx": true, "box_2d": [100, 400, 200, 500]}'
+        ']'
+    )
+    rtl_items, _ = _parse_crop_response(raw, boxes, 1000, 1000, False, True, reading_direction="rtl")
+    assert [it["text"] for it in rtl_items] == ["右", "[SFX] ザッ", "左"]
+
+    ltr_raw = (
+        '['
+        '{"id": 2, "text": "Left", "ruby": [], "is_sfx": false},'
+        '{"id": 1, "text": "Right", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "BAM", "ruby": [], "is_sfx": true, "box_2d": [100, 400, 200, 500]}'
+        ']'
+    )
+    ltr_items, _ = _parse_crop_response(ltr_raw, boxes, 1000, 1000, False, True, reading_direction="ltr")
+    assert [it["text"] for it in ltr_items] == ["Left", "[SFX] BAM", "Right"]

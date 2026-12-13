@@ -8,7 +8,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from PIL import Image, ImageDraw
 
@@ -253,6 +253,21 @@ def _remap_band_box_2d(
     return [ymin, box[1], ymax, box[3]]
 
 
+def _box_reading_sort_key(box: list[int], reading_direction: str) -> tuple[int, int]:
+    """Coarse reading-order key (row band, horizontal primary) from [ymin, xmin, ymax, xmax]."""
+    ymin, xmin, ymax, xmax = box
+    y_center = (ymin + ymax) // 2
+    row_band = y_center // 150
+    horiz = -xmax if reading_direction != "ltr" else xmin
+    return (row_band, horiz)
+
+
+class _StagedCropItem(NamedTuple):
+    is_rescued: bool
+    clean_key: str
+    payload: dict[str, Any]
+
+
 def _parse_crop_response(
     raw_text: str,
     boxes: list[DetectedBox],
@@ -263,6 +278,7 @@ def _parse_crop_response(
     *,
     band_y1: int = 0,
     band_y2: int | None = None,
+    reading_direction: str = DEFAULT_READING_DIRECTION,
 ) -> tuple[list[dict[str, Any]], bool]:
     try:
         parsed = json.loads(raw_text)
@@ -272,7 +288,7 @@ def _parse_crop_response(
         return [], True
 
     eff_band_y2 = height if band_y2 is None else band_y2
-    staged: list[tuple[bool, str, dict[str, Any]]] = []
+    staged: list[_StagedCropItem] = []
     seen_ids: set[int] = set()
     boxed_texts: set[str] = set()
     boxed_coords: list[list[int]] = []
@@ -294,7 +310,7 @@ def _parse_crop_response(
             if not clean_key:
                 continue
             full_box = _remap_band_box_2d(norm_box, band_y1, eff_band_y2, height)
-            staged.append((True, clean_key, {"text": format_sfx_text(clean_key), "box_2d": full_box}))
+            staged.append(_StagedCropItem(True, clean_key, {"text": format_sfx_text(clean_key), "box_2d": full_box}))
             continue
 
         if not isinstance(crop_id, int) or not (1 <= crop_id <= len(boxes)) or crop_id in seen_ids:
@@ -316,24 +332,39 @@ def _parse_crop_response(
         box_2d = _to_box_2d(det, width, height)
         boxed_texts.add(clean_key)
         boxed_coords.append(box_2d)
-        staged.append((False, clean_key, {"text": text, "box_2d": box_2d}))
+        staged.append(_StagedCropItem(False, clean_key, {"text": text, "box_2d": box_2d}))
 
-    items: list[dict[str, Any]] = []
+    boxed_items: list[dict[str, Any]] = []
+    rescued_items: list[dict[str, Any]] = []
     seen_rescued_texts: set[str] = set()
     seen_rescued_boxes: list[list[int]] = []
-    for is_rescued, clean_key, payload in staged:
-        if is_rescued:
-            if clean_key in boxed_texts or clean_key in seen_rescued_texts:
+    for item in staged:
+        if item.is_rescued:
+            if item.clean_key in boxed_texts or item.clean_key in seen_rescued_texts:
                 continue
-            cand_box = payload["box_2d"]
+            cand_box = item.payload["box_2d"]
             if any(_boxes_overlap_high(cand_box, b) for b in boxed_coords):
                 continue
             if any(_boxes_overlap_high(cand_box, b) for b in seen_rescued_boxes):
                 continue
-            seen_rescued_texts.add(clean_key)
+            seen_rescued_texts.add(item.clean_key)
             seen_rescued_boxes.append(cand_box)
-        items.append(payload)
+            rescued_items.append(item.payload)
+        else:
+            boxed_items.append(item.payload)
 
+    if not rescued_items:
+        return boxed_items, False
+
+    items = list(boxed_items)
+    for r_item in rescued_items:
+        r_key = _box_reading_sort_key(r_item["box_2d"], reading_direction)
+        insert_at = len(items)
+        for idx, existing in enumerate(items):
+            if _box_reading_sort_key(existing["box_2d"], reading_direction) > r_key:
+                insert_at = idx
+                break
+        items.insert(insert_at, r_item)
     return items, False
 
 
@@ -467,6 +498,7 @@ def build_local_ocr_requests(
                     include_sfx,
                     band_y1=cur_y1,
                     band_y2=cur_y2,
+                    reading_direction=rdir,
                 )
 
             return _parse

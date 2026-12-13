@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { imageUrl } from "../../api/api";
 import type { BilingualLineItem, ImageFileEntry } from "../../api/types";
+import { DROP_END_EVENT, hasDraggedFiles, setLeftDropActive } from "../../lib/dropzone";
 import {
   buildImageCacheKey,
   computeFitZoom,
@@ -79,10 +80,10 @@ export function ImageViewer({
     const resetDrop = () => {
       dragDepthRef.current = 0;
       setIsDragOver(false);
-      (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+      setLeftDropActive(false);
     };
-    window.addEventListener("obyg:drop-end", resetDrop);
-    return () => window.removeEventListener("obyg:drop-end", resetDrop);
+    window.addEventListener(DROP_END_EVENT, resetDrop);
+    return () => window.removeEventListener(DROP_END_EVENT, resetDrop);
   }, []);
 
   const cropMode = tool.mode === "crop";
@@ -226,35 +227,32 @@ export function ImageViewer({
   const isTextOnlyMode = hasFiles && files.every((f) => f.has_image === false);
   const noImageTitle = "Không có ảnh gốc (chế độ chỉ văn bản)";
 
-  const hasDraggedFiles = (e: React.DragEvent) =>
-    Array.from(e.dataTransfer?.types ?? []).includes("Files");
-
   return (
     <div
       data-obyg-dropzone="left"
       onDragEnter={(e) => {
-        if (!hasDraggedFiles(e)) return;
+        if (!hasDraggedFiles(e.dataTransfer)) return;
         e.preventDefault();
         dragDepthRef.current += 1;
         setIsDragOver(true);
-        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = true;
+        setLeftDropActive(true);
       }}
       onDragOver={(e) => {
-        if (!hasDraggedFiles(e)) return;
+        if (!hasDraggedFiles(e.dataTransfer)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = isBusy ? "none" : "copy";
-        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = true;
+        setLeftDropActive(true);
       }}
       onDragLeave={(e) => {
-        if (!hasDraggedFiles(e)) return;
+        if (!hasDraggedFiles(e.dataTransfer)) return;
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) {
           setIsDragOver(false);
-          (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+          setLeftDropActive(false);
         }
       }}
       onDrop={(e) => {
-        if (!hasDraggedFiles(e)) return;
+        if (!hasDraggedFiles(e.dataTransfer)) return;
         e.preventDefault();
         dragDepthRef.current = 0;
         setIsDragOver(false);

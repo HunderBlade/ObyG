@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import traceback
+from typing import Literal
 import urllib.request
 
 import webview
@@ -161,7 +162,10 @@ def run_smoke_test(
             server.stop()
 
 
-def handle_dropped_paths(state: ServerAppState, paths: list[str]) -> str:
+DropOutcome = Literal["empty", "busy", "loaded", "attached", "confirm_required"]
+
+
+def handle_dropped_paths(state: ServerAppState, paths: list[str]) -> DropOutcome:
     """Route dropped file/folder paths according to current workspace state."""
     if not paths:
         return "empty"

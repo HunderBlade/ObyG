@@ -32,6 +32,7 @@ import {
   playNotificationSound,
   setSoundEnabled as persistSoundEnabled,
 } from "./lib/sound";
+import { DROP_CONFIRM_EVENT, hasDraggedFiles, setLeftDropActive } from "./lib/dropzone";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
@@ -105,19 +106,19 @@ export default function App() {
       target instanceof Element && Boolean(target.closest('[data-obyg-dropzone="left"]'));
 
     const onWindowDragOver = (e: DragEvent) => {
-      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+      if (!hasDraggedFiles(e.dataTransfer)) return;
       if (!isInLeftDropzone(e.target)) {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
-        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+        setLeftDropActive(false);
       }
     };
 
     const onWindowDrop = (e: DragEvent) => {
-      if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+      if (!hasDraggedFiles(e.dataTransfer)) return;
       if (!isInLeftDropzone(e.target)) {
         e.preventDefault();
-        (window as unknown as { __obygLeftDropActive?: boolean }).__obygLeftDropActive = false;
+        setLeftDropActive(false);
       }
     };
 
@@ -142,11 +143,11 @@ export default function App() {
 
     window.addEventListener("dragover", onWindowDragOver);
     window.addEventListener("drop", onWindowDrop);
-    window.addEventListener("obyg:drop-confirm", onDropConfirm);
+    window.addEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
     return () => {
       window.removeEventListener("dragover", onWindowDragOver);
       window.removeEventListener("drop", onWindowDrop);
-      window.removeEventListener("obyg:drop-confirm", onDropConfirm);
+      window.removeEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
     };
   }, [confirm, loadEditPage, setSnapshot]);
 
