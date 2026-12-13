@@ -81,7 +81,7 @@ export function useGlobalShortcuts({
           e.preventDefault();
           onOpenPagePicker();
         }
-      } else if (snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
+      } else if (!modalOpen && snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
         const k = e.key.toLowerCase();
         if (k === "s" && !e.shiftKey) {
           e.preventDefault();
