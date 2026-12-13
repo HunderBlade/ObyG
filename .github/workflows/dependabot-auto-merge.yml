@@ -1,53 +1,153 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["CI Tests"]
+    types: [completed]
+  workflow_dispatch:
 
 permissions:
   pull-requests: write
   contents: write
 
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  group: dependabot-auto-merge-${{ github.event.workflow_run.head_branch || github.ref }}
   cancel-in-progress: true
 
 jobs:
   dependabot:
     name: Triage & Auto-Merge Dependabot PR
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
 
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-      - name: Auto-approve and enable auto-merge (patch/minor)
-        if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+      - name: Triage and process open Dependabot PRs
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-          DEP_NAMES: ${{ steps.metadata.outputs.dependency-names }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WF_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr review --approve "$PR_URL" --body "Auto-approved by Dependabot CI ($UPDATE_TYPE: $DEP_NAMES)."
-          gh pr merge --auto --merge "$PR_URL"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
 
-      - name: Hold major updates for manual review
-        if: steps.metadata.outputs.update-type == 'version-update:semver-major'
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          DEP_NAMES: ${{ steps.metadata.outputs.dependency-names }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          already_commented=$(gh pr view "$PR_NUMBER" --json comments --jq '[.comments[].body] | any(contains("<!-- dependabot-major-hold -->"))')
-          if [ "$already_commented" != "true" ]; then
-            gh pr comment "$PR_URL" --body "<!-- dependabot-major-hold -->
-          Bản cập nhật **major** (\`$DEP_NAMES\`) được giữ lại để kiểm tra và merge thủ công (không tự động merge)."
-          fi
+          VERSION_PAIR_RE = re.compile(
+              r"\bfrom\s+v?(\d+(?:\.\d+)*)\s+to\s+v?(\d+(?:\.\d+)*)",
+              re.IGNORECASE,
+          )
+
+          def run_gh(args, check=True):
+              proc = subprocess.run(["gh", *args], text=True, capture_output=True)
+              if check and proc.returncode != 0:
+                  print(f"gh {' '.join(args)} failed: {proc.stderr.strip()}", file=sys.stderr)
+                  sys.exit(proc.returncode)
+              return proc
+
+          def parse_ver(raw):
+              parts = [int(p) for p in raw.split(".")[:3]]
+              while len(parts) < 3:
+                  parts.append(0)
+              return tuple(parts)
+
+          def classify_pr(pr):
+              texts = [pr.get("title", "")]
+              for c in pr.get("commits") or []:
+                  texts.append(c.get("messageHeadline", ""))
+              pairs = []
+              for text in texts:
+                  for old_s, new_s in VERSION_PAIR_RE.findall(text):
+                      pairs.append((parse_ver(old_s), parse_ver(new_s)))
+              if not pairs:
+                  return "unknown"
+              if any(new[0] > old[0] for old, new in pairs):
+                  return "major"
+              if any(new[1] > old[1] for old, new in pairs):
+                  return "minor"
+              return "patch"
+
+          def has_marker(pr, marker):
+              for c in pr.get("comments") or []:
+                  if marker in (c.get("body") or ""):
+                      return True
+              return False
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          head_branch = os.environ.get("HEAD_BRANCH", "")
+          wf_conclusion = os.environ.get("WF_CONCLUSION", "")
+
+          raw = run_gh([
+              "pr", "list",
+              "--state", "open",
+              "--author", "app/dependabot",
+              "--json", "number,url,title,headRefName,baseRefName,commits,comments,statusCheckRollup",
+          ]).stdout
+          prs = json.loads(raw or "[]")
+          matched = [
+              pr for pr in prs
+              if pr.get("baseRefName") == "main"
+              and (event_name != "workflow_run" or pr.get("headRefName") == head_branch)
+          ]
+          if not matched:
+              print("No matching open Dependabot PR.")
+              sys.exit(0)
+
+          for pr in matched:
+              url = pr["url"]
+              title = pr["title"]
+              kind = classify_pr(pr)
+              if event_name == "workflow_run":
+                  ci_ok = wf_conclusion == "success"
+                  ci_failed = wf_conclusion == "failure"
+              else:
+                  checks = {
+                      c.get("name"): c.get("conclusion")
+                      for c in (pr.get("statusCheckRollup") or [])
+                      if c.get("name")
+                  }
+                  ci_failed = any(v == "FAILURE" for v in checks.values())
+                  ci_ok = (
+                      not ci_failed
+                      and checks.get("frontend") == "SUCCESS"
+                      and checks.get("test") == "SUCCESS"
+                  )
+
+              print(f"PR #{pr['number']} ({kind}) ci_ok={ci_ok} ci_failed={ci_failed}: {title}")
+
+              if ci_failed:
+                  marker = "<!-- dependabot-ci-failed -->"
+                  if not has_marker(pr, marker):
+                      run_gh([
+                          "pr", "comment", url,
+                          "--body", f"{marker}\nCI thất bại cho `{title}` — giữ lại để kiểm tra thủ công.",
+                      ])
+                  continue
+
+              if not ci_ok:
+                  print(f"Skipping PR #{pr['number']} (CI not in passing state yet).")
+                  continue
+
+              if kind in ("patch", "minor"):
+                  run_gh([
+                      "pr", "review", "--approve", url,
+                      "--body", f"Auto-approved by Dependabot CI ({kind}): {title}",
+                  ])
+                  merge_proc = run_gh(["pr", "merge", "--auto", "--merge", url], check=False)
+                  if merge_proc.returncode != 0:
+                      print(f"gh pr merge --auto output: {merge_proc.stderr.strip()}")
+                  else:
+                      print(f"Enabled auto-merge on PR #{pr['number']}.")
+              else:
+                  marker = "<!-- dependabot-major-hold -->"
+                  if not has_marker(pr, marker):
+                      run_gh([
+                          "pr", "comment", url,
+                          "--body", (
+                              f"{marker}\nBản cập nhật **{kind}** (`{title}`) "
+                              "được giữ lại để kiểm tra và merge thủ công (không tự động merge)."
+                          ),
+                      ])
+          PY
