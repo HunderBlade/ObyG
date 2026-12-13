@@ -1,12 +1,12 @@
 import unittest
 
-from ObyG.core.config import (
+from ObyG.workspace.config import (
     PROMPT_MODE_MANGA_JP_EN,
     PROMPT_MODE_MANGA_VI,
     TRANSLATION_MODE_AFTER,
     TRANSLATION_MODE_BEFORE,
 )
-from ObyG.core.translation_policy import resolve_translation_policy
+from ObyG.translation.policy import resolve_translation_policy
 
 
 class TranslationPolicyTests(unittest.TestCase):

@@ -9,24 +9,24 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from ObyG.core.config import PROMPT_MODE_MANGA_JP_EN, PROMPT_MODE_MANGA_JP_SFX, PROMPT_MODE_MANGA_VI
-from ObyG.core.local_ocr_pipeline import (
+from ObyG.workspace.config import PROMPT_MODE_MANGA_JP_EN, PROMPT_MODE_MANGA_JP_SFX, PROMPT_MODE_MANGA_VI
+from ObyG.ocr.local_ocr_pipeline import (
     LocalOcrRequest,
     _place_label_rect,
     build_local_ocr_request,
     local_detector_supported,
 )
-from ObyG.core.onnx_detector import DetectedBox
-from ObyG.core.prompts import CROP_OCR_PROMPT
+from ObyG.ocr.onnx_detector import DetectedBox
+from ObyG.ocr.prompts import CROP_OCR_PROMPT
 
 
 def test_local_detector_supported_modes() -> None:
-    with patch("ObyG.core.local_ocr_pipeline.onnx_detector_available", return_value=True):
+    with patch("ObyG.ocr.local_ocr_pipeline.onnx_detector_available", return_value=True):
         assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is True
         assert local_detector_supported(PROMPT_MODE_MANGA_JP_SFX) is True
         assert local_detector_supported(PROMPT_MODE_MANGA_VI) is False
 
-    with patch("ObyG.core.local_ocr_pipeline.onnx_detector_available", return_value=False):
+    with patch("ObyG.ocr.local_ocr_pipeline.onnx_detector_available", return_value=False):
         assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is False
 
 
@@ -34,7 +34,7 @@ def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> N
     img_path = tmp_path / "blank.png"
     Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
 
-    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=[]):
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=[]):
         req = build_local_ocr_request(img_path, target_size=900)
     assert req is None
 
@@ -48,7 +48,7 @@ def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp
         DetectedBox(100.0, 600.0, 300.0, 800.0, 0.85, "text_free", bubble_box=None),
     ]
 
-    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
         req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=True)
 
     assert isinstance(req, LocalOcrRequest)
@@ -88,7 +88,7 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
         DetectedBox(300.0, 600.0, 450.0, 800.0, 0.85, "text_free", bubble_box=None),
     ]
 
-    with patch("ObyG.core.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
         req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
 
     assert req is not None
@@ -107,7 +107,7 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
 
 
 def test_box_2d_to_pixel_crop_converts_ymin_xmin_ymax_xmax() -> None:
-    from ObyG.server.state import _box_2d_to_pixel_crop
+    from ObyG.server.ocr_service import _box_2d_to_pixel_crop
 
     assert _box_2d_to_pixel_crop([400, 750, 700, 950], 651, 923) == (488, 369, 618, 646)
 

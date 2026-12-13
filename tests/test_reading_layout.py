@@ -5,8 +5,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ObyG.core import reading_layout as layout  # noqa: E402
-from ObyG.core import text_boxes  # noqa: E402
+from ObyG.ocr import reading_layout as layout  # noqa: E402
+from ObyG.ocr import text_boxes  # noqa: E402
 from test_text_boxes import blank  # noqa: E402
 
 

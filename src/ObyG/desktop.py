@@ -8,7 +8,7 @@ import sys
 import webview
 from webview.dom import DOMEventHandler
 
-from ObyG.core.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
+from ObyG.infra.image_utils import EXTENSIONS as IMAGE_EXTENSIONS
 from ObyG.server import ObyGLocalServer, ServerAppState
 
 

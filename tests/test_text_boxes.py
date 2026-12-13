@@ -8,7 +8,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ObyG.core import text_boxes  # noqa: E402
+from ObyG.ocr import text_boxes  # noqa: E402
 
 W, H = 1000, 1400
 CH = 24  # synthetic character size in pixels

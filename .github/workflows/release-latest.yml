@@ -6,10 +6,10 @@ on:
       - main
     paths:
       - "src/**"
+      - "desktop/**"
       - "pyproject.toml"
       - "uv.lock"
-      - "ObyG.spec"
-      - "installer/**"
+      - "packaging/**"
       - ".github/workflows/release-latest.yml"
   workflow_dispatch:
 
@@ -47,8 +47,23 @@ jobs:
           uv python install 3.11
           uv sync --extra build
 
+      - name: Set up Node.js 20 & build desktop frontend
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Build desktop SPA
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build
+
       - name: Run unit tests
-        run: uv run python -m unittest discover -s tests -v
+        run: uv run --with pytest pytest tests -q -p no:cacheprovider
 
       - name: Stamp build metadata into build_info.py
         shell: pwsh
@@ -78,7 +93,7 @@ jobs:
       - name: Build Windows app directory (PyInstaller --onedir)
         shell: pwsh
         run: |
-          uv run pyinstaller ObyG.spec --clean --noconfirm
+          uv run pyinstaller packaging/ObyG.spec --clean --noconfirm
           if ($LASTEXITCODE -ne 0) {
             throw "PyInstaller failed with exit code $LASTEXITCODE."
           }
@@ -106,7 +121,7 @@ jobs:
           if ($pyproject -match 'version\s*=\s*"([^"]+)"') {
             $version = $Matches[1]
           }
-          & $iscc "/DMyAppVersion=$version" "installer\ObyG.iss"
+          & $iscc "/DMyAppVersion=$version" "packaging\ObyG.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "ISCC.exe failed with exit code $LASTEXITCODE."
           }

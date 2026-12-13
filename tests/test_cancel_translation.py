@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ObyG.core.translator import TranslationResult
-from ObyG.core.workspace_state import WorkspacePhase
+from ObyG.translation.translator import TranslationResult
+from ObyG.workspace.state import WorkspacePhase
 from ObyG.server.state import ServerAppState
 
 
@@ -36,8 +36,8 @@ class CancelTranslationTests(unittest.TestCase):
             worker_done.set()
             return TranslationResult(translations={0: ["Xin chào"]}, completed_pages={0})
 
-        with mock.patch("ObyG.server.state.translate_chapter", fake_translate), mock.patch(
-            "ObyG.server.state.create_genai_client", mock.MagicMock()
+        with mock.patch("ObyG.server.translation_service.translate_chapter", fake_translate), mock.patch(
+            "ObyG.server.translation_service.create_genai_client", mock.MagicMock()
         ):
             self.state.start_translation(scope="chapter")
             self.assertTrue(in_call.wait(5))

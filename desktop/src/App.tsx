@@ -1,28 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, eventsUrl } from "./api";
-import { ApiKeysModal } from "./components/ApiKeysModal";
-import { useConfirm } from "./components/ConfirmDialog";
-import { EditPanel } from "./components/EditPanel";
-import { ExportSettingsModal } from "./components/ExportSettingsModal";
-import { HeaderBar } from "./components/HeaderBar";
-import { ImageViewer } from "./components/ImageViewer";
-import { PagePickerModal } from "./components/PagePickerModal";
-import { SavedChaptersModal } from "./components/SavedChaptersModal";
-import { SetupPanel } from "./components/SetupPanel";
-import { SplitPane } from "./components/SplitPane";
-import { TranslateModal } from "./components/TranslateModal";
-import { UpdateModal } from "./components/UpdateModal";
-import { deleteRow } from "./rowOps";
-import { getSoundEnabled, playNotificationSound, setSoundEnabled as persistSoundEnabled } from "./sound";
+import { api } from "./api/api";
 import type {
   AppConfig,
   BilingualLineItem,
-  ConnectionState,
   EditPagePayload,
   EditSyncStatus,
   UpdateState,
-  WorkspaceSnapshot,
-} from "./types";
+} from "./api/types";
+import { EditPanel } from "./features/editor/EditPanel";
+import { ImageViewer } from "./features/editor/ImageViewer";
+import { HeaderBar } from "./features/layout/HeaderBar";
+import { SplitPane } from "./features/layout/SplitPane";
+import { ApiKeysModal } from "./features/modals/ApiKeysModal";
+import { ExportSettingsModal } from "./features/modals/ExportSettingsModal";
+import { PagePickerModal } from "./features/modals/PagePickerModal";
+import { SavedChaptersModal } from "./features/modals/SavedChaptersModal";
+import { TranslateModal } from "./features/modals/TranslateModal";
+import { UpdateModal } from "./features/modals/UpdateModal";
+import { SetupPanel } from "./features/setup/SetupPanel";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
+import { deleteRow } from "./lib/rowOps";
+import {
+  getSoundEnabled,
+  playNotificationSound,
+  setSoundEnabled as persistSoundEnabled,
+} from "./lib/sound";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
@@ -44,10 +47,6 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
-  const confirm = useConfirm();
-  const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
-  const [connState, setConnState] = useState<ConnectionState>("bootstrapping");
-
   const [editPage, setEditPage] = useState<EditPagePayload | null>(null);
   const [selectedRowIndex, setSelectedRowIndex] = useState(0);
   const [showBoxOverlay, setShowBoxOverlay] = useState(true);
@@ -57,26 +56,8 @@ export default function App() {
   const flushEditRef = useRef<(() => Promise<void>) | null>(null);
 
   const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
-  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
   const autoCheckedRef = useRef(false);
-
-  useEffect(() => {
-    const onRequestClose = async () => {
-      const ok = await confirm({
-        title: "Xác nhận thoát ObyG",
-        message: "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
-        confirmText: "Hủy tác vụ & Thoát",
-        cancelText: "Ở lại",
-        variant: "warning",
-      });
-      if (ok) {
-        await window.pywebview?.api?.confirm_close?.();
-      }
-    };
-    window.addEventListener("obyg:request-close", onRequestClose);
-    return () => window.removeEventListener("obyg:request-close", onRequestClose);
-  }, [confirm]);
 
   const loadEditPage = useCallback(async (idx: number) => {
     try {
@@ -88,95 +69,11 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    let receivedSseState = false;
-    const es = new EventSource(eventsUrl());
-    es.onopen = () => setConnState("connected");
-    es.onerror = () =>
-      setConnState((prev) => (prev === "bootstrapping" ? "offline" : "reconnecting"));
-
-    const fallbackTimer = window.setTimeout(() => {
-      if (!receivedSseState) {
-        api
-          .getState()
-          .then((snap) => {
-            if (!receivedSseState) {
-              setSnapshot(snap);
-              setConnState("connected");
-              if (snap.is_edit_mode) {
-                loadEditPage(snap.current_img_index);
-              }
-            }
-          })
-          .catch(() => setConnState("offline"));
-      }
-    }, 800);
-
-    es.addEventListener("state", (ev) => {
-      receivedSseState = true;
-      setConnState("connected");
-      const snap = JSON.parse((ev as MessageEvent).data) as WorkspaceSnapshot;
-      setSnapshot(snap);
-      if (snap.is_edit_mode) {
-        loadEditPage(snap.current_img_index);
-      }
+  const { snapshot, setSnapshot, connState, updateState, setUpdateState } =
+    useWorkspaceStream({
+      loadEditPage,
+      onEditSyncChange: setEditSync,
     });
-
-    es.addEventListener("progress", (ev) => {
-      const p = JSON.parse((ev as MessageEvent).data);
-      setSnapshot((prev) =>
-        prev
-          ? {
-              ...prev,
-              progress_ratio: p.ratio ?? prev.progress_ratio,
-              status_text: p.status_text ?? prev.status_text,
-              job: p.job ?? prev.job,
-              key_pool: p.key_pool ?? prev.key_pool,
-            }
-          : prev
-      );
-    });
-
-    es.addEventListener("page_started", (ev) => {
-      const { index } = JSON.parse((ev as MessageEvent).data);
-      setSnapshot((prev) =>
-        prev && prev.is_running && !prev.is_paused ? { ...prev, current_img_index: index } : prev
-      );
-    });
-
-    es.addEventListener("log", (ev) => {
-      const { message, clear } = JSON.parse((ev as MessageEvent).data);
-      setSnapshot((prev) => {
-        if (!prev) return prev;
-        const nextLogs = clear ? (message ? [message] : []) : [...prev.logs, message];
-        return { ...prev, logs: nextLogs.slice(-500) };
-      });
-    });
-
-    es.addEventListener("job_done", (ev) => {
-      const { kind, snapshot: snap } = JSON.parse((ev as MessageEvent).data);
-      setSnapshot(snap);
-      if (snap.is_edit_mode) {
-        setEditSync("clean");
-        loadEditPage(snap.current_img_index);
-      }
-      if (kind === "ocr" || kind === "translate") {
-        playNotificationSound("success");
-      } else if (kind === "ocr_error") {
-        playNotificationSound("error");
-      }
-    });
-
-    es.addEventListener("update_state", (ev) => {
-      const next = JSON.parse((ev as MessageEvent).data) as UpdateState;
-      setUpdateState(next);
-    });
-
-    return () => {
-      window.clearTimeout(fallbackTimer);
-      es.close();
-    };
-  }, [loadEditPage]);
 
   useEffect(() => {
     const isDark = snapshot?.config.theme === "dark";
@@ -201,7 +98,7 @@ export default function App() {
       .catch(() => {
         // Ignore background update check errors on startup
       });
-  }, [connState, snapshot]);
+  }, [connState, snapshot, setUpdateState]);
 
   const handleGoToPage = useCallback(
     async (idx: number) => {
@@ -214,63 +111,23 @@ export default function App() {
         setSnapshot((prev) => (prev ? { ...prev, current_img_index: idx } : prev));
       }
     },
-    [snapshot, loadEditPage]
+    [snapshot, loadEditPage, setSnapshot]
   );
 
-  useEffect(() => {
-    const onKeyDown = async (e: KeyboardEvent) => {
-      if (e.key === "Escape" && activeModal.kind !== "none") {
-        e.preventDefault();
-        setActiveModal({ kind: "none" });
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
-        if (activeModal.kind === "none" && snapshot?.files.length) {
-          e.preventDefault();
-          setActiveModal({ kind: "page_picker" });
-        }
-      } else if (snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
-        const k = e.key.toLowerCase();
-        if (k === "s" && !e.shiftKey) {
-          e.preventDefault();
-          await flushEditRef.current?.();
-          await api.saveDraft();
-          setEditSync("clean");
-        } else if (k === "s" && e.shiftKey) {
-          e.preventDefault();
-          await flushEditRef.current?.();
-          const dest = await window.pywebview?.api?.pick_save_txt();
-          if (dest) {
-            await api.exportFinal(dest);
-            setEditSync("clean");
-          }
-        } else if (k === "z" && !e.shiftKey) {
-          e.preventDefault();
-          await flushEditRef.current?.();
-          const p = await api.undoPage(snapshot.current_img_index);
-          setEditPage(p);
-          if (p.selected_row !== undefined) setSelectedRowIndex(p.selected_row);
-          setEditSync("dirty");
-        } else if (k === "y" || (k === "z" && e.shiftKey)) {
-          e.preventDefault();
-          await flushEditRef.current?.();
-          const p = await api.redoPage(snapshot.current_img_index);
-          setEditPage(p);
-          if (p.selected_row !== undefined) setSelectedRowIndex(p.selected_row);
-          setEditSync("dirty");
-        } else if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          if (snapshot.current_img_index > 0) await handleGoToPage(snapshot.current_img_index - 1);
-        } else if (e.key === "ArrowRight") {
-          e.preventDefault();
-          if (snapshot.current_img_index < snapshot.files.length - 1)
-            await handleGoToPage(snapshot.current_img_index + 1);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [snapshot, activeModal.kind, handleGoToPage]);
+  const handleCloseModal = useCallback(() => setActiveModal({ kind: "none" }), []);
+  const handleOpenPagePicker = useCallback(() => setActiveModal({ kind: "page_picker" }), []);
+
+  useGlobalShortcuts({
+    snapshot,
+    modalOpen: activeModal.kind !== "none",
+    flushEditRef,
+    onCloseModal: handleCloseModal,
+    onOpenPagePicker: handleOpenPagePicker,
+    onGoToPage: handleGoToPage,
+    onSetEditPage: setEditPage,
+    onSetSelectedRowIndex: setSelectedRowIndex,
+    onSetEditSync: setEditSync,
+  });
 
   if (!snapshot) {
     return (
@@ -318,6 +175,7 @@ export default function App() {
     await flushEditRef.current?.();
     await handleItemsChange(edit.items, true, edit.selected);
   };
+
   const currentFile = snapshot.files[snapshot.current_img_index];
 
   return (
@@ -451,7 +309,7 @@ export default function App() {
               onToggleRuby={() => {
                 const next = !Boolean(snapshot.config.export_furigana ?? rubyVisible);
                 setRubyVisible(next);
-                updateConfig({ export_furigana: next });
+                void updateConfig({ export_furigana: next });
               }}
               onChangeFontPx={(px) => updateConfig({ editor_font_px: px })}
               onChangeViewMode={(mode) => updateConfig({ translation_view_mode: mode })}
@@ -508,7 +366,7 @@ export default function App() {
           onOpenedSnapshot={(snap) => {
             setSnapshot(snap);
             setEditSync("clean");
-            if (snap.is_edit_mode) loadEditPage(snap.current_img_index);
+            if (snap.is_edit_mode) void loadEditPage(snap.current_img_index);
           }}
         />
       )}

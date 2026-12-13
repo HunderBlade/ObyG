@@ -7,7 +7,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 
-from ObyG.core.translator import (
+from ObyG.translation.translator import (
     TRANSLATION_CHUNK_MAX_PAGES,
     build_translation_chunks,
     parse_translation_response,

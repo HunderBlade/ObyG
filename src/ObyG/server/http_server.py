@@ -15,7 +15,7 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from ObyG.core.workspace_state import InvalidStateTransitionError
+from ObyG.workspace.state import InvalidStateTransitionError
 from ObyG.server.state import ServerAppState
 
 

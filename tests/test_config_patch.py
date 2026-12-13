@@ -1,13 +1,13 @@
 import dataclasses
 import unittest
 
-from ObyG.core.config import (
+from ObyG.workspace.config import (
     CONFIG_PATCH_ALIASES,
     AppConfig,
     apply_config_patch,
 )
 
-from ObyG.core.config import API_MODE_OPTIONS, DEFAULT_API_MODE
+from ObyG.workspace.config import API_MODE_OPTIONS, DEFAULT_API_MODE
 
 c_api_other = next((m for m in API_MODE_OPTIONS if m != DEFAULT_API_MODE), DEFAULT_API_MODE)
 

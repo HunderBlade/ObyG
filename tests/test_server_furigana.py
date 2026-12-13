@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from ObyG.core.config import load_checkpoint
+from ObyG.workspace.checkpoints import load_checkpoint
 from ObyG.server.state import ServerAppState
 
 

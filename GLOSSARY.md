@@ -15,3 +15,11 @@ _Avoid_: translation mode (khi nói với người dùng), Không dịch
 **Chính sách dịch**:
 Quy tắc quyết định khi nào hệ thống dịch và khi nào hiện cột bản Việt, dựa trên **Chế độ dịch**, chế độ OCR và nội dung đã OCR. Prompt Manga VI tắt việc dịch bất kể **Chế độ dịch**.
 _Avoid_: translation flag, NONE
+
+**Chương đã lưu**:
+Bản lưu checkpoint cục bộ của một lô ảnh trong quá trình OCR và biên tập, phân biệt với tệp `.txt` đã xuất ra ngoài.
+_Avoid_: session file, backup
+
+**Vùng khoanh**:
+Vùng chữ do người dùng khoanh thủ công trên ảnh để Re-OCR, khác với khung `box_2d` do bộ nhận diện tự động sinh ra.
+_Avoid_: crop box, marquee

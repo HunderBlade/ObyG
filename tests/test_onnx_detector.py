@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from ObyG.core.onnx_detector import (
+from ObyG.ocr.onnx_detector import (
     DetectedBox,
     letterbox_image,
     merge_and_group_detections,

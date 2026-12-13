@@ -5,8 +5,8 @@ import threading
 import time
 import unittest
 
-from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import (
+from ObyG.ocr.batch_runner import OcrBatchRunner
+from ObyG.workspace.config import (
     DEFAULT_THREADS,
     DEFAULT_THINKING,
     AppConfig,
@@ -14,14 +14,14 @@ from ObyG.core.config import (
     load_config,
     save_config,
 )
-from ObyG.core.gemini_client import FatalOcrError, is_fatal_api_error
-from ObyG.core.image_utils import (
+from ObyG.infra.gemini_client import FatalOcrError, is_fatal_api_error
+from ObyG.infra.image_utils import (
     EXTENSIONS,
     build_image_filedialog_pattern,
     collect_image_files,
     prepare_image_bytes,
 )
-from ObyG.core.prompts import (
+from ObyG.ocr.prompts import (
     PROMPT,
     PROMPT_VI,
     REGION_OCR_PROMPT,
@@ -311,7 +311,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
         self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "state.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "ocr_service.py").read_text(encoding="utf-8")
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=False)", src)
         self.assertIn("get_ocr_prompt(cfg.prompt_mode, is_region=True)", src)
 
@@ -369,7 +369,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertTrue(is_fatal_api_error(RuntimeError("Error: 400 Bad Request")))
 
     def test_format_friendly_api_error_treats_timeout_with_400_or_404_as_network_error(self) -> None:
-        from ObyG.core.gemini_client import format_friendly_api_error
+        from ObyG.infra.gemini_client import format_friendly_api_error
 
         self.assertEqual(
             format_friendly_api_error(RuntimeError("Request timed out after 400ms")),

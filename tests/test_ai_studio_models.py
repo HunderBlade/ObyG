@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import (
+from ObyG.ocr.batch_runner import OcrBatchRunner
+from ObyG.workspace.config import (
     DEFAULT_MODEL,
     DEFAULT_PROMPT_MODE,
     DEFAULT_THINKING,
@@ -20,7 +20,7 @@ from ObyG.core.config import (
     normalize_thinking_level,
     save_config,
 )
-from ObyG.core.gemini_client import (
+from ObyG.infra.gemini_client import (
     ModelOption,
     build_thinking_config_kwargs,
     fetch_available_models,
@@ -173,7 +173,7 @@ class TestKeyValidationAndFatalErrors(unittest.TestCase):
     def test_obyg_wires_dual_client_and_fatal_ocr_error(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("server/state.py",)
+            for rel in ("server/state.py", "server/ocr_service.py", "server/translation_service.py")
         )
         self.assertIn("create_genai_client", src)
         self.assertIn("is_fatal_api_error", src)
@@ -206,7 +206,7 @@ class TestConfigModelPersistenceAndResume(unittest.TestCase):
     def test_unused_model_constant_removed_and_runtime_supports_thinking_preserved(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("server/state.py",)
+            for rel in ("server/state.py", "server/ocr_service.py", "server/translation_service.py")
         )
         self.assertNotIn('MODEL = "gemini-3.5-flash-lite"', src)
         self.assertIn("supports_thinking=", src)

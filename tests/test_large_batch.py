@@ -4,27 +4,29 @@ import tempfile
 import time
 import unittest
 
-from ObyG.core.batch_runner import (
+from ObyG.ocr.batch_runner import (
     OcrBatchRunner,
     ProgressSnapshot,
     estimate_remaining_seconds,
     format_progress_status,
 )
-from ObyG.core.config import (
-    MAX_LOG_LINES,
-    MAX_RECOMMENDED_BATCH_SIZE,
-    MAX_THREADS,
-    MIN_THREADS,
-    THREAD_OPTIONS,
+from ObyG.workspace.checkpoints import (
     BatchCheckpoint,
-    RuntimeBatchConfig,
     build_checkpoint_path,
     clear_checkpoint,
     load_checkpoint,
     save_checkpoint,
 )
-from ObyG.core.gemini_client import FatalOcrError
-from ObyG.core.image_utils import build_page_checkpoint_keys, collect_image_files
+from ObyG.workspace.config import (
+    MAX_LOG_LINES,
+    MAX_RECOMMENDED_BATCH_SIZE,
+    MAX_THREADS,
+    MIN_THREADS,
+    THREAD_OPTIONS,
+    RuntimeBatchConfig,
+)
+from ObyG.infra.gemini_client import FatalOcrError
+from ObyG.infra.image_utils import build_page_checkpoint_keys, collect_image_files
 
 _TEST_CP_FILE = "test_checkpoint.json"
 
@@ -479,7 +481,7 @@ class TestProjectScopedCheckpoints(unittest.TestCase):
                 sleep_slice=0.005,
                 clear_on_complete=False,
             )
-            with patch("ObyG.core.batch_runner.save_checkpoint", side_effect=slow_save):
+            with patch("ObyG.ocr.batch_runner.save_checkpoint", side_effect=slow_save):
                 runner.start()
                 self.assertTrue(writing.wait(timeout=5.0))
                 t0 = time.perf_counter()

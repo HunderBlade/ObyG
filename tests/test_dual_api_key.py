@@ -6,8 +6,8 @@ import tempfile
 import time
 import unittest
 
-from ObyG.core.batch_runner import OcrBatchRunner
-from ObyG.core.config import (
+from ObyG.ocr.batch_runner import OcrBatchRunner
+from ObyG.workspace.config import (
     API_PROVIDER_AI_STUDIO,
     API_PROVIDER_VERTEX_EXPRESS,
     DEFAULT_API_MODE,
@@ -17,7 +17,7 @@ from ObyG.core.config import (
     normalize_api_mode,
     save_config,
 )
-from ObyG.core.gemini_client import _sanitize_error_message, create_genai_client
+from ObyG.infra.gemini_client import _sanitize_error_message, create_genai_client
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -136,7 +136,7 @@ class TestDualApiKeySupport(unittest.TestCase):
     def test_obyg_ui_exposes_api_mode_dropdown_and_does_not_block_aq_keys(self) -> None:
         src = "\n".join(
             (ROOT / "src" / "ObyG" / rel).read_text(encoding="utf-8")
-            for rel in ("server/state.py",)
+            for rel in ("server/state.py", "server/ocr_service.py", "server/translation_service.py")
         )
         self.assertIn("api_mode", src)
         self.assertIn("create_genai_client", src)
