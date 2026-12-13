@@ -56,12 +56,12 @@ ObyG/
 │   ├── FLOWS.md
 │   └── IMPLEMENTATION.md
 ├── packaging/
-│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.0)
+│   ├── ObyG.iss                       # Inno Setup 6 (MyAppVersion 0.5.1)
 │   └── ObyG.spec                      # PyInstaller (--onedir, nhúng desktop/dist)
 ├── src/ObyG/
 │   ├── __init__.py
 │   ├── __main__.py                    # Entrypoint -> ObyG.desktop:main
-│   ├── build_info.py                  # APP_VERSION="0.5.0", BUILD_SHA="dev"
+│   ├── build_info.py                  # APP_VERSION="0.5.1", BUILD_SHA="dev"
 │   ├── desktop.py                     # Edge WebView2 + JsBridge + close guard
 │   ├── ocr/
 │   │   ├── __init__.py

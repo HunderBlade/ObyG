@@ -1,6 +1,6 @@
 """Embedded build metadata for ObyG (overwritten by CI during release packaging)."""
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 BUILD_SHA = "dev"
 BUILT_AT = "local"
 
