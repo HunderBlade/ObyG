@@ -14,6 +14,7 @@ import { useConfirm } from "./features/layout/ConfirmDialog";
 import { SplitPane } from "./features/layout/SplitPane";
 import { ApiKeysModal } from "./features/modals/ApiKeysModal";
 import { ExportSettingsModal } from "./features/modals/ExportSettingsModal";
+import { HelpModal } from "./features/modals/HelpModal";
 import { PagePickerModal } from "./features/modals/PagePickerModal";
 import { SavedChaptersModal } from "./features/modals/SavedChaptersModal";
 import { TranslateModal } from "./features/modals/TranslateModal";
@@ -51,6 +52,7 @@ type ActiveModal =
   | { kind: "api_keys" }
   | { kind: "translate" }
   | { kind: "export_settings" }
+  | { kind: "help" }
   | { kind: "update" };
 
 export default function App() {
@@ -237,6 +239,7 @@ export default function App() {
 
   const handleCloseModal = useCallback(() => setActiveModal({ kind: "none" }), []);
   const handleOpenPagePicker = useCallback(() => setActiveModal({ kind: "page_picker" }), []);
+  const handleOpenHelp = useCallback(() => setActiveModal({ kind: "help" }), []);
 
   useGlobalShortcuts({
     snapshot,
@@ -246,6 +249,7 @@ export default function App() {
     onCloseModal: handleCloseModal,
     onClearMultiSelect: handleClearMultiSelect,
     onOpenPagePicker: handleOpenPagePicker,
+    onOpenHelp: handleOpenHelp,
     onGoToPage: handleGoToPage,
     onSetEditPage: setEditPage,
     onSetSelectedRowIndex: syncSingleSelection,
@@ -347,6 +351,7 @@ export default function App() {
           }
         }}
         onOpenSavedChapters={() => setActiveModal({ kind: "saved_chapters" })}
+        onOpenHelp={handleOpenHelp}
         onOpenUpdate={() => {
           setActiveModal({ kind: "update" });
           if (
@@ -580,6 +585,10 @@ export default function App() {
           onClose={() => setActiveModal({ kind: "none" })}
           onSave={updateConfig}
         />
+      )}
+
+      {activeModal.kind === "help" && (
+        <HelpModal open onClose={() => setActiveModal({ kind: "none" })} />
       )}
 
       {activeModal.kind === "update" && (

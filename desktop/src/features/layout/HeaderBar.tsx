@@ -14,6 +14,7 @@ interface Props {
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onOpenSavedChapters: () => void;
+  onOpenHelp: () => void;
   onOpenUpdate: () => void;
 }
 
@@ -30,6 +31,7 @@ export function HeaderBar({
   onToggleTheme,
   onToggleSound,
   onOpenSavedChapters,
+  onOpenHelp,
   onOpenUpdate,
 }: Props) {
   const isConnected = connState === "connected";
@@ -135,6 +137,21 @@ export function HeaderBar({
 
         <button
           type="button"
+          onClick={onOpenHelp}
+          title="Hướng dẫn sử dụng (F1)"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
+          style={{
+            background: "var(--bg-input)",
+            borderColor: "var(--border)",
+            color: "var(--text-main)",
+          }}
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Hướng dẫn</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleSound}
           title={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
           aria-label={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
@@ -161,10 +178,6 @@ export function HeaderBar({
         >
           {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
-
-        <span className="sr-only">
-          <BookOpen className="w-4 h-4" />
-        </span>
       </div>
     </header>
   );
