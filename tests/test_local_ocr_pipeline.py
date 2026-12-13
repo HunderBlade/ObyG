@@ -9,12 +9,18 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from ObyG.workspace.config import PROMPT_MODE_MANGA_JP_EN, PROMPT_MODE_MANGA_JP_SFX, PROMPT_MODE_MANGA_VI
+from ObyG.workspace.config import (
+    PROMPT_MODE_MANGA_JP_EN,
+    PROMPT_MODE_MANGA_JP_SFX,
+    PROMPT_MODE_MANGA_VI,
+)
 from ObyG.ocr.local_ocr_pipeline import (
     LocalOcrRequest,
     _place_label_rect,
     build_local_ocr_request,
+    build_local_ocr_requests,
     local_detector_supported,
+    partition_boxes_into_webtoon_bands,
 )
 from ObyG.ocr.onnx_detector import DetectedBox
 from ObyG.ocr.prompts import CROP_OCR_PROMPT
@@ -22,12 +28,13 @@ from ObyG.ocr.prompts import CROP_OCR_PROMPT
 
 def test_local_detector_supported_modes() -> None:
     with patch("ObyG.ocr.local_ocr_pipeline.onnx_detector_available", return_value=True):
-        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is True
-        assert local_detector_supported(PROMPT_MODE_MANGA_JP_SFX) is True
-        assert local_detector_supported(PROMPT_MODE_MANGA_VI) is False
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN, "jp") is True
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_SFX, "jp") is True
+        assert local_detector_supported(PROMPT_MODE_MANGA_VI, "vi") is True
+        assert local_detector_supported("", "ko") is True
 
     with patch("ObyG.ocr.local_ocr_pipeline.onnx_detector_available", return_value=False):
-        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN) is False
+        assert local_detector_supported(PROMPT_MODE_MANGA_JP_EN, "jp") is False
 
 
 def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> None:
@@ -125,3 +132,63 @@ def test_place_label_rect_avoids_overlapping_close_badges() -> None:
 def test_crop_ocr_prompt_warns_against_numerical_id_order() -> None:
     assert "NOT the reading order" in CROP_OCR_PROMPT
     assert "NEVER blindly output `1, 2, 3" in CROP_OCR_PROMPT
+
+
+def test_multilingual_build_local_ocr_requests_and_webtoon_tiling(tmp_path: Path) -> None:
+    img_path = tmp_path / "webtoon.png"
+    Image.new("RGB", (800, 4000), (255, 255, 255)).save(img_path)
+
+    detected = [
+        DetectedBox(100.0, 120.0, 400.0, 280.0, 0.90, "text_bubble"),
+        DetectedBox(200.0, 1950.0, 520.0, 2120.0, 0.88, "text_bubble"),
+        DetectedBox(150.0, 3600.0, 500.0, 3820.0, 0.91, "text_bubble"),
+    ]
+    bands = partition_boxes_into_webtoon_bands(detected, 800, 4000)
+    assert len(bands) >= 2
+    assert sum(len(b[2]) for b in bands) == len(detected)
+
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        reqs = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="ko",
+            reading_direction="ltr",
+            include_sfx=False,
+        )
+
+    assert len(reqs) == len(bands)
+    assert "Korean manhwa" in reqs[0].contents[-1]
+    assert "Left-to-Right, Top-to-Bottom" in reqs[0].contents[-1]
+    assert '"ruby": []' in reqs[0].contents[-1]
+
+    # Parse last band and verify coordinates map back to full-page 0..1000 space
+    last_req = reqs[-1]
+    raw_last = json.dumps([{"id": 1, "text": "안녕하세요", "ruby": [], "is_sfx": False}])
+    items, has_invalid = last_req.parse(raw_last)
+    assert has_invalid is False
+    assert len(items) == 1
+    assert items[0]["text"] == "안녕하세요"
+    assert items[0]["box_2d"] == [900, 188, 955, 625]
+
+
+def test_auto_language_prompt_preserves_spanish_diacritics_and_disables_ruby(tmp_path: Path) -> None:
+    img_path = tmp_path / "es_page.png"
+    Image.new("RGB", (600, 900), color="white").save(img_path)
+    detected = [DetectedBox(100.0, 100.0, 400.0, 300.0, 0.92, "text_bubble")]
+
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        reqs = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="auto",
+            reading_direction="ltr",
+            include_sfx=False,
+        )
+
+    assert len(reqs) == 1
+    prompt_text = reqs[0].contents[-1]
+    assert "auto-detect source language" in prompt_text
+    assert "¿, ¡, ñ" in prompt_text
+    assert "without translating or anglicizing" in prompt_text
+    assert '"ruby": []' in prompt_text
+    assert "Left-to-Right, Top-to-Bottom" in prompt_text

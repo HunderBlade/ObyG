@@ -50,14 +50,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export function imageUrl(index: number): string {
+export function imageUrl(index: number, cacheKey?: string | number): string {
   const { apiBase, token } = getBootstrap();
-  return `${apiBase}/api/image/${index}?token=${encodeURIComponent(token)}`;
+  const v = cacheKey !== undefined && cacheKey !== "" ? `&v=${encodeURIComponent(String(cacheKey))}` : "";
+  return `${apiBase}/api/image/${index}?token=${encodeURIComponent(token)}${v}`;
 }
 
-export function thumbnailUrl(index: number, overlay: boolean): string {
+export function thumbnailUrl(index: number, overlay: boolean, cacheKey?: string | number): string {
   const { apiBase, token } = getBootstrap();
-  return `${apiBase}/api/thumbnail/${index}?overlay=${overlay ? "1" : "0"}&token=${encodeURIComponent(token)}`;
+  const v = cacheKey !== undefined && cacheKey !== "" ? `&v=${encodeURIComponent(String(cacheKey))}` : "";
+  return `${apiBase}/api/thumbnail/${index}?overlay=${overlay ? "1" : "0"}&token=${encodeURIComponent(token)}${v}`;
 }
 
 export function eventsUrl(): string {
@@ -129,6 +131,11 @@ export const api = {
     request<WorkspaceSnapshot>("/api/checkpoints/reopen-txt", {
       method: "POST",
       body: JSON.stringify({ txt_path: txtPath }),
+    }),
+  renameCheckpoint: (checkpointFile: string, chapterName: string) =>
+    request<{ item: CheckpointSummary }>("/api/checkpoints/rename", {
+      method: "POST",
+      body: JSON.stringify({ checkpoint_file: checkpointFile, chapter_name: chapterName }),
     }),
   deleteCheckpoint: (checkpointFile: string) =>
     request<{ deleted: boolean }>("/api/checkpoints", {

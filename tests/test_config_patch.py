@@ -18,8 +18,13 @@ SAMPLE_VALUES = {
     "thinking_level": "low",
     "num_threads": 7,
     "model": "gemini-sample-model",
+    "translation_model": "gemini-2.5-pro",
+    "translation_thinking_level": "high",
     "api_mode": c_api_other,
     "prompt_mode": "manga_jp_sfx",
+    "source_language": "ko",
+    "reading_direction": "ltr",
+    "include_sfx": True,
     "export_furigana": True,
     "theme": "light",
     "translation_view_mode": "interleaved",
@@ -82,6 +87,36 @@ class ConfigPatchTests(unittest.TestCase):
     def test_unknown_keys_ignored(self) -> None:
         base = AppConfig()
         self.assertEqual(apply_config_patch(base, {"not_a_field": 1}), base)
+
+    def test_optional_translation_model_and_thinking_round_trip(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+        from ObyG.workspace.config import load_config, save_config
+
+        cfg = apply_config_patch(
+            AppConfig(),
+            {"translation_model": "  gemini-2.5-pro ", "translation_thinking_level": "high"},
+        )
+        self.assertEqual(cfg.translation_model, "gemini-2.5-pro")
+        self.assertEqual(cfg.translation_thinking_level, "high")
+
+        cleared = apply_config_patch(cfg, {"translation_model": "", "translation_thinking_level": ""})
+        self.assertEqual(cleared.translation_model, "")
+        self.assertEqual(cleared.translation_thinking_level, "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            self.assertTrue(save_config(cfg_path, cfg))
+            reloaded = load_config(cfg_path)
+            self.assertEqual(reloaded.translation_model, "gemini-2.5-pro")
+            self.assertEqual(reloaded.translation_thinking_level, "high")
+
+            # Legacy config without translation_model/translation_thinking_level falls back to ''
+            cfg_path.write_text(json.dumps({"api_key": "k", "model": "gemini-3.5-flash-lite"}), encoding="utf-8")
+            legacy = load_config(cfg_path)
+            self.assertEqual(legacy.translation_model, "")
+            self.assertEqual(legacy.translation_thinking_level, "")
 
 
 if __name__ == "__main__":

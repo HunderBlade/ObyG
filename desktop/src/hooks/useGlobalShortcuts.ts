@@ -10,8 +10,10 @@ import { useConfirm } from "../features/layout/ConfirmDialog";
 interface UseGlobalShortcutsOptions {
   snapshot: WorkspaceSnapshot | null;
   modalOpen: boolean;
+  hasMultiSelection?: boolean;
   flushEditRef: MutableRefObject<(() => Promise<void>) | null>;
   onCloseModal: () => void;
+  onClearMultiSelect?: () => void;
   onOpenPagePicker: () => void;
   onGoToPage: (idx: number) => Promise<void>;
   onSetEditPage: (page: EditPagePayload | null) => void;
@@ -22,8 +24,10 @@ interface UseGlobalShortcutsOptions {
 export function useGlobalShortcuts({
   snapshot,
   modalOpen,
+  hasMultiSelection = false,
   flushEditRef,
   onCloseModal,
+  onClearMultiSelect,
   onOpenPagePicker,
   onGoToPage,
   onSetEditPage,
@@ -51,10 +55,17 @@ export function useGlobalShortcuts({
 
   useEffect(() => {
     const onKeyDown = async (e: KeyboardEvent) => {
-      if (e.key === "Escape" && modalOpen) {
-        e.preventDefault();
-        onCloseModal();
-        return;
+      if (e.key === "Escape") {
+        if (modalOpen) {
+          e.preventDefault();
+          onCloseModal();
+          return;
+        }
+        if (hasMultiSelection && onClearMultiSelect) {
+          e.preventDefault();
+          onClearMultiSelect();
+          return;
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
         if (!modalOpen && snapshot?.files.length) {
@@ -81,14 +92,14 @@ export function useGlobalShortcuts({
           await flushEditRef.current?.();
           const p = await api.undoPage(snapshot.current_img_index);
           onSetEditPage(p);
-          if (p.selected_row !== undefined) onSetSelectedRowIndex(p.selected_row);
+          onSetSelectedRowIndex(p.items.length ? (p.selected_row ?? 0) : -1);
           onSetEditSync("dirty");
         } else if (k === "y" || (k === "z" && e.shiftKey)) {
           e.preventDefault();
           await flushEditRef.current?.();
           const p = await api.redoPage(snapshot.current_img_index);
           onSetEditPage(p);
-          if (p.selected_row !== undefined) onSetSelectedRowIndex(p.selected_row);
+          onSetSelectedRowIndex(p.items.length ? (p.selected_row ?? 0) : -1);
           onSetEditSync("dirty");
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
@@ -105,8 +116,10 @@ export function useGlobalShortcuts({
   }, [
     snapshot,
     modalOpen,
+    hasMultiSelection,
     flushEditRef,
     onCloseModal,
+    onClearMultiSelect,
     onOpenPagePicker,
     onGoToPage,
     onSetEditPage,

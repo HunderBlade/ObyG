@@ -13,7 +13,13 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../../api/api";
-import type { AppConfig, ModelOption, WorkspaceSnapshot } from "../../api/types";
+import type {
+  AppConfig,
+  ModelOption,
+  ReadingDirection,
+  SourceLanguage,
+  WorkspaceSnapshot,
+} from "../../api/types";
 
 interface Props {
   snapshot: WorkspaceSnapshot;
@@ -56,6 +62,21 @@ export function SetupPanel({
   const activeModel = models.find((m) => m.name === config.model);
   const thinkingLevels = activeModel?.thinking_levels?.length
     ? activeModel.thinking_levels
+    : ["off", "minimal", "low", "medium", "high"];
+  const sourceLanguage: SourceLanguage =
+    config.source_language ?? (config.prompt_mode === "manga_vi" ? "vi" : "jp");
+  const readingDirection: ReadingDirection =
+    config.reading_direction ?? (sourceLanguage === "jp" || sourceLanguage === "vi" ? "rtl" : "ltr");
+  const includeSfx =
+    config.include_sfx ?? config.prompt_mode === "manga_jp_sfx";
+  const isViSource = sourceLanguage === "vi";
+  const showHonorifics = sourceLanguage === "jp" || sourceLanguage === "ko";
+  const translationModel = config.translation_model ?? "";
+  const translationThinking = config.translation_thinking_level ?? "";
+  const effectiveTranslationModelName = translationModel || config.model;
+  const activeTranslationModel = models.find((m) => m.name === effectiveTranslationModelName);
+  const translationThinkingLevels = activeTranslationModel?.thinking_levels?.length
+    ? activeTranslationModel.thinking_levels
     : ["off", "minimal", "low", "medium", "high"];
 
   const handlePickFolder = async () => {
@@ -149,22 +170,22 @@ export function SetupPanel({
         className="p-3 rounded-xl border space-y-2.5 text-xs"
         style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}
       >
-        <div className="flex items-center gap-2">
-          <label className="w-24 shrink-0 font-medium">API Key</label>
+        <div className="flex items-center gap-2 min-w-0">
+          <label className="w-24 shrink-0 font-medium whitespace-nowrap">API Key</label>
           <input
             type="password"
             disabled={is_running}
             value={config.api_key}
             onChange={(e) => onUpdateConfig({ api_key: e.target.value })}
             placeholder="AIza..."
-            className="flex-1 px-2.5 py-1.5 rounded-lg border outline-none selectable"
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border outline-none selectable"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
           />
           <button
             type="button"
             disabled={is_running}
             onClick={onOpenApiKeysModal}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
+            className="shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
             title="Quản lý nhiều API Keys"
           >
@@ -173,13 +194,13 @@ export function SetupPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="w-24 shrink-0 font-medium">Model</label>
+        <div className="flex items-center gap-2 min-w-0">
+          <label className="w-24 shrink-0 font-medium whitespace-nowrap">Model OCR</label>
           <select
             disabled={is_running}
             value={config.model}
             onChange={(e) => onUpdateConfig({ model: e.target.value })}
-            className="flex-1 px-2.5 py-1.5 rounded-lg border outline-none"
+            className="flex-1 min-w-0 w-full px-2.5 py-1.5 rounded-lg border outline-none"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
           >
             {models.map((m: ModelOption) => (
@@ -192,7 +213,7 @@ export function SetupPanel({
             type="button"
             disabled={is_running || refreshingModels}
             onClick={handleRefreshModels}
-            className="p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
+            className="shrink-0 p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
             title="Cập nhật danh sách Model"
           >
@@ -201,13 +222,13 @@ export function SetupPanel({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <div className="flex items-center gap-2">
-            <label className="w-24 shrink-0 font-medium">Thinking</label>
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Thinking</label>
             <select
               disabled={is_running || (activeModel && !activeModel.supports_thinking)}
               value={config.thinking_level}
               onChange={(e) => onUpdateConfig({ thinking_level: e.target.value })}
-              className="flex-1 px-2 py-1.5 rounded-lg border outline-none"
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
             >
               {thinkingLevels.map((lvl) => (
@@ -217,13 +238,13 @@ export function SetupPanel({
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="w-16 shrink-0 font-medium">Luồng</label>
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-20 shrink-0 font-medium whitespace-nowrap">Luồng</label>
             <select
               disabled={is_running}
               value={config.num_threads}
               onChange={(e) => onUpdateConfig({ num_threads: Number(e.target.value) })}
-              className="flex-1 px-2 py-1.5 rounded-lg border outline-none"
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
             >
               {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
@@ -236,48 +257,138 @@ export function SetupPanel({
         </div>
 
         <div className="grid grid-cols-2 gap-2">
-          <div className="flex items-center gap-2">
-            <label className="w-24 shrink-0 font-medium">Chế độ OCR</label>
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Model dịch</label>
             <select
-              disabled={is_running}
-              value={config.prompt_mode}
-              onChange={(e) => onUpdateConfig({ prompt_mode: e.target.value })}
-              className="flex-1 px-2 py-1.5 rounded-lg border outline-none"
+              disabled={is_running || isViSource}
+              value={translationModel}
+              onChange={(e) => onUpdateConfig({ translation_model: e.target.value })}
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              title={
+                isViSource
+                  ? "Ngôn ngữ nguồn là Tiếng Việt nên tắt dịch"
+                  : "Chọn model riêng để dịch (để trống = dùng chung Model OCR)"
+              }
             >
-              <option value="manga_jp">Manga JP (Furigana)</option>
-              <option value="manga_jp_sfx">Manga JP + SFX</option>
-              <option value="manga_vi">Manga Dịch Việt</option>
+              <option value="">Dùng chung Model OCR</option>
+              {translationModel && !models.some((m) => m.name === translationModel) && (
+                <option value={translationModel}>{translationModel}</option>
+              )}
+              {models.map((m: ModelOption) => (
+                <option key={m.name} value={m.name}>
+                  {m.display_name || m.name}
+                </option>
+              ))}
             </select>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="w-16 shrink-0 font-medium">Dịch</label>
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-20 shrink-0 font-medium whitespace-nowrap">Thinking</label>
+            <select
+              disabled={
+                is_running ||
+                isViSource ||
+                (activeTranslationModel && !activeTranslationModel.supports_thinking)
+              }
+              value={translationThinking}
+              onChange={(e) => onUpdateConfig({ translation_thinking_level: e.target.value })}
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
+              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              title="Mức Thinking riêng cho Model dịch (để trống = theo Thinking OCR)"
+            >
+              <option value="">Theo OCR</option>
+              {translationThinkingLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Ngôn ngữ</label>
             <select
               disabled={is_running}
+              value={sourceLanguage}
+              onChange={(e) =>
+                onUpdateConfig({ source_language: e.target.value as SourceLanguage })
+              }
+              title="Chọn ngôn ngữ gốc trên ảnh (chọn Khác để tự nhận diện ES, FR, RU, Thái...)"
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
+              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            >
+              <option value="jp">Nhật (Manga)</option>
+              <option value="en">Anh (Comic / EN)</option>
+              <option value="zh">Trung (Manhua)</option>
+              <option value="ko">Hàn (Manhwa)</option>
+              <option value="vi">Việt (Chỉ OCR)</option>
+              <option value="auto">Khác (Tự nhận diện)</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-20 shrink-0 font-medium whitespace-nowrap">Chiều đọc</label>
+            <select
+              disabled={is_running}
+              value={readingDirection}
+              onChange={(e) =>
+                onUpdateConfig({ reading_direction: e.target.value as ReadingDirection })
+              }
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
+              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            >
+              <option value="rtl">Phải → Trái (RTL)</option>
+              <option value="ltr">Trái → Phải (LTR)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Chế độ dịch</label>
+            <select
+              disabled={is_running || isViSource}
               value={config.translation_mode}
               onChange={(e) => onUpdateConfig({ translation_mode: e.target.value })}
-              className="flex-1 px-2 py-1.5 rounded-lg border outline-none"
+              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
               style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              title={isViSource ? "Ngôn ngữ nguồn là Tiếng Việt nên tắt dịch" : "Chọn thời điểm dịch"}
             >
               <option value="after">Dịch sau</option>
               <option value="before">Dịch trước</option>
             </select>
           </div>
+          <label className="flex items-center gap-2 font-medium cursor-pointer pl-1 min-w-0">
+            <input
+              type="checkbox"
+              disabled={is_running}
+              checked={includeSfx}
+              onChange={(e) => onUpdateConfig({ include_sfx: e.target.checked })}
+            />
+            <span className="truncate">Giữ SFX (từ tượng thanh)</span>
+          </label>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="w-24 shrink-0 font-medium">Kính ngữ</label>
-          <select
-            disabled={is_running}
-            value={config.honorifics_mode}
-            onChange={(e) => onUpdateConfig({ honorifics_mode: e.target.value })}
-            className="flex-1 px-2.5 py-1.5 rounded-lg border outline-none"
-            style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
-          >
-            <option value="drop">Bỏ hậu tố (Việt hóa)</option>
-            <option value="keep">Giữ hậu tố (-san, -kun...)</option>
-          </select>
-        </div>
+        {showHonorifics && (
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Kính ngữ</label>
+            <select
+              disabled={is_running}
+              value={config.honorifics_mode}
+              onChange={(e) => onUpdateConfig({ honorifics_mode: e.target.value })}
+              className="flex-1 min-w-0 w-full px-2.5 py-1.5 rounded-lg border outline-none"
+              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            >
+              <option value="drop">Bỏ hậu tố (Việt hóa)</option>
+              <option value="keep">
+                {sourceLanguage === "ko"
+                  ? "Giữ kính ngữ (-nim, oppa, hyung...)"
+                  : "Giữ hậu tố (-san, -kun...)"}
+              </option>
+            </select>
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
@@ -413,7 +524,7 @@ export function SetupPanel({
 
       {/* Log Console */}
       <div
-        className="flex-1 min-h-0 flex flex-col rounded-xl border overflow-hidden"
+        className="flex-1 min-h-[120px] flex flex-col rounded-xl border overflow-hidden"
         style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}
       >
         <div className="px-3 py-1.5 border-b flex items-center justify-between text-[11px]" style={{ borderColor: "var(--border)" }}>

@@ -63,6 +63,7 @@ class ServerAppState:
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.image_files: list[Path] = []
         self.current_img_index: int = 0
+        self.media_revision: int = 0
         self.ocr_results: dict[int, list[dict[str, Any]]] = {}
         self.original_ocr_results: dict[int, list[dict[str, Any]]] = {}
         self.page_ruby: dict[int, PageRuby] = {}
@@ -72,6 +73,7 @@ class ServerAppState:
         self.folder_output_path: Path | None = None
         self.saved_output_path: Path | None = None
         self.active_checkpoint_file: Path | None = None
+        self._pending_chapter_name: str | None = None
 
         self._workspace = WorkspaceMachine()
         self._editor_session = EditorSession(self._workspace)
@@ -83,6 +85,7 @@ class ServerAppState:
         self._runner: OcrBatchRunner | None = None
         self._translate_cancel_event: threading.Event | None = None
         self._translate_enter_edit: bool = False
+        self._last_translation_settings: dict[str, Any] = {}
         self._logs: list[str] = []
 
         self._sub_lock = threading.Lock()
@@ -201,8 +204,13 @@ class ServerAppState:
             "api_mode": cfg.api_mode,
             "model": cfg.model,
             "thinking_level": cfg.thinking_level,
+            "translation_model": cfg.translation_model,
+            "translation_thinking_level": cfg.translation_thinking_level,
             "num_threads": cfg.num_threads,
             "prompt_mode": cfg.prompt_mode,
+            "source_language": cfg.source_language,
+            "reading_direction": cfg.reading_direction,
+            "include_sfx": bool(cfg.include_sfx),
             "translation_mode": cfg.translation_mode,
             "honorifics_mode": cfg.translation_honorifics,
             "translation_context_enabled": bool(cfg.translation_context_enabled),
@@ -222,7 +230,11 @@ class ServerAppState:
         }
 
     def _serialize_translation_policy(self) -> dict[str, bool]:
-        policy = resolve_translation_policy(self._config.translation_mode, self._config.prompt_mode)
+        policy = resolve_translation_policy(
+            self._config.translation_mode,
+            self._config.prompt_mode,
+            source_language=self._config.source_language,
+        )
         return {"enabled": policy.enabled, "auto_after_ocr": policy.auto_after_ocr}
 
     def _serialize_models(self) -> list[dict[str, Any]]:
@@ -263,6 +275,7 @@ class ServerAppState:
                     for i, p in enumerate(self.image_files)
                 ],
                 "current_img_index": self.current_img_index,
+                "media_revision": self.media_revision,
                 "phase": self._workspace.phase.value,
                 "job": self._job_meta.to_dict(),
                 "allowed_actions": self._workspace.allowed_actions(
@@ -356,10 +369,13 @@ class ServerAppState:
             self.folder_output_path = folder_export_path(paths, self.image_files)
             self.saved_output_path = None
             self.active_checkpoint_file = None
+            self._pending_chapter_name = None
+            self._last_translation_settings.clear()
             self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self.progress_ratio = 0.0
             self.status_text = "Sẵn sàng xử lý"
             self._media.clear()
+            self.media_revision += 1
         self.log(f"📁 Loaded {len(extracted)} files.", clear=True)
         snap = self.get_snapshot()
         self.publish("state", snap)
@@ -503,6 +519,9 @@ class ServerAppState:
 
     def list_checkpoints(self) -> list[dict[str, Any]]:
         return self._edit.list_checkpoints()
+
+    def rename_checkpoint(self, checkpoint_path: str, chapter_name: str) -> dict[str, Any]:
+        return self._edit.rename_checkpoint(checkpoint_path, chapter_name)
 
     def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
         return self._edit.open_checkpoint(checkpoint_path)

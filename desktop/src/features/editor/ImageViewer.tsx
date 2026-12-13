@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -13,17 +13,27 @@ import {
 } from "lucide-react";
 import { imageUrl } from "../../api/api";
 import type { BilingualLineItem, ImageFileEntry } from "../../api/types";
+import {
+  buildImageCacheKey,
+  computeFitZoom,
+  EMPTY_LOADED_IMAGE,
+  recordLoadedImageSize,
+  resolveActiveNaturalSize,
+  type LoadedImageSize,
+} from "./imageViewerState";
 
 interface Props {
   files: ImageFileEntry[];
   currentIndex: number;
+  mediaRevision?: number;
   isEditMode: boolean;
   isBusy: boolean;
   items: BilingualLineItem[];
   selectedRowIndex: number;
+  selectedRowIndices?: number[];
   showBoxOverlay: boolean;
   onToggleBoxOverlay: () => void;
-  onSelectRow: (index: number) => void;
+  onSelectRow: (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
   onDeleteRow: (index: number) => void;
   onGoToPage: (index: number) => void;
   onOpenPagePicker: () => void;
@@ -33,10 +43,12 @@ interface Props {
 export function ImageViewer({
   files,
   currentIndex,
+  mediaRevision = 0,
   isEditMode,
   isBusy,
   items,
   selectedRowIndex,
+  selectedRowIndices,
   showBoxOverlay,
   onToggleBoxOverlay,
   onSelectRow,
@@ -46,7 +58,8 @@ export function ImageViewer({
   onConfirmCropRegions,
 }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [loadedImage, setLoadedImage] = useState<LoadedImageSize>(EMPTY_LOADED_IMAGE);
   const [zoom, setZoom] = useState<number>(1);
   const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -62,26 +75,46 @@ export function ImageViewer({
   const pendingCrops = tool.mode === "crop" ? tool.pending : [];
   const draftCrop = tool.mode === "crop" ? tool.draft : null;
 
+  const currentFilePath = files[currentIndex]?.path ?? "";
+  const imageCacheKey = buildImageCacheKey(mediaRevision, currentIndex, currentFilePath);
+  const naturalSize = resolveActiveNaturalSize(loadedImage, imageCacheKey);
+
+  const effectiveSelectedIndices =
+    selectedRowIndices && selectedRowIndices.length > 0
+      ? selectedRowIndices
+      : selectedRowIndex >= 0
+        ? [selectedRowIndex]
+        : [];
+  const selectedSet = new Set(effectiveSelectedIndices);
+
   const removeCropAt = (index: number) => {
     setTool((t) =>
       t.mode === "crop" ? { ...t, pending: t.pending.filter((_, idx) => idx !== index) } : t
     );
   };
 
-  const fitZoom = () => {
-    const vp = viewportRef.current;
-    if (!vp || !naturalSize.h || !naturalSize.w) return;
-    const vw = Math.max(100, vp.clientWidth - 24);
-    const vh = Math.max(100, vp.clientHeight - 24);
-    const next = Math.min(vw / naturalSize.w, vh / naturalSize.h, 2.0);
-    setZoom(Math.max(0.1, next));
-    setPan({ x: 0, y: 0 });
-  };
+  const syncImageSize = useCallback((img: HTMLImageElement | null, key: string) => {
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    setLoadedImage((prev) => recordLoadedImageSize(prev, key, w, h));
+  }, []);
 
-  useEffect(() => {
+  const fitZoom = useCallback(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const next = computeFitZoom(naturalSize, { w: vp.clientWidth, h: vp.clientHeight });
+    if (next === null) return;
+    setZoom((prev) => (Math.abs(prev - next) < 1e-4 ? prev : next));
+    setPan((prev) => (prev.x === 0 && prev.y === 0 ? prev : { x: 0, y: 0 }));
+  }, [naturalSize.w, naturalSize.h]);
+
+  useLayoutEffect(() => {
     setZoomMode("fit");
+    setPan({ x: 0, y: 0 });
     setTool({ mode: "pan", dragging: null });
-  }, [currentIndex]);
+    syncImageSize(imgRef.current, imageCacheKey);
+  }, [currentIndex, imageCacheKey, syncImageSize]);
 
   useEffect(() => {
     if (!isEditMode) {
@@ -89,11 +122,15 @@ export function ImageViewer({
     }
   }, [isEditMode]);
 
-  useEffect(() => {
-    if (zoomMode === "fit") {
-      fitZoom();
-    }
-  }, [naturalSize, zoomMode]);
+  useLayoutEffect(() => {
+    if (zoomMode !== "fit" || !naturalSize.w || !naturalSize.h) return;
+    fitZoom();
+    const vp = viewportRef.current;
+    if (!vp || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => fitZoom());
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, [zoomMode, naturalSize.w, naturalSize.h, fitZoom]);
 
   const clientToNormalized = (clientX: number, clientY: number): [number, number] | null => {
     const vp = viewportRef.current;
@@ -320,43 +357,51 @@ export function ImageViewer({
             }}
           >
             <img
-              src={imageUrl(currentIndex)}
+              ref={imgRef}
+              key={imageCacheKey}
+              src={imageUrl(currentIndex, imageCacheKey)}
               alt={files[currentIndex]?.name || "Page"}
               draggable={false}
               onLoad={(e) => {
-                const img = e.currentTarget;
-                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                if (e.currentTarget !== imgRef.current) return;
+                syncImageSize(e.currentTarget, imageCacheKey);
               }}
               className="w-full h-full block select-none"
             />
 
-            {/* Delete button for the selected box */}
-            {isEditMode && showBoxOverlay && !cropMode && naturalSize.w > 0 && (() => {
-              const b = items[selectedRowIndex]?.box_2d;
-              if (!b || b.length !== 4) return null;
-              return (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  title="Xóa box và dòng thoại này"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteRow(selectedRowIndex);
-                  }}
-                  className="absolute z-10 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 shadow"
-                  style={{
-                    left: `${b[3] / 10}%`,
-                    top: `${b[0] / 10}%`,
-                    transform: "translate(-50%, -50%)",
-                    background: "#EF4444",
-                    color: "#fff",
-                  }}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              );
-            })()}
+            {/* Delete button only when a single box/Dòng thoại is selected */}
+            {isEditMode &&
+              showBoxOverlay &&
+              !cropMode &&
+              naturalSize.w > 0 &&
+              effectiveSelectedIndices.length === 1 &&
+              (() => {
+                const targetIdx = effectiveSelectedIndices[0];
+                const b = items[targetIdx]?.box_2d;
+                if (!b || b.length !== 4) return null;
+                return (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    title="Xóa box và dòng thoại này"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteRow(targetIdx);
+                    }}
+                    className="absolute z-10 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer disabled:opacity-40 shadow"
+                    style={{
+                      left: `${b[3] / 10}%`,
+                      top: `${b[0] / 10}%`,
+                      transform: "translate(-50%, -50%)",
+                      background: "#EF4444",
+                      color: "#fff",
+                    }}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                );
+              })()}
 
             {/* Crisp SVG Box Overlay */}
             {isEditMode && (showBoxOverlay || cropMode) && naturalSize.w > 0 && (
@@ -370,18 +415,39 @@ export function ImageViewer({
                     const b = item.box_2d;
                     if (!b || b.length !== 4) return null;
                     const [ymin, xmin, ymax, xmax] = b;
-                    const sel = idx === selectedRowIndex;
+                    const sel = selectedSet.has(idx);
+                    const isPrimary = idx === selectedRowIndex;
                     const color = sel ? "#3B82F6" : "#22C55E";
                     return (
-                      <g key={`${idx}-${item.id}`} className="pointer-events-auto cursor-pointer" onClick={() => onSelectRow(idx)}>
+                      <g
+                        key={`${idx}-${item.id}`}
+                        className={cropMode ? "pointer-events-none" : "pointer-events-auto cursor-pointer"}
+                        onPointerDown={(e) => {
+                          if (!cropMode) e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                          if (cropMode) return;
+                          e.stopPropagation();
+                          onSelectRow(idx, {
+                            ctrlKey: e.ctrlKey || e.metaKey,
+                            shiftKey: e.shiftKey,
+                          });
+                        }}
+                      >
                         <rect
                           x={xmin}
                           y={ymin}
                           width={Math.max(1, xmax - xmin)}
                           height={Math.max(1, ymax - ymin)}
-                          fill={sel ? "rgba(59,130,246,0.14)" : "rgba(34,197,94,0.08)"}
+                          fill={
+                            isPrimary
+                              ? "rgba(59,130,246,0.18)"
+                              : sel
+                                ? "rgba(59,130,246,0.12)"
+                                : "rgba(34,197,94,0.08)"
+                          }
                           stroke={color}
-                          strokeWidth={sel ? 4 : 2.5}
+                          strokeWidth={isPrimary ? 4 : sel ? 3 : 2.5}
                           vectorEffect="non-scaling-stroke"
                         />
                       </g>
@@ -432,14 +498,22 @@ export function ImageViewer({
                   items.map((item, idx) => {
                     const b = item.box_2d;
                     if (!b || b.length !== 4) return null;
-                    const sel = idx === selectedRowIndex;
+                    const sel = selectedSet.has(idx);
+                    const isPrimary = idx === selectedRowIndex;
                     return (
                       <button
                         key={`badge-${idx}-${item.id}`}
                         type="button"
+                        onPointerDown={(e) => {
+                          if (!cropMode) e.stopPropagation();
+                        }}
                         onClick={(e) => {
+                          if (cropMode) return;
                           e.stopPropagation();
-                          onSelectRow(idx);
+                          onSelectRow(idx, {
+                            ctrlKey: e.ctrlKey || e.metaKey,
+                            shiftKey: e.shiftKey,
+                          });
                         }}
                         style={{
                           left: `${b[1] / 10}%`,
@@ -447,7 +521,10 @@ export function ImageViewer({
                           transform: b[0] > 35 ? "translateY(-100%)" : "none",
                           background: sel ? "#2563EB" : "#16A34A",
                         }}
-                        className="absolute pointer-events-auto px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow cursor-pointer"
+                        className={`absolute px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow ${
+                          cropMode ? "pointer-events-none opacity-60" : "pointer-events-auto cursor-pointer"
+                        } ${isPrimary && effectiveSelectedIndices.length > 1 ? "ring-1 ring-white/90" : ""}`}
+                        title="Click chọn dòng thoại • Ctrl+Click chọn nhiều • Shift+Click chọn dải"
                       >
                         {item.id}
                       </button>

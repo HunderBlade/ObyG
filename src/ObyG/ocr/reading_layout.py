@@ -25,12 +25,16 @@ def _gutter_runs(clean: Any, other: Any, min_len: int) -> list[tuple[int, int]]:
     return runs
 
 
-def panels_in_reading_order(gray: Any) -> list[tuple[int, int, int, int]]:
-    """Recursive XY-cut along clean gutters: rows top to bottom, panels in a row right to left."""
+def panels_in_reading_order(
+    gray: Any,
+    reading_direction: str = "rtl",
+) -> list[tuple[int, int, int, int]]:
+    """Recursive XY-cut along clean gutters: rows top to bottom, columns RTL or LTR."""
     H, W = gray.shape
     white, black = gray > 215, gray < 45
     min_gutter = max(4, int(0.004 * min(H, 1.45 * W)))
     min_side = int(0.05 * W)
+    col_iter = (lambda cols: cols) if str(reading_direction).strip().lower() == "ltr" else reversed
     leaves: list[tuple[int, int, int, int]] = []
 
     def pieces(x1: int, y1: int, x2: int, y2: int, axis: int) -> list[tuple[int, int]]:
@@ -57,7 +61,7 @@ def panels_in_reading_order(gray: Any) -> list[tuple[int, int, int, int]]:
                 return
             cols = pieces(x1, y1, x2, y2, axis=0)
             if len(cols) > 1:
-                for a, b in reversed(cols):
+                for a, b in col_iter(cols):
                     cut(x1 + a, y1, x1 + b, y2, depth + 1)
                 return
         leaves.append((x1, y1, x2, y2))

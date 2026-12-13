@@ -28,6 +28,10 @@ DEFAULT_RTDETR_CONF = 0.40
 DEFAULT_YOLO_CONF = 0.35
 DEFAULT_NMS_IOU = 0.45
 
+WEBTOON_ASPECT_THRESHOLD = 2.5
+WEBTOON_TILE_HEIGHT_RATIO = 1.5
+WEBTOON_TILE_OVERLAP_RATIO = 0.20
+
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, Any] = {}
 
@@ -320,24 +324,51 @@ def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
     return ra[1] >= rb[3] + 0.5 * row_h
 
 
-def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list[DetectedBox]:
-    """Order detected boxes by manga panel index, then topological RTL/TTB reading order."""
+def compute_webtoon_tile_slices(width: int, height: int) -> list[tuple[int, int]]:
+    """Return overlapping vertical (y1, y2) slices for tall Webtoon strips, or full [(0, height)]."""
+    if width <= 0 or height <= 0 or height <= width * WEBTOON_ASPECT_THRESHOLD:
+        return [(0, max(0, height))]
+    tile_h = max(64, int(round(width * WEBTOON_TILE_HEIGHT_RATIO)))
+    if tile_h >= height:
+        return [(0, height)]
+    step = max(32, int(round(tile_h * (1.0 - WEBTOON_TILE_OVERLAP_RATIO))))
+    slices: list[tuple[int, int]] = []
+    y = 0
+    while y < height:
+        y2 = min(height, y + tile_h)
+        y1 = max(0, y2 - tile_h) if y2 == height else y
+        if not slices or (y1, y2) != slices[-1]:
+            slices.append((y1, y2))
+        if y2 >= height:
+            break
+        y += step
+    return slices
+
+
+def sort_boxes_reading_order(
+    boxes: list[DetectedBox],
+    gray: np.ndarray,
+    reading_direction: str = "rtl",
+) -> list[DetectedBox]:
+    """Order detected boxes by panel index, then topological RTL/LTR + TTB reading order."""
     if len(boxes) <= 1:
         return list(boxes)
-    panels = layout.panels_in_reading_order(gray)
+    ltr = str(reading_direction).strip().lower() == "ltr"
+    panels = layout.panels_in_reading_order(gray, reading_direction="ltr" if ltr else "rtl")
 
     by_panel: dict[int, list[DetectedBox]] = {}
     for det in boxes:
         p_idx = layout.panel_index(panels, det.rect)
         by_panel.setdefault(p_idx, []).append(det)
 
-    def _rtl_ttb_key(det: DetectedBox) -> tuple[float, float]:
+    def _reading_key(det: DetectedBox) -> tuple[float, float]:
         r = det.bubble_box or det.rect
-        return (-(r[0] + r[2]) / 2.0, r[1])
+        cx = (r[0] + r[2]) / 2.0
+        return (cx if ltr else -cx, r[1])
 
     ordered: list[DetectedBox] = []
     for p_idx in sorted(by_panel):
-        group = sorted(by_panel[p_idx], key=_rtl_ttb_key)
+        group = sorted(by_panel[p_idx], key=_reading_key)
         n = len(group)
         adj: list[list[int]] = [[] for _ in range(n)]
         in_degree = [0] * n
@@ -350,7 +381,7 @@ def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list
         heap: list[tuple[tuple[float, float], int]] = []
         for i in range(n):
             if in_degree[i] == 0:
-                heapq.heappush(heap, (_rtl_ttb_key(group[i]), i))
+                heapq.heappush(heap, (_reading_key(group[i]), i))
 
         visited = [False] * n
         while heap:
@@ -360,7 +391,7 @@ def sort_boxes_reading_order(boxes: list[DetectedBox], gray: np.ndarray) -> list
             for v in adj[u]:
                 in_degree[v] -= 1
                 if in_degree[v] == 0:
-                    heapq.heappush(heap, (_rtl_ttb_key(group[v]), v))
+                    heapq.heappush(heap, (_reading_key(group[v]), v))
 
         for i in range(n):
             if not visited[i]:
@@ -395,11 +426,35 @@ def _run_yolo11(rgb_image: Image.Image) -> list[DetectedBox]:
     return postprocess_yolo11(output, ratio, pad, rgb_image.size)
 
 
-def detect_page_boxes(rgb_image: Image.Image) -> list[DetectedBox]:
-    """Detect text regions on a manga page using both ONNX models, merge, and sort in reading order."""
-    bubbles, rtdetr_texts = _run_rtdetr(rgb_image)
-    yolo_texts = _run_yolo11(rgb_image)
+def detect_page_boxes(
+    rgb_image: Image.Image,
+    reading_direction: str = "rtl",
+) -> list[DetectedBox]:
+    """Detect text regions using both ONNX models (with Webtoon tiling when tall), merge, and sort."""
     page_w, page_h = rgb_image.size
+    slices = compute_webtoon_tile_slices(page_w, page_h)
+    if len(slices) <= 1:
+        bubbles, rtdetr_texts = _run_rtdetr(rgb_image)
+        yolo_texts = _run_yolo11(rgb_image)
+    else:
+        bubbles = []
+        rtdetr_texts = []
+        yolo_texts = []
+        for y1, y2 in slices:
+            tile = rgb_image.crop((0, y1, page_w, y2))
+            t_bubbles, t_rtdetr = _run_rtdetr(tile)
+            t_yolo = _run_yolo11(tile)
+            offset = float(y1)
+            for bx1, by1, bx2, by2, conf in t_bubbles:
+                bubbles.append((bx1, by1 + offset, bx2, by2 + offset, conf))
+            for det in t_rtdetr:
+                rtdetr_texts.append(
+                    DetectedBox(det.x1, det.y1 + offset, det.x2, det.y2 + offset, det.score, det.kind)
+                )
+            for det in t_yolo:
+                yolo_texts.append(
+                    DetectedBox(det.x1, det.y1 + offset, det.x2, det.y2 + offset, det.score, det.kind)
+                )
     merged = merge_and_group_detections(bubbles, rtdetr_texts, yolo_texts, page_w, page_h)
     gray = np.asarray(rgb_image.convert("L"), dtype=np.uint8)
-    return sort_boxes_reading_order(merged, gray)
+    return sort_boxes_reading_order(merged, gray, reading_direction=reading_direction)

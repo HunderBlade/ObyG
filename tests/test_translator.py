@@ -7,9 +7,11 @@ import threading
 from types import SimpleNamespace
 import unittest
 
+from ObyG.editor.export import derive_bilingual_export_paths
 from ObyG.translation.translator import (
     TRANSLATION_CHUNK_MAX_PAGES,
     build_translation_chunks,
+    build_translation_system_prompt,
     parse_translation_response,
     reconcile_page_translations,
     translate_chapter,
@@ -142,6 +144,73 @@ class TestTranslatorCore(unittest.TestCase):
         self.assertNotIn("AIzaSecretKey123456", res.error_message)
         self.assertEqual(len(res.completed_pages), 40)
         self.assertEqual(len(res.failed_pages), 5)
+
+    def test_multilingual_translation_prompts_and_export_suffixes(self) -> None:
+        from pathlib import Path
+
+        ko_prompt = build_translation_system_prompt(honorifics_mode="keep", source_language="ko")
+        self.assertIn("tiếng Hàn", ko_prompt)
+        self.assertIn("oppa, hyung", ko_prompt)
+        self.assertNotIn("-san, -kun", ko_prompt)
+
+        zh_prompt = build_translation_system_prompt(source_language="zh")
+        self.assertIn("tiếng Trung", zh_prompt)
+        self.assertNotIn("-san, -kun", zh_prompt)
+
+        en_prompt = build_translation_system_prompt(source_language="en")
+        self.assertIn("tiếng Anh", en_prompt)
+        self.assertNotIn("-san, -kun", en_prompt)
+
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "jp"),
+            (Path("ch01_jap.txt"), Path("ch01_vi.txt")),
+        )
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "en"),
+            (Path("ch01_en.txt"), Path("ch01_vi.txt")),
+        )
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "zh"),
+            (Path("ch01_zh.txt"), Path("ch01_vi.txt")),
+        )
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "ko"),
+            (Path("ch01_ko.txt"), Path("ch01_vi.txt")),
+        )
+
+        auto_prompt = build_translation_system_prompt(source_language="auto")
+        self.assertIn("NGÔN NGỮ NGUỒN TỰ NHẬN DIỆN", auto_prompt)
+        self.assertIn("tú/usted", auto_prompt)
+        self.assertNotIn("-san, -kun", auto_prompt)
+
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "auto"),
+            (Path("ch01_src.txt"), Path("ch01_vi.txt")),
+        )
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01_src.txt"), "auto"),
+            (Path("ch01_src.txt"), Path("ch01_vi.txt")),
+        )
+
+    def test_translate_chapter_injects_initial_context_tail(self) -> None:
+        client = _FakeClient(
+            lambda _kwargs, _call: SimpleNamespace(
+                text=json.dumps({"pages": [{"page_index": 0, "lines": ["Khỏe không?"]}]})
+            )
+        )
+        res = translate_chapter(
+            client=client,
+            model="gemini-2.5-flash",
+            thinking_level="off",
+            supports_thinking=True,
+            ocr_results={0: [{"id": 1, "text": "元気か？"}]},
+            initial_context_tail=[("おはよう", "Chào buổi sáng.")],
+        )
+        self.assertEqual(res.translations, {0: ["Khỏe không?"]})
+        contents = client.models.calls[0]["contents"]
+        self.assertIn("NGỮ CẢNH CÁC CÂU THOẠI TRƯỚC ĐÓ", contents)
+        self.assertIn("おはよう", contents)
+        self.assertIn("Chào buổi sáng.", contents)
 
 
 if __name__ == "__main__":

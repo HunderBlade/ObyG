@@ -6,14 +6,56 @@ import copy
 import threading
 from typing import TYPE_CHECKING, Any
 
+from ObyG.editor.export import has_any_translation
 from ObyG.infra.gemini_client import create_genai_client
 from ObyG.infra.key_pool import ApiKeyPool
-from ObyG.translation.translator import translate_chapter
-from ObyG.workspace.config import build_ocr_key_pool, normalize_honorifics_mode
+from ObyG.translation.policy import resolve_translation_policy
+from ObyG.translation.translator import TRANSLATION_CONTEXT_TAIL_LINES, translate_chapter
+from ObyG.workspace.config import (
+    SOURCE_LANG_VI,
+    apply_config_patch,
+    build_ocr_key_pool,
+    normalize_honorifics_mode,
+    normalize_source_language,
+    save_config,
+)
 from ObyG.workspace.state import JobKind, JobSnapshot
 
 if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
+
+
+def _collect_region_context_tail(
+    ocr_results: dict[int, list[dict[str, Any]]],
+    page_index: int,
+    max_lines: int = TRANSLATION_CONTEXT_TAIL_LINES,
+) -> list[tuple[str, str]]:
+    """Collect up to max_lines existing (source, vi) pairs as translation context for region lines."""
+    if max_lines <= 0:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for p in sorted(ocr_results.keys()):
+        if p > page_index:
+            continue
+        for item in ocr_results.get(p, []):
+            src = str(item.get("text", "")).strip()
+            vi = str(item.get("vi_text", "")).strip()
+            if src and vi:
+                pairs.append((src, vi))
+    if pairs:
+        return pairs[-max_lines:]
+
+    for p in sorted(ocr_results.keys()):
+        if p <= page_index:
+            continue
+        for item in ocr_results.get(p, []):
+            src = str(item.get("text", "")).strip()
+            vi = str(item.get("vi_text", "")).strip()
+            if src and vi:
+                pairs.append((src, vi))
+                if len(pairs) >= max_lines:
+                    return pairs
+    return pairs
 
 
 class TranslationService:
@@ -34,14 +76,31 @@ class TranslationService:
     ) -> dict[str, Any]:
         s = self._state
         with s._lock:
+            if normalize_source_language(s._config.source_language) == SOURCE_LANG_VI:
+                raise ValueError("Ngôn ngữ nguồn đang là Tiếng Việt — không cần dịch.")
             if not s.ocr_results:
                 raise ValueError("Chưa có dữ liệu OCR để dịch.")
-            cfg = s._build_runtime_config(model_override=model, thinking_override=thinking)
+            current_tr_model = s._config.translation_model.strip() or s._config.model
+            current_tr_thinking = s._config.translation_thinking_level.strip() or s._config.thinking_level
+            req_model = (model or "").strip()
+            req_thinking = (thinking or "").strip()
+            eff_model = req_model or current_tr_model
+            eff_thinking = req_thinking or current_tr_thinking
+            patch_updates: dict[str, Any] = {}
+            if req_model and req_model != current_tr_model:
+                patch_updates["translation_model"] = req_model
+            if req_thinking and req_thinking != current_tr_thinking:
+                patch_updates["translation_thinking_level"] = req_thinking
+            if patch_updates:
+                s._config = apply_config_patch(s._config, patch_updates)
+                save_config(s._config_file, s._config, on_error=s.log)
+            cfg = s._build_runtime_config(model_override=eff_model, thinking_override=eff_thinking)
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_translation()
             key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
             s._active_key_pool = key_pool
+            source_lang = normalize_source_language(s._config.source_language)
             hon = normalize_honorifics_mode(honorifics_mode or s._config.translation_honorifics)
             if context_text is None:
                 context_text = (
@@ -49,6 +108,12 @@ class TranslationService:
                     if s._config.translation_context_enabled
                     else ""
                 )
+            s._last_translation_settings = {
+                "model": eff_model,
+                "thinking": eff_thinking,
+                "honorifics_mode": hon,
+                "context_text": context_text,
+            }
             target_pages = [page_index] if scope == "page" and page_index is not None else sorted(s.ocr_results.keys())
             snapshot_results = {
                 p: s._with_furigana(p, copy.deepcopy(s.ocr_results[p]))
@@ -85,6 +150,7 @@ class TranslationService:
                     client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
                     on_status=lambda msg: s.publish("progress", {"status_text": msg}),
                     on_log=s.log,
+                    source_language=source_lang,
                 )
                 with s._lock:
                     # A cancelled run is detached (cancel_translation cleared the owner
@@ -147,3 +213,86 @@ class TranslationService:
             s._persist_checkpoint()
             s.publish("job_done", {"kind": "translate_cancelled", "snapshot": s.get_snapshot()})
         return {"cancelling": bool(changed)}
+
+    def maybe_translate_region_items(
+        self,
+        page_index: int,
+        new_items: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Auto-translate ONLY newly cropped region items when the chapter already has translations."""
+        if not new_items:
+            return new_items
+        s = self._state
+        with s._lock:
+            source_lang = normalize_source_language(s._config.source_language)
+            policy = resolve_translation_policy(
+                s._config.translation_mode,
+                s._config.prompt_mode,
+                source_language=source_lang,
+            )
+            if not policy.enabled or not has_any_translation(s.ocr_results):
+                return new_items
+
+            last = dict(getattr(s, "_last_translation_settings", {}) or {})
+            eff_model = s._config.translation_model.strip() or s._config.model
+            eff_thinking = s._config.translation_thinking_level.strip() or s._config.thinking_level
+            cfg = s._build_runtime_config(
+                model_override=eff_model,
+                thinking_override=eff_thinking,
+            )
+            if not cfg.api_key and not cfg.ocr_api_keys:
+                return new_items
+            hon = normalize_honorifics_mode(last.get("honorifics_mode") or s._config.translation_honorifics)
+            if "context_text" in last:
+                context_text = str(last["context_text"] or "")
+            else:
+                context_text = (
+                    s._config.translation_context_text.strip()
+                    if s._config.translation_context_enabled
+                    else ""
+                )
+            key_pool = ApiKeyPool(build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys))
+            context_tail = _collect_region_context_tail(s.ocr_results, page_index)
+
+        from google import genai
+
+        s.publish("progress", {"status_text": "Đang tự động dịch vùng vừa khoanh..."})
+        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+        try:
+            res = translate_chapter(
+                client=client,
+                model=cfg.model,
+                thinking_level=cfg.thinking_level,
+                supports_thinking=cfg.supports_thinking,
+                ocr_results={page_index: copy.deepcopy(new_items)},
+                target_pages=[page_index],
+                api_key=cfg.api_key,
+                honorifics_mode=hon,
+                custom_context=context_text,
+                key_pool=key_pool,
+                client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
+                on_log=s.log,
+                source_language=source_lang,
+                initial_context_tail=context_tail,
+            )
+        except Exception as exc:
+            s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {exc}")
+            return new_items
+        finally:
+            if hasattr(client, "close"):
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        vi_lines = res.translations.get(page_index)
+        if not vi_lines or page_index in res.failed_pages:
+            err_msg = res.error_message or "không nhận được bản dịch hợp lệ"
+            s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {err_msg}")
+            return new_items
+
+        translated = copy.deepcopy(new_items)
+        for i, item in enumerate(translated):
+            if i < len(vi_lines):
+                item["vi_text"] = vi_lines[i]
+        return translated

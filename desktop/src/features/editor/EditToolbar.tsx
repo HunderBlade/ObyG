@@ -15,7 +15,8 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { EditSyncStatus, TranslationViewMode } from "../../api/types";
+import type { EditSyncStatus, SourceLanguage, TranslationViewMode } from "../../api/types";
+import { canStepMoveRows } from "../../lib/rowOps";
 import { useConfirm } from "../layout/ConfirmDialog";
 
 export const MIN_FONT_PX = 10;
@@ -30,11 +31,13 @@ export function clampFontPx(val: number): number {
 interface EditToolbarProps {
   itemCount: number;
   selectedRowIndex: number;
+  selectedRowIndices: number[];
   canUndo: boolean;
   canRedo: boolean;
   isBusy: boolean;
   hasAnyTranslation: boolean;
   translationEnabled: boolean;
+  sourceLanguage?: SourceLanguage;
   fontPx: number;
   viewMode: TranslationViewMode;
   showViInToggle: boolean;
@@ -42,9 +45,10 @@ interface EditToolbarProps {
   editSync: EditSyncStatus;
   isTranslating: boolean;
   flushPendingTyping: () => Promise<void>;
-  onMove: (delta: number) => void;
+  onMove: (delta: -1 | 1) => void;
   onAddRow: () => void;
   onDeleteRow: () => void;
+  onClearMultiSelect: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onResetPage: () => void;
@@ -64,11 +68,13 @@ interface EditToolbarProps {
 export function EditToolbar({
   itemCount,
   selectedRowIndex,
+  selectedRowIndices,
   canUndo,
   canRedo,
   isBusy,
   hasAnyTranslation,
   translationEnabled,
+  sourceLanguage = "jp",
   fontPx,
   viewMode,
   showViInToggle,
@@ -79,6 +85,7 @@ export function EditToolbar({
   onMove,
   onAddRow,
   onDeleteRow,
+  onClearMultiSelect,
   onUndo,
   onRedo,
   onResetPage,
@@ -110,6 +117,10 @@ export function EditToolbar({
     }
   };
 
+  const canMoveUp = canStepMoveRows(itemCount, selectedRowIndices, -1);
+  const canMoveDown = canStepMoveRows(itemCount, selectedRowIndices, 1);
+  const multiCount = selectedRowIndices.length;
+
   return (
     <>
       {/* Primary Toolbar */}
@@ -121,20 +132,20 @@ export function EditToolbar({
           <button
             type="button"
             onClick={() => onMove(-1)}
-            disabled={selectedRowIndex <= 0 || isBusy}
+            disabled={!canMoveUp || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Chuyển dòng lên (Ctrl+Up)"
+            title="Chuyển dòng thoại lên (Ctrl+Up)"
           >
             <ArrowUp className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => onMove(1)}
-            disabled={selectedRowIndex < 0 || selectedRowIndex >= itemCount - 1 || isBusy}
+            disabled={!canMoveDown || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Chuyển dòng xuống (Ctrl+Down)"
+            title="Chuyển dòng thoại xuống (Ctrl+Down)"
           >
             <ArrowDown className="w-3.5 h-3.5" />
           </button>
@@ -170,20 +181,44 @@ export function EditToolbar({
             disabled={isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Thêm dòng"
+            title="Thêm dòng thoại"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={onDeleteRow}
-            disabled={selectedRowIndex < 0 || isBusy}
+            disabled={(multiCount === 0 && selectedRowIndex < 0) || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Xóa dòng (Ctrl+Delete)"
+            title={
+              multiCount > 1
+                ? `Xóa ${multiCount} dòng thoại (Ctrl+Delete)`
+                : "Xóa dòng thoại (Ctrl+Delete)"
+            }
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
+          {multiCount > 1 && (
+            <span
+              className="px-2 py-0.5 rounded-md border text-[11px] font-semibold flex items-center gap-1"
+              style={{
+                borderColor: "var(--accent)",
+                background: "var(--row-selected)",
+                color: "var(--accent)",
+              }}
+            >
+              <span>Đã chọn {multiCount} dòng thoại</span>
+              <button
+                type="button"
+                onClick={onClearMultiSelect}
+                className="hover:opacity-75 cursor-pointer leading-none"
+                title="Thu gọn chọn 1 dòng thoại (Esc)"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
           <button
             type="button"
             onClick={onResetPage}
@@ -223,18 +258,20 @@ export function EditToolbar({
               <Languages className="w-3 h-3" /> Dịch
             </button>
           )}
-          <button
-            type="button"
-            onClick={onToggleRuby}
-            className="px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
-            style={{
-              borderColor: rubyVisible ? "var(--accent)" : "var(--border)",
-              background: rubyVisible ? "var(--accent)" : "var(--bg-input)",
-              color: rubyVisible ? "var(--on-accent)" : "var(--text-main)",
-            }}
-          >
-            ふりがな
-          </button>
+          {sourceLanguage === "jp" && (
+            <button
+              type="button"
+              onClick={onToggleRuby}
+              className="px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
+              style={{
+                borderColor: rubyVisible ? "var(--accent)" : "var(--border)",
+                background: rubyVisible ? "var(--accent)" : "var(--bg-input)",
+                color: rubyVisible ? "var(--on-accent)" : "var(--text-main)",
+              }}
+            >
+              ふりがな
+            </button>
+          )}
         </div>
 
         {/* Save / Close */}
@@ -395,7 +432,9 @@ export function EditToolbar({
                 className="px-2 py-0.5 rounded-md border outline-none"
                 style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
               >
-                <option value="toggle">Đổi JP/VI</option>
+                <option value="toggle">
+                  Đổi {sourceLanguage === "auto" ? "Gốc" : sourceLanguage.toUpperCase()}/VI
+                </option>
                 <option value="split3">3 cột</option>
                 <option value="interleaved">Xen kẽ</option>
               </select>
@@ -411,7 +450,11 @@ export function EditToolbar({
                   }}
                   title="Đổi ngôn ngữ (Ctrl+T)"
                 >
-                  {showViInToggle ? "VI" : "JP"}
+                  {showViInToggle
+                    ? "VI"
+                    : sourceLanguage === "auto"
+                      ? "Gốc"
+                      : sourceLanguage.toUpperCase()}
                 </button>
               )}
             </>

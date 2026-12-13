@@ -32,6 +32,8 @@ class ModelOption:
 DEFAULT_FALLBACK_MODELS: tuple[ModelOption, ...] = (
     ModelOption("gemini-3.5-flash-lite", True),
     ModelOption("gemini-3.1-flash-lite", True),
+    ModelOption("gemini-2.5-flash", True),
+    ModelOption("gemini-2.5-pro", True),
 )
 
 

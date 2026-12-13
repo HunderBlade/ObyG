@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { FileText, Languages, X } from "lucide-react";
-import type { ModelOption } from "../../api/types";
+import type { ModelOption, SourceLanguage } from "../../api/types";
 
 interface Props {
   open: boolean;
   currentPageIndex: number;
+  sourceLanguage?: SourceLanguage;
   honorificsMode: string;
   defaultContext: string;
   models: ModelOption[];
@@ -21,9 +22,14 @@ interface Props {
   }) => void;
 }
 
-const HONORIFIC_OPTIONS = [
+const JP_HONORIFIC_OPTIONS = [
   { value: "drop", label: "Bỏ hậu tố (Việt hóa)" },
   { value: "keep", label: "Giữ hậu tố (-san, -kun...)" },
+];
+
+const KO_HONORIFIC_OPTIONS = [
+  { value: "drop", label: "Bỏ hậu tố (Việt hóa)" },
+  { value: "keep", label: "Giữ kính ngữ (-nim, oppa, hyung...)" },
 ];
 
 const THINKING_FALLBACK = ["off", "minimal", "low", "medium", "high"];
@@ -31,6 +37,7 @@ const THINKING_FALLBACK = ["off", "minimal", "low", "medium", "high"];
 export function TranslateModal({
   open,
   currentPageIndex,
+  sourceLanguage = "jp",
   honorificsMode,
   defaultContext,
   models,
@@ -50,6 +57,8 @@ export function TranslateModal({
 
   const activeModel = models.find((m) => m.name === model);
   const thinkingLevels = activeModel?.thinking_levels?.length ? activeModel.thinking_levels : THINKING_FALLBACK;
+  const showHonorifics = sourceLanguage === "jp" || sourceLanguage === "ko";
+  const honorificOptions = sourceLanguage === "ko" ? KO_HONORIFIC_OPTIONS : JP_HONORIFIC_OPTIONS;
 
   const handlePickContext = async () => {
     const res = await window.pywebview?.api?.pick_context_file();
@@ -105,7 +114,7 @@ export function TranslateModal({
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <div>
+            <div className="min-w-0">
               <label className="block font-medium mb-1">Model dịch</label>
               <select
                 value={model}
@@ -113,6 +122,9 @@ export function TranslateModal({
                 className="w-full px-2.5 py-2 rounded-lg border outline-none"
                 style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
               >
+                {model && !models.some((m) => m.name === model) && (
+                  <option value={model}>{model}</option>
+                )}
                 {models.map((m) => (
                   <option key={m.name} value={m.name}>
                     {m.display_name || m.name}
@@ -120,7 +132,7 @@ export function TranslateModal({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block font-medium mb-1">Thinking</label>
               <select
                 value={thinking}
@@ -138,21 +150,23 @@ export function TranslateModal({
             </div>
           </div>
 
-          <div>
-            <label className="block font-medium mb-1">Cách xưng hô / Kính ngữ</label>
-            <select
-              value={honorifics}
-              onChange={(e) => setHonorifics(e.target.value)}
-              className="w-full px-2.5 py-2 rounded-lg border outline-none"
-              style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-            >
-              {HONORIFIC_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          {showHonorifics && (
+            <div>
+              <label className="block font-medium mb-1">Cách xưng hô / Kính ngữ</label>
+              <select
+                value={honorifics}
+                onChange={(e) => setHonorifics(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg border outline-none"
+                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              >
+                {honorificOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <div className="flex items-center justify-between mb-1">

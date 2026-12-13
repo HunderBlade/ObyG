@@ -24,12 +24,14 @@ from ObyG.infra.image_utils import (
 from ObyG.ocr.furigana import strip_ruby
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
+    CheckpointSummary,
     build_checkpoint_path,
     clear_all_checkpoints,
     clear_checkpoint,
     find_checkpoint_by_exported_path,
     list_saved_checkpoints,
     load_checkpoint,
+    rename_checkpoint,
     save_checkpoint,
 )
 from ObyG.workspace.config import normalize_bilingual_export_mode, write_text_atomic
@@ -195,21 +197,25 @@ class EditService:
                         idx, copy.deepcopy(s.ocr_results[idx])
                     )
             source_dir = str(common_image_root(s.image_files))
-            chapter_name = common_image_root(s.image_files).name
+            pending_chapter_name = s._pending_chapter_name
             exported = [str(s.saved_output_path)] if s.saved_output_path else None
-        save_checkpoint(
+        if save_checkpoint(
             cp_file,
             pages_payload,
             source_dir=source_dir,
-            chapter_name=chapter_name,
+            chapter_name=pending_chapter_name,
             exported_paths=exported,
-        )
+        ):
+            with s._lock:
+                if s._pending_chapter_name == pending_chapter_name:
+                    s._pending_chapter_name = None
 
     def export_to_path(self, dest: Path) -> list[str]:
         s = self._state
         with s._lock:
             files = list(s.image_files)
             export_furi = bool(s._config.export_furigana)
+            source_lang = s._config.source_language
             bilingual_mode = normalize_bilingual_export_mode(s._config.bilingual_export_mode)
             jp_prefix = s._config.export_jp_prefix
             vi_prefix = s._config.export_vi_prefix
@@ -228,7 +234,7 @@ class EditService:
         written: list[str] = []
         if has_trans:
             if bilingual_mode in ("separate", "all"):
-                jp_path, vi_path = derive_bilingual_export_paths(dest)
+                jp_path, vi_path = derive_bilingual_export_paths(dest, source_language=source_lang)
                 vi_text = format_chapter_export_text(files, results, field="vi_text")
                 write_text_atomic(jp_path, jp_text)
                 write_text_atomic(vi_path, vi_text)
@@ -272,19 +278,33 @@ class EditService:
         s.log(f"✅ Đã xuất file: {', '.join(Path(p).name for p in written)}")
         return {"paths": written}
 
+    @staticmethod
+    def _serialize_checkpoint_summary(item: CheckpointSummary) -> dict[str, Any]:
+        return {
+            "checkpoint_file": str(item.checkpoint_file),
+            "chapter_name": item.chapter_name,
+            "source_dir": item.source_dir,
+            "source_exists": item.source_exists,
+            "page_count": item.page_count,
+            "updated_at": item.updated_at,
+            "has_translation": item.has_translation,
+            "exported_paths": list(item.exported_paths),
+        }
+
     def list_checkpoints(self) -> list[dict[str, Any]]:
         return [
-            {
-                "checkpoint_file": str(item.checkpoint_file),
-                "chapter_name": item.chapter_name,
-                "source_dir": item.source_dir,
-                "page_count": item.page_count,
-                "updated_at": item.updated_at,
-                "has_translation": item.has_translation,
-                "exported_paths": list(item.exported_paths),
-            }
+            self._serialize_checkpoint_summary(item)
             for item in list_saved_checkpoints(self._state._checkpoints_dir)
         ]
+
+    def rename_checkpoint(self, checkpoint_path: str, new_name: str) -> dict[str, Any]:
+        with self._state._lock:
+            updated = rename_checkpoint(
+                Path(checkpoint_path),
+                new_name,
+                checkpoints_dir=self._state._checkpoints_dir,
+            )
+            return self._serialize_checkpoint_summary(updated)
 
     def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
         s = self._state
@@ -307,6 +327,7 @@ class EditService:
             s.page_ruby.clear()
             s.edit_histories.clear()
             s._media.clear()
+            s.media_revision += 1
             s.active_checkpoint_file = cp_file
             s.output_file = build_default_export_path(files)
             s.folder_output_path = folder_export_path([cp.source_dir], files)
@@ -334,7 +355,11 @@ class EditService:
         return self.open_checkpoint(str(cp_file))
 
     def delete_checkpoint(self, checkpoint_path: str) -> bool:
-        return clear_checkpoint(Path(checkpoint_path))
+        cp_dir = self._state._checkpoints_dir.resolve()
+        cp_file = Path(checkpoint_path).resolve()
+        if not cp_file.is_relative_to(cp_dir) or cp_file.suffix.lower() != ".json":
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        return clear_checkpoint(cp_file)
 
     def clear_all_checkpoints(self) -> int:
         return clear_all_checkpoints(self._state._checkpoints_dir)

@@ -149,6 +149,8 @@ class OcrBatchRunner:
         max_overload_retries: int = MAX_503_RETRIES,
         key_pool: ApiKeyPool | None = None,
         on_key_disabled: Callable[[str, str, str | None], None] | None = None,
+        checkpoint_source_dir: str | Path | None = None,
+        checkpoint_chapter_name: str | None = None,
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -165,6 +167,8 @@ class OcrBatchRunner:
         self._on_complete = on_complete
         self._on_fatal_error = on_fatal_error
         self._checkpoint_file = Path(checkpoint_file) if checkpoint_file is not None else None
+        self._checkpoint_source_dir = checkpoint_source_dir
+        self._checkpoint_chapter_name = checkpoint_chapter_name
         self._initial_completed_pages = dict(initial_completed_pages or {})
         self._request_delay = max(0.0, float(request_delay))
         self._max_retry_delay = max(0.1, float(max_retry_delay))
@@ -695,10 +699,16 @@ class OcrBatchRunner:
                     try:
                         with self._checkpoint_lock:
                             if cp_seq > self._cp_written_seq:
+                                save_kwargs: dict[str, Any] = {}
+                                if self._checkpoint_source_dir is not None:
+                                    save_kwargs["source_dir"] = self._checkpoint_source_dir
+                                if self._checkpoint_chapter_name is not None:
+                                    save_kwargs["chapter_name"] = self._checkpoint_chapter_name
                                 if save_checkpoint(
                                     self._checkpoint_file,
                                     cp_pages,
                                     on_error=self._log_checkpoint_error,
+                                    **save_kwargs,
                                 ):
                                     self._cp_written_seq = cp_seq
                     finally:

@@ -7,6 +7,8 @@ from PIL import Image
 
 from ObyG.ocr.onnx_detector import (
     DetectedBox,
+    compute_webtoon_tile_slices,
+    detect_page_boxes,
     letterbox_image,
     merge_and_group_detections,
     nms_boxes,
@@ -163,3 +165,47 @@ def test_sort_boxes_reading_order_topological_across_intermediate_box() -> None:
     ordered = sort_boxes_reading_order([lower_right, upper_left, middle_right], gray)
     assert ordered.index(upper_left) < ordered.index(lower_right)
     assert ordered == [middle_right, upper_left, lower_right]
+
+
+def test_sort_boxes_reading_order_ltr_orders_left_before_right() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    left_box = DetectedBox(100.0, 120.0, 220.0, 280.0, 0.9, "text_bubble")
+    right_box = DetectedBox(520.0, 100.0, 640.0, 260.0, 0.9, "text_bubble")
+    lower_box = DetectedBox(120.0, 700.0, 240.0, 860.0, 0.9, "text_bubble")
+
+    ordered = sort_boxes_reading_order([right_box, lower_box, left_box], gray, reading_direction="ltr")
+    assert ordered == [left_box, right_box, lower_box]
+
+
+def test_compute_webtoon_tile_slices_and_tiled_detect_page_boxes() -> None:
+    assert compute_webtoon_tile_slices(800, 1600) == [(0, 1600)]
+    slices = compute_webtoon_tile_slices(800, 4000)
+    assert len(slices) >= 3
+    assert slices[0][0] == 0
+    assert slices[-1][1] == 4000
+    for (a1, a2), (b1, b2) in zip(slices, slices[1:]):
+        assert b1 < a2
+        assert b2 > a2
+
+    tall_img = Image.new("RGB", (800, 4000), (255, 255, 255))
+    call_idx = {"n": 0}
+
+    def fake_rtdetr(tile: Image.Image):
+        idx = call_idx["n"]
+        call_idx["n"] += 1
+        return ([(90.0, 90.0 + idx * 10, 310.0, 260.0 + idx * 10, 0.9)], [])
+
+    def fake_yolo(_tile: Image.Image):
+        return [DetectedBox(100.0, 100.0, 300.0, 240.0, 0.85, "text_yolo")]
+
+    from unittest.mock import patch
+
+    with (
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo),
+    ):
+        boxes = detect_page_boxes(tall_img, reading_direction="ltr")
+
+    assert len(boxes) == len(slices)
+    assert boxes[0].y1 < boxes[-1].y1
+    assert boxes[-1].y1 > 2500.0

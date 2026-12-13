@@ -11,21 +11,34 @@ interface Props {
 const MIN_PANE_PX = 320;
 const MIN_RATIO = 0.25;
 const MAX_RATIO = 0.75;
+const RATIO_EPSILON = 1e-4;
 
 export function SplitPane({ ratio, resizable, onRatioCommit, left, right }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [liveRatio, setLiveRatio] = useState(ratio);
   const [dragging, setDragging] = useState(false);
 
+  const draggingRef = useRef(false);
+  const liveRatioRef = useRef(ratio);
+  const pendingCommitRef = useRef<number | null>(null);
+  const onRatioCommitRef = useRef(onRatioCommit);
+  onRatioCommitRef.current = onRatioCommit;
+
   useEffect(() => {
-    if (!dragging) {
-      setLiveRatio(ratio);
+    if (draggingRef.current) return;
+    if (pendingCommitRef.current !== null) {
+      if (Math.abs(ratio - pendingCommitRef.current) < RATIO_EPSILON) {
+        pendingCommitRef.current = null;
+      }
+      return;
     }
-  }, [ratio, dragging]);
+    liveRatioRef.current = ratio;
+    setLiveRatio(ratio);
+  }, [ratio]);
 
   const clampRatio = (clientX: number): number => {
     const el = containerRef.current;
-    if (!el) return liveRatio;
+    if (!el) return liveRatioRef.current;
     const rect = el.getBoundingClientRect();
     const avail = rect.width - 12;
     if (avail <= 2 * MIN_PANE_PX) return 0.5;
@@ -37,29 +50,47 @@ export function SplitPane({ ratio, resizable, onRatioCommit, left, right }: Prop
   };
 
   useEffect(() => {
+    draggingRef.current = dragging;
     if (!dragging) return;
+
     const onMove = (e: PointerEvent) => {
-      setLiveRatio(clampRatio(e.clientX));
+      const next = clampRatio(e.clientX);
+      liveRatioRef.current = next;
+      setLiveRatio(next);
     };
     const onUp = (e: PointerEvent) => {
-      setDragging(false);
       const finalRatio = clampRatio(e.clientX);
+      liveRatioRef.current = finalRatio;
+      pendingCommitRef.current = finalRatio;
+      draggingRef.current = false;
       setLiveRatio(finalRatio);
-      onRatioCommit(finalRatio);
+      setDragging(false);
+      onRatioCommitRef.current(finalRatio);
     };
+    const onCancel = () => {
+      draggingRef.current = false;
+      setDragging(false);
+    };
+
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("blur", () => setDragging(false));
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
     };
-  }, [dragging, onRatioCommit]);
+  }, [dragging]);
 
   const activeRatio = resizable ? liveRatio : 0.52;
 
   return (
-    <div ref={containerRef} className="flex-1 min-h-0 flex p-3 gap-0 overflow-hidden">
+    <div
+      ref={containerRef}
+      className={`flex-1 min-h-0 flex p-3 gap-0 overflow-hidden ${dragging ? "select-none" : ""}`}
+    >
       <div
         className="min-w-0 min-h-0 flex flex-col rounded-xl border overflow-hidden"
         style={{
@@ -74,8 +105,9 @@ export function SplitPane({ ratio, resizable, onRatioCommit, left, right }: Prop
       <div
         role={resizable ? "separator" : undefined}
         onPointerDown={(e) => {
-          if (!resizable) return;
+          if (!resizable || e.button !== 0) return;
           e.preventDefault();
+          draggingRef.current = true;
           setDragging(true);
         }}
         className={`w-3 shrink-0 flex items-center justify-center ${

@@ -19,6 +19,9 @@ from ObyG.workspace.config import (
     write_text_atomic,
 )
 
+MAX_CHAPTER_NAME_LENGTH = 120
+
+
 @dataclass(frozen=True)
 class BatchCheckpoint:
     """Persisted per-folder progress checkpoint without secrets."""
@@ -43,6 +46,7 @@ class CheckpointSummary:
     updated_at: str
     has_translation: bool
     exported_paths: tuple[str, ...] = ()
+    source_exists: bool = True
 
 
 def load_checkpoint(
@@ -300,6 +304,7 @@ def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
             for item in items
         )
     name = chapter_name or (Path(source_dir).name if source_dir else cp_file.stem)
+    source_exists = bool(source_dir) and Path(source_dir).exists()
     return CheckpointSummary(
         checkpoint_file=cp_file,
         chapter_name=name,
@@ -307,8 +312,69 @@ def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
         page_count=page_count,
         updated_at=updated_at,
         has_translation=bool(has_translation),
-        exported_paths=exported_paths,
+        exported_paths=tuple(exported_paths),
+        source_exists=source_exists,
     )
+
+
+def rename_checkpoint(
+    checkpoint_file: Path,
+    new_name: str,
+    *,
+    checkpoints_dir: Path | None = None,
+) -> CheckpointSummary:
+    """Update checkpoint display chapter_name without altering disk folders or updated_at order."""
+    cp_file = Path(checkpoint_file)
+    if checkpoints_dir is not None:
+        cp_dir = Path(checkpoints_dir).resolve()
+        resolved = cp_file.resolve()
+        if not resolved.is_relative_to(cp_dir) or resolved.suffix.lower() != ".json":
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+    if not cp_file.exists():
+        raise FileNotFoundError("Không tìm thấy checkpoint.")
+
+    try:
+        st_stat = cp_file.stat()
+        orig_times_ns: tuple[int, int] | None = (st_stat.st_atime_ns, st_stat.st_mtime_ns)
+        mtime = st_stat.st_mtime
+    except OSError:
+        orig_times_ns = None
+        mtime = 0.0
+
+    try:
+        data = json.loads(cp_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Không thể đọc checkpoint: {exc}") from exc
+
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != CHECKPOINT_VERSION
+        or not isinstance(data.get("pages"), dict)
+    ):
+        raise ValueError("Checkpoint không hợp lệ hoặc sai phiên bản.")
+
+    raw_meta = data.get("meta")
+    meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+    source_dir = str(meta.get("source_dir", "") or "").strip()
+    cleaned = re.sub(r"[\r\n]+", " ", str(new_name or "")).strip()[:MAX_CHAPTER_NAME_LENGTH]
+    eff_name = cleaned or (Path(source_dir).name if source_dir else cp_file.stem)
+
+    if not str(meta.get("updated_at", "") or "").strip() and mtime > 0:
+        meta["updated_at"] = datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
+    meta["chapter_name"] = eff_name
+    data["meta"] = meta
+
+    write_text_atomic(cp_file, json.dumps(data, ensure_ascii=False))
+    if orig_times_ns is not None:
+        try:
+            os.utime(cp_file, ns=orig_times_ns)
+        except OSError:
+            pass
+    _cache_checkpoint_meta(cp_file, meta)
+    summary = load_checkpoint_summary(cp_file)
+    if summary is None:
+        raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+    return summary
 
 
 def list_saved_checkpoints(checkpoints_dir: Path) -> list[CheckpointSummary]:

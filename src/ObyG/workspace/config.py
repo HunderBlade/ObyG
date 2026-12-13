@@ -7,7 +7,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import sys
 from typing import Any, Callable, Iterable
 
@@ -33,6 +32,45 @@ PROMPT_MODE_LABELS = {
     PROMPT_MODE_MANGA_VI: "Manga Tiếng Việt (VI)",
 }
 PROMPT_MODE_BY_LABEL = {label: key for key, label in PROMPT_MODE_LABELS.items()}
+
+SOURCE_LANG_JP = "jp"
+SOURCE_LANG_EN = "en"
+SOURCE_LANG_ZH = "zh"
+SOURCE_LANG_KO = "ko"
+SOURCE_LANG_VI = "vi"
+SOURCE_LANG_AUTO = "auto"
+SOURCE_LANGUAGES = (
+    SOURCE_LANG_JP,
+    SOURCE_LANG_EN,
+    SOURCE_LANG_ZH,
+    SOURCE_LANG_KO,
+    SOURCE_LANG_VI,
+    SOURCE_LANG_AUTO,
+)
+DEFAULT_SOURCE_LANGUAGE = SOURCE_LANG_JP
+
+READING_DIR_RTL = "rtl"
+READING_DIR_LTR = "ltr"
+READING_DIRECTIONS = (READING_DIR_RTL, READING_DIR_LTR)
+DEFAULT_READING_DIRECTION = READING_DIR_RTL
+
+DEFAULT_READING_DIR_BY_LANG: dict[str, str] = {
+    SOURCE_LANG_JP: READING_DIR_RTL,
+    SOURCE_LANG_EN: READING_DIR_LTR,
+    SOURCE_LANG_ZH: READING_DIR_LTR,
+    SOURCE_LANG_KO: READING_DIR_LTR,
+    SOURCE_LANG_VI: READING_DIR_RTL,
+    SOURCE_LANG_AUTO: READING_DIR_LTR,
+}
+
+EXPORT_SOURCE_SUFFIX_BY_LANG: dict[str, str] = {
+    SOURCE_LANG_JP: "_jap",
+    SOURCE_LANG_EN: "_en",
+    SOURCE_LANG_ZH: "_zh",
+    SOURCE_LANG_KO: "_ko",
+    SOURCE_LANG_VI: "_vi",
+    SOURCE_LANG_AUTO: "_src",
+}
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
 DEFAULT_THEME = THEME_DARK
@@ -164,8 +202,13 @@ class AppConfig:
     thinking_level: str = DEFAULT_THINKING
     num_threads: int = DEFAULT_THREADS
     model: str = DEFAULT_MODEL
+    translation_model: str = ""
+    translation_thinking_level: str = ""
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
+    reading_direction: str = DEFAULT_READING_DIRECTION
+    include_sfx: bool = False
     export_furigana: bool = False
     theme: str = DEFAULT_THEME
     translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
@@ -185,6 +228,17 @@ class AppConfig:
     export_include_line_numbers: bool = False
     check_update: bool = True
 
+    def __post_init__(self) -> None:
+        if (
+            self.source_language == DEFAULT_SOURCE_LANGUAGE
+            and not self.include_sfx
+            and self.prompt_mode != DEFAULT_PROMPT_MODE
+        ):
+            lang_d, dir_d, sfx_d = derive_axes_from_prompt_mode(self.prompt_mode)
+            object.__setattr__(self, "source_language", lang_d)
+            object.__setattr__(self, "reading_direction", dir_d)
+            object.__setattr__(self, "include_sfx", sfx_d)
+
 
 @dataclass(frozen=True)
 class RuntimeBatchConfig:
@@ -197,6 +251,9 @@ class RuntimeBatchConfig:
     supports_thinking: bool = True
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
+    reading_direction: str = DEFAULT_READING_DIRECTION
+    include_sfx: bool = False
     ocr_api_keys: tuple[str, ...] = ()
 
     @property
@@ -256,11 +313,98 @@ def is_sfx_prompt_mode(value: Any) -> bool:
     return normalize_prompt_mode(value) == PROMPT_MODE_MANGA_JP_SFX
 
 
+_SOURCE_LANG_ALIASES: dict[str, str] = {
+    "jp": SOURCE_LANG_JP,
+    "ja": SOURCE_LANG_JP,
+    "japanese": SOURCE_LANG_JP,
+    "nhật": SOURCE_LANG_JP,
+    "en": SOURCE_LANG_EN,
+    "eng": SOURCE_LANG_EN,
+    "english": SOURCE_LANG_EN,
+    "anh": SOURCE_LANG_EN,
+    "zh": SOURCE_LANG_ZH,
+    "cn": SOURCE_LANG_ZH,
+    "chinese": SOURCE_LANG_ZH,
+    "trung": SOURCE_LANG_ZH,
+    "ko": SOURCE_LANG_KO,
+    "kr": SOURCE_LANG_KO,
+    "korean": SOURCE_LANG_KO,
+    "hàn": SOURCE_LANG_KO,
+    "vi": SOURCE_LANG_VI,
+    "vn": SOURCE_LANG_VI,
+    "vietnamese": SOURCE_LANG_VI,
+    "việt": SOURCE_LANG_VI,
+    "auto": SOURCE_LANG_AUTO,
+    "other": SOURCE_LANG_AUTO,
+    "khác": SOURCE_LANG_AUTO,
+    "tự động": SOURCE_LANG_AUTO,
+    "multilingual": SOURCE_LANG_AUTO,
+}
+
+
+def normalize_source_language(value: Any) -> str:
+    """Return a valid source language code ('jp', 'en', 'zh', 'ko', 'vi')."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in _SOURCE_LANG_ALIASES:
+            return _SOURCE_LANG_ALIASES[candidate]
+    return DEFAULT_SOURCE_LANGUAGE
+
+
+def normalize_reading_direction(
+    value: Any,
+    fallback_lang: str = DEFAULT_SOURCE_LANGUAGE,
+) -> str:
+    """Return 'rtl' or 'ltr', defaulting according to fallback_lang when unset."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in (READING_DIR_RTL, "right_to_left", "right-to-left"):
+            return READING_DIR_RTL
+        if candidate in (READING_DIR_LTR, "left_to_right", "left-to-right"):
+            return READING_DIR_LTR
+    return DEFAULT_READING_DIR_BY_LANG.get(
+        normalize_source_language(fallback_lang),
+        DEFAULT_READING_DIRECTION,
+    )
+
+
+def derive_legacy_prompt_mode(source_language: str, include_sfx: bool) -> str:
+    """Map orthogonal (source_language, include_sfx) back to a legacy prompt_mode string."""
+    lang = normalize_source_language(source_language)
+    if lang == SOURCE_LANG_VI:
+        return PROMPT_MODE_MANGA_VI
+    return PROMPT_MODE_MANGA_JP_SFX if include_sfx else PROMPT_MODE_MANGA_JP_EN
+
+
+def derive_axes_from_prompt_mode(prompt_mode: Any) -> tuple[str, str, bool]:
+    """Derive (source_language, reading_direction, include_sfx) from legacy prompt_mode."""
+    mode = normalize_prompt_mode(prompt_mode)
+    if mode == PROMPT_MODE_MANGA_VI:
+        return (SOURCE_LANG_VI, DEFAULT_READING_DIR_BY_LANG[SOURCE_LANG_VI], False)
+    if mode == PROMPT_MODE_MANGA_JP_SFX:
+        return (SOURCE_LANG_JP, DEFAULT_READING_DIR_BY_LANG[SOURCE_LANG_JP], True)
+    return (SOURCE_LANG_JP, DEFAULT_READING_DIR_BY_LANG[SOURCE_LANG_JP], False)
+
+
 def normalize_theme(value: Any) -> str:
     """Return a valid theme mode ('dark' or 'light'), defaulting to 'dark'."""
     if isinstance(value, str) and value.strip().lower() == THEME_LIGHT:
         return THEME_LIGHT
     return DEFAULT_THEME
+
+
+def normalize_optional_model(value: Any) -> str:
+    """Return stripped optional model name, or '' meaning follow OCR model."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def normalize_optional_thinking_level(value: Any) -> str:
+    """Return '' to follow OCR thinking level, or a normalized explicit thinking level."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and not value.strip():
+        return ""
+    return normalize_thinking_level(value)
 
 
 def normalize_editor_text_size(value: Any) -> str:
@@ -469,15 +613,41 @@ def load_config(
     num_threads = normalize_num_threads(data.get("num_threads"))
     raw_model = data.get("model", "")
     model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else DEFAULT_MODEL
+    translation_model = normalize_optional_model(data.get("translation_model"))
+    translation_thinking_level = normalize_optional_thinking_level(data.get("translation_thinking_level"))
     api_mode = normalize_api_mode(data.get("api_mode"))
     prompt_mode = normalize_prompt_mode(data.get("prompt_mode"))
+    if "source_language" in data:
+        source_language = normalize_source_language(data.get("source_language"))
+        reading_direction = normalize_reading_direction(
+            data.get("reading_direction"),
+            fallback_lang=source_language,
+        )
+        include_sfx = (
+            data.get("include_sfx") is True
+            if "include_sfx" in data
+            else (prompt_mode == PROMPT_MODE_MANGA_JP_SFX)
+        )
+        prompt_mode = derive_legacy_prompt_mode(source_language, include_sfx)
+    else:
+        source_language, default_dir, include_sfx = derive_axes_from_prompt_mode(prompt_mode)
+        reading_direction = (
+            normalize_reading_direction(data.get("reading_direction"), fallback_lang=source_language)
+            if "reading_direction" in data
+            else default_dir
+        )
     return AppConfig(
         api_key=api_key,
         thinking_level=thinking_level,
         num_threads=num_threads,
         model=model,
+        translation_model=translation_model,
+        translation_thinking_level=translation_thinking_level,
         api_mode=api_mode,
         prompt_mode=prompt_mode,
+        source_language=source_language,
+        reading_direction=reading_direction,
+        include_sfx=include_sfx,
         export_furigana=data.get("export_furigana") is True,
         theme=normalize_theme(data.get("theme")),
         translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
@@ -521,9 +691,14 @@ def _keep_text(value: Any, current: str) -> str:
 _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "model": lambda v, c: str(v or c.model).strip(),
     "thinking_level": lambda v, c: str(v or c.thinking_level).strip(),
+    "translation_model": lambda v, c: normalize_optional_model(v),
+    "translation_thinking_level": lambda v, c: normalize_optional_thinking_level(v),
     "num_threads": lambda v, c: normalize_num_threads(v),
     "api_mode": lambda v, c: normalize_api_mode(v),
     "prompt_mode": lambda v, c: normalize_prompt_mode(v),
+    "source_language": lambda v, c: normalize_source_language(v),
+    "reading_direction": lambda v, c: normalize_reading_direction(v, fallback_lang=c.source_language),
+    "include_sfx": lambda v, c: bool(v),
     "export_furigana": lambda v, c: bool(v),
     "theme": lambda v, c: normalize_theme(v),
     "translation_view_mode": lambda v, c: normalize_translation_view_mode(v),
@@ -560,6 +735,30 @@ def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
         if name in normalized:
             changes[name] = coerce(normalized[name], config)
 
+    if "source_language" in changes:
+        if "reading_direction" in normalized:
+            changes["reading_direction"] = normalize_reading_direction(
+                normalized["reading_direction"],
+                fallback_lang=changes["source_language"],
+            )
+        else:
+            changes["reading_direction"] = DEFAULT_READING_DIR_BY_LANG[changes["source_language"]]
+
+    if ("source_language" in changes or "include_sfx" in changes) and "prompt_mode" not in normalized:
+        eff_lang = changes.get("source_language", config.source_language)
+        eff_sfx = changes.get("include_sfx", config.include_sfx)
+        changes["prompt_mode"] = derive_legacy_prompt_mode(eff_lang, eff_sfx)
+    elif (
+        "prompt_mode" in changes
+        and "source_language" not in normalized
+        and "include_sfx" not in normalized
+    ):
+        lang_d, dir_d, sfx_d = derive_axes_from_prompt_mode(changes["prompt_mode"])
+        changes["source_language"] = lang_d
+        changes["include_sfx"] = sfx_d
+        if "reading_direction" not in normalized:
+            changes["reading_direction"] = dir_d
+
     if "api_key" in normalized or "ocr_api_keys" in normalized:
         raw_primary = normalized.get("api_key", config.api_key)
         raw_keys = normalized.get("ocr_api_keys")
@@ -593,12 +792,20 @@ def save_config(
 ) -> bool:
     """Persist AppConfig to JSON without exposing secrets in error messages."""
     clean_model = config.model.strip() if isinstance(config.model, str) and config.model.strip() else DEFAULT_MODEL
+    eff_source_lang = normalize_source_language(config.source_language)
+    eff_reading_dir = normalize_reading_direction(config.reading_direction, fallback_lang=eff_source_lang)
+    eff_include_sfx = bool(config.include_sfx)
     payload = {
         "api_key": config.api_key.strip(),
         "api_mode": normalize_api_mode(config.api_mode),
-        "prompt_mode": normalize_prompt_mode(config.prompt_mode),
+        "prompt_mode": derive_legacy_prompt_mode(eff_source_lang, eff_include_sfx),
+        "source_language": eff_source_lang,
+        "reading_direction": eff_reading_dir,
+        "include_sfx": eff_include_sfx,
         "model": clean_model,
         "thinking_level": normalize_thinking_level(config.thinking_level),
+        "translation_model": normalize_optional_model(config.translation_model),
+        "translation_thinking_level": normalize_optional_thinking_level(config.translation_thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
         "export_furigana": bool(config.export_furigana),
         "theme": normalize_theme(config.theme),

@@ -6,6 +6,7 @@ interface Props {
   open: boolean;
   files: ImageFileEntry[];
   currentIndex: number;
+  mediaRevision?: number;
   isEditMode: boolean;
   showBoxOverlay: boolean;
   pagesLineCounts: Record<string, number>;
@@ -18,6 +19,7 @@ export function PagePickerModal({
   open,
   files,
   currentIndex,
+  mediaRevision = 0,
   isEditMode,
   showBoxOverlay,
   pagesLineCounts,
@@ -51,7 +53,7 @@ export function PagePickerModal({
             const lines = pagesLineCounts[String(f.index)];
             return (
               <button
-                key={f.index}
+                key={`${mediaRevision}-${f.index}-${f.path}`}
                 type="button"
                 onClick={() => {
                   if (locked) return;
@@ -66,7 +68,11 @@ export function PagePickerModal({
               >
                 <div className="w-full aspect-[140/198] rounded overflow-hidden bg-black/10 flex items-center justify-center">
                   <img
-                    src={thumbnailUrl(f.index, isEditMode && showBoxOverlay)}
+                    src={thumbnailUrl(
+                      f.index,
+                      isEditMode && showBoxOverlay,
+                      `${mediaRevision}:${f.path}`
+                    )}
                     alt={f.name}
                     loading="lazy"
                     className="w-full h-full object-contain"

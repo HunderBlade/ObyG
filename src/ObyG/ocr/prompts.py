@@ -10,8 +10,17 @@ from typing import Any
 from ObyG.workspace.config import (
     PROMPT_MODE_MANGA_JP_SFX,
     PROMPT_MODE_MANGA_VI,
+    READING_DIR_LTR,
+    SOURCE_LANG_AUTO,
+    SOURCE_LANG_EN,
+    SOURCE_LANG_JP,
+    SOURCE_LANG_KO,
+    SOURCE_LANG_VI,
+    SOURCE_LANG_ZH,
     normalize_box_2d,
     normalize_prompt_mode,
+    normalize_reading_direction,
+    normalize_source_language,
 )
 
 SFX_PREFIX = "[SFX] "
@@ -32,6 +41,13 @@ def format_sfx_text(text: str) -> str:
     """Ensure text carries exactly one leading '[SFX] ' prefix."""
     cleaned = _SFX_PREFIX_RE.sub("", (text or "")).strip()
     return f"{SFX_PREFIX}{cleaned}" if cleaned else ""
+
+
+def strip_sfx_prefix(text: str) -> str:
+    """Remove any leading '[SFX]' prefix(es) and trim surrounding whitespace."""
+    if not text:
+        return ""
+    return _SFX_PREFIX_RE.sub("", text).strip()
 
 
 RUBY_PROMPT = r"""
@@ -76,13 +92,14 @@ Return ONLY a JSON array of objects in reading order, each with "box_2d" first a
 """
 
 REGION_OCR_PROMPT = r"""
-Task: This image is a user-cropped region from a manga page. Extract 100% of readable text visible inside this crop, including small, handwritten, or stylized text.
+Task: This image is a user-cropped region from a manga page. Extract 100% of readable text visible inside this crop, including small, handwritten, stylized text, shouts, and sound effects (SFX / onomatopoeia).
 
 RULES:
 1. 1 independent text block = 1 array item; remove internal line breaks within the same block. Follow Japanese manga reading order (Right-to-Left, Top-to-Bottom) if multiple blocks appear.
 2. Preserve exact characters and punctuation; do not translate, explain, or correct spelling.
 3. Ignore furigana (small phonetic ruby text beside Kanji) — keep only the main text.
 4. For ALL CAPS English text only: convert to natural sentence case (keep "I", proper nouns, and acronyms).
+5. NEVER skip or exclude sound effects (SFX), onomatopoeia, drawn screams, or stylized lettering — the user intentionally selected this region. Output them as plain text WITHOUT any "[SFX] " prefix.
 
 OUTPUT FORMAT:
 Return ONLY a JSON array of strings (e.g. ["text"]). Return [] if no readable text exists.
@@ -120,12 +137,13 @@ Return ONLY a JSON array of objects in reading order, each with "box_2d" first a
 """
 
 REGION_OCR_PROMPT_VI = r"""
-Task: This image is a user-cropped region from a Vietnamese manga page. Extract 100% of readable Vietnamese text visible inside this crop, including small, handwritten, or stylized text.
+Task: This image is a user-cropped region from a Vietnamese manga page. Extract 100% of readable Vietnamese text visible inside this crop, including small, handwritten, stylized text, shouts, and sound effects (SFX / onomatopoeia).
 
 RULES:
 1. 1 independent text block = 1 array item; remove internal line breaks within the same block. Follow Japanese manga reading order (Right-to-Left, Top-to-Bottom) if multiple blocks appear.
 2. Preserve exact Vietnamese diacritics, tone marks, and punctuation; do not rephrase or correct spelling.
 3. For ALL CAPS Vietnamese text: convert to natural Vietnamese sentence case (capitalize sentence starts, proper nouns, and acronyms).
+4. NEVER skip or exclude sound effects (SFX), onomatopoeia, or stylized lettering — the user intentionally selected this region. Output them as plain text WITHOUT any "[SFX] " prefix.
 
 OUTPUT FORMAT:
 Return ONLY a JSON array of strings (e.g. ["văn bản"]). Return [] if no readable text exists.
@@ -215,6 +233,135 @@ def get_ocr_prompt(prompt_mode: str, is_region: bool = False) -> str:
     if mode == PROMPT_MODE_MANGA_JP_SFX:
         return REGION_OCR_PROMPT_JP_SFX if is_region else PROMPT_JP_SFX
     return REGION_OCR_PROMPT if is_region else PROMPT
+
+
+_CROP_LANG_LABELS: dict[str, tuple[str, str]] = {
+    SOURCE_LANG_JP: (
+        "Japanese manga",
+        "Read vertical Japanese columns right-to-left, top-to-bottom (or horizontal lines left-to-right) within each box; join wrapped lines into a single string with no internal newlines.",
+    ),
+    SOURCE_LANG_EN: (
+        "English comic/manga",
+        "Read English text left-to-right, top-to-bottom within each box; join wrapped lines with spaces into a single string. For ALL CAPS English dialogue only, convert to natural sentence case (keep 'I', proper nouns, and acronyms).",
+    ),
+    SOURCE_LANG_ZH: (
+        "Chinese manhua/manga",
+        "Read Chinese text (Simplified or Traditional) in each box following its visual column/horizontal flow; preserve exact Chinese characters and punctuation, and join wrapped lines into a single string with no internal newlines.",
+    ),
+    SOURCE_LANG_KO: (
+        "Korean manhwa",
+        "Read Korean Hangul text left-to-right, top-to-bottom within each box; preserve exact Hangul, spacing, and punctuation, and join wrapped lines into a single string with no internal newlines.",
+    ),
+    SOURCE_LANG_VI: (
+        "Vietnamese comic/manga",
+        "Read Vietnamese text left-to-right, top-to-bottom within each box; preserve exact Vietnamese diacritics and tone marks, join wrapped lines into a single string, and convert ALL CAPS dialogue to natural Vietnamese sentence case.",
+    ),
+    SOURCE_LANG_AUTO: (
+        "comic/manga (auto-detect source language)",
+        "Auto-detect the exact printed language in each box (e.g., Spanish, French, German, Portuguese, Russian, Thai, Indonesian, etc.) and transcribe verbatim in that original language without translating or anglicizing. Preserve all native diacritics and script characters (e.g., ¿, ¡, ñ, ü, accents, Cyrillic, Thai), and join wrapped lines into a single string with no internal newlines.",
+    ),
+}
+
+
+def build_crop_ocr_prompt(
+    source_language: str = SOURCE_LANG_JP,
+    reading_direction: str = "rtl",
+    include_sfx: bool = False,
+) -> str:
+    """Build the 2-image (clean + numbered boxes) prompt for any supported source language and flow."""
+    lang = normalize_source_language(source_language)
+    rdir = normalize_reading_direction(reading_direction, fallback_lang=lang)
+    if lang == SOURCE_LANG_JP and rdir != READING_DIR_LTR:
+        return CROP_OCR_PROMPT + (CROP_OCR_SFX_ADDON if include_sfx else CROP_OCR_NO_SFX_ADDON)
+
+    lang_label, text_rule = _CROP_LANG_LABELS.get(lang, _CROP_LANG_LABELS[SOURCE_LANG_JP])
+    flow_desc = "Left-to-Right, Top-to-Bottom" if rdir == READING_DIR_LTR else "Right-to-Left, Top-to-Bottom"
+    if lang == SOURCE_LANG_JP:
+        ruby_rule = '- FURIGANA: put small printed phonetic readings into `ruby` (`{"base": "漢字", "reading": "かんじ"}`) only when actually printed beside the characters in Image 1; never guess from memory. Keep `text` free of furigana.'
+    else:
+        ruby_rule = '- Return `"ruby": []` for every item.'
+
+    base = (
+        f"Task: Read the {lang_label} text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original image) to read every character clearly.\n"
+        "- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.\n"
+        f"- Reorder the output JSON array in true {flow_desc} comic reading flow: identify panels first ({flow_desc}); finish all boxes inside a panel ({flow_desc}) before moving to the next panel.\n"
+        '- Return one JSON object per numbered box: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
+        f"- {text_rule}\n"
+        "- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.\n"
+        '- If a box contains only blank space, artwork, or unreadable noise, return `"text": ""`.\n'
+        f"{ruby_rule}\n"
+    )
+    if include_sfx:
+        addon = (
+            '\n- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` '
+            'and transcribe its exact text in `text` (without `[SFX]` prefix).'
+        )
+    else:
+        addon = (
+            '\n- SFX EXCLUSION: ONLY skip hand-drawn artistic background sound effects / onomatopoeia '
+            'by setting `"is_sfx": true` and `"text": ""`. NEVER skip spoken dialogue, shouts, or screams '
+            'printed inside speech bubbles or standard comic typeface — always transcribe them normally with `"is_sfx": false`.'
+        )
+    return base + addon
+
+
+def build_plain_ocr_prompt(
+    source_language: str = SOURCE_LANG_JP,
+    reading_direction: str = "rtl",
+    include_sfx: bool = False,
+    is_region: bool = False,
+) -> str:
+    """Build full-page or region fallback OCR prompt for any source language, reading flow, and SFX setting."""
+    lang = normalize_source_language(source_language)
+    rdir = normalize_reading_direction(reading_direction, fallback_lang=lang)
+
+    if rdir != READING_DIR_LTR:
+        if lang == SOURCE_LANG_JP:
+            return get_ocr_prompt(PROMPT_MODE_MANGA_JP_SFX if include_sfx else "manga_jp_en", is_region=is_region)
+        if lang == SOURCE_LANG_VI and not include_sfx:
+            return get_ocr_prompt(PROMPT_MODE_MANGA_VI, is_region=is_region)
+
+    lang_label, text_rule = _CROP_LANG_LABELS.get(lang, _CROP_LANG_LABELS[SOURCE_LANG_JP])
+    flow_desc = "Left-to-Right, Top-to-Bottom" if rdir == READING_DIR_LTR else "Right-to-Left, Top-to-Bottom"
+    sfx_rule = (
+        '- Sound effects / onomatopoeia / screams hand-drawn as artwork: prefix each SFX item with "[SFX] " placed inline in reading order.'
+        if include_sfx
+        else "- Exclude hand-drawn SFX / onomatopoeia artwork."
+    )
+
+    if is_region:
+        region_sfx_rule = (
+            '- Sound effects / onomatopoeia / screams hand-drawn as artwork: NEVER skip them; prefix each SFX item with "[SFX] " placed inline in reading order.'
+            if include_sfx
+            else '- NEVER skip or exclude sound effects (SFX), onomatopoeia, drawn screams, or stylized lettering — the user intentionally selected this region. Transcribe 100% of visible text as plain text WITHOUT any "[SFX] " prefix.'
+        )
+        return (
+            f"Task: This image is a user-cropped region from a {lang_label} page. Extract 100% of readable text visible inside this crop, including small, handwritten, stylized text, and sound effects (SFX).\n\n"
+            "RULES:\n"
+            f"1. 1 independent text block = 1 array item; remove internal line breaks within the same block. Follow {flow_desc} reading order if multiple blocks appear.\n"
+            f"2. {text_rule}\n"
+            "3. Do not translate, explain, or invent text.\n"
+            f"4. {region_sfx_rule}\n\n"
+            "OUTPUT FORMAT:\n"
+            'Return ONLY a JSON array of strings (e.g. ["text"]). Return [] if no readable text exists.\n'
+        )
+
+    return (
+        f"Task: Extract 100% of readable {lang_label} story text from this comic page in strict {flow_desc} reading order.\n\n"
+        "READING ORDER:\n"
+        f"1. Identify panels first: read panels {flow_desc}. Finish all text inside a panel before moving to the next.\n"
+        f"2. Within each panel, follow {flow_desc} visual reading flow.\n\n"
+        "TEXT BLOCKS & EXTRACTION:\n"
+        "1. Output 1 independent text block = 1 array item. Split joined bubbles with distinct text clusters.\n"
+        f"2. {text_rule}\n"
+        f"3. {sfx_rule}\n"
+        "4. Exclude page numbers, watermarks, scanlation credits, and margin headers/footers.\n\n"
+        "BOUNDING BOX (box_2d) RULES:\n"
+        '- Each item MUST localize "box_2d" BEFORE "text" as [ymin, xmin, ymax, xmax] normalized to 0..1000.\n'
+        "- Tightly enclose all text of that block; exclude empty bubble tails and surrounding artwork.\n\n"
+        "OUTPUT FORMAT:\n"
+        'Return ONLY a JSON array of objects in reading order, e.g. [{"box_2d": [120, 200, 250, 420], "text": "line 1"}]. Return [] if no readable text exists.\n'
+    )
 
 
 _LAZY_LOCK = threading.Lock()

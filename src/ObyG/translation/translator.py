@@ -15,7 +15,13 @@ from ObyG.workspace.config import (
     DEFAULT_HONORIFICS_MODE,
     DEFAULT_RATE_PAUSE_SEC,
     HONORIFICS_KEEP,
+    SOURCE_LANG_AUTO,
+    SOURCE_LANG_EN,
+    SOURCE_LANG_JP,
+    SOURCE_LANG_KO,
+    SOURCE_LANG_ZH,
     normalize_honorifics_mode,
+    normalize_source_language,
 )
 from ObyG.infra.error_log import log_api_error
 from ObyG.infra.gemini_client import (
@@ -53,23 +59,81 @@ GLOBAL_CONTEXT_SUMMARY_PROMPT = r"""Bạn là biên tập viên manga chuyên ng
 Chỉ trả về văn bản tóm tắt thuần, không dùng JSON."""
 
 
+_SOURCE_LANG_TRANSLATION_META: dict[str, tuple[str, str]] = {
+    SOURCE_LANG_JP: ("tiếng Nhật", "manga"),
+    SOURCE_LANG_EN: ("tiếng Anh", "comic/manga"),
+    SOURCE_LANG_ZH: ("tiếng Trung", "manhua"),
+    SOURCE_LANG_KO: ("tiếng Hàn", "manhwa"),
+    SOURCE_LANG_AUTO: ("ngôn ngữ gốc trên ảnh", "truyện tranh"),
+}
+
+
 def build_translation_system_prompt(
     honorifics_mode: str = DEFAULT_HONORIFICS_MODE,
     custom_context: str = "",
     global_brief: str = "",
+    source_language: str = SOURCE_LANG_JP,
 ) -> str:
-    """Build the system instruction for manga translation with honorifics & context."""
-    parts = [MANGA_TRANSLATION_PROMPT.strip()]
+    """Build the system instruction for comic translation adapted to source_language & honorifics."""
+    lang = normalize_source_language(source_language)
+    lang_vi, comic_kind = _SOURCE_LANG_TRANSLATION_META.get(lang, ("tiếng Nhật", "manga"))
+    ruby_clause = (
+        "4. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).\n"
+        if lang == SOURCE_LANG_JP
+        else "4. Giữ nguyên nghĩa, sắc thái và tên riêng nhân vật/địa danh phù hợp văn phong tiếng Việt.\n"
+    )
+    intro = (
+        f"Bạn là dịch giả {comic_kind} chuyên nghiệp, dịch từ {lang_vi} sang tiếng Việt tự nhiên, giàu cảm xúc và đúng ngữ cảnh truyện tranh.\n\n"
+        "QUY TẮC BẮT BUỘC:\n"
+        "1. ĐỌC HIỂU TOÀN BỘ TRƯỚC KHI DỊCH: Đọc lướt toàn bộ các trang/dòng được cung cấp (cùng tài liệu tham chiếu/ngữ cảnh nếu có) từ đầu đến cuối để nắm rõ cốt truyện, mối quan hệ nhân vật, cách xưng hô và giọng điệu trước khi bắt đầu dịch bất kỳ dòng nào.\n"
+        "2. Giữ nguyên mạch truyện, cách xưng hô (tôi/tao/cậu/anh/em/ngài/hắn...) và giọng điệu nhân vật xuyên suốt các trang.\n"
+        "3. Ánh xạ CHÍNH XÁC 1-1 theo từng trang và từng dòng:\n"
+        "   - Mỗi trang trong đầu vào có `page_index` và danh sách `lines` gồm N dòng.\n"
+        "   - Đầu ra PHẢI trả về đúng `page_index` đó và danh sách `lines` có ĐÚNG N chuỗi tiếng Việt tương ứng 1-1 theo đúng thứ tự.\n"
+        "   - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.\n"
+        f"{ruby_clause}"
+        "5. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại truyện tranh.\n"
+        "6. DẤU CUỐI CÂU: Mọi câu lời thoại hoặc tường thuật kết thúc câu bình thường PHẢI kết thúc bằng dấu chấm `.` nếu chưa có dấu kết câu. Giữ nguyên các câu đã kết thúc bằng `?`, `!`, `...`, `…` (hoặc `?!`, `!?`). KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...` hoặc tên riêng, biển hiệu, tiêu đề ngắn.\n"
+        "7. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng. Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.\n"
+        '8. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.'
+    )
+    parts = [intro]
     mode = normalize_honorifics_mode(honorifics_mode)
-    if mode == HONORIFICS_KEEP:
+    if lang == SOURCE_LANG_JP:
+        if mode == HONORIFICS_KEEP:
+            parts.append(
+                "QUY TẮC HẬU TỐ TIẾNG NHẬT: GIỮ NGUYÊN hậu tố kính ngữ/xưng hô tiếng Nhật gắn sau tên nhân vật "
+                "(-san, -kun, -chan, -sama, -sensei, -senpai, -kouhai...) dưới dạng La-tinh (ví dụ: Tanaka-san, Sato-kun)."
+            )
+        else:
+            parts.append(
+                "QUY TẮC HẬU TỐ TIẾNG NHẬT: BỎ các hậu tố tiếng Nhật (-san, -kun, -chan, -sama, -sensei, -senpai...) "
+                "và Việt hóa tự nhiên theo ngữ cảnh/quan hệ nhân vật (anh, chị, cậu, bạn, thầy, cô, ngài...)."
+            )
+    elif lang == SOURCE_LANG_KO:
+        if mode == HONORIFICS_KEEP:
+            parts.append(
+                "QUY TẮC KÍNH NGỮ TIẾNG HÀN: GIỮ NGUYÊN các kính ngữ/xưng hô quen thuộc (-nim, oppa, hyung, unnie, noona, sunbae, ahjussi...) "
+                "dưới dạng phiên âm La-tinh phù hợp bối cảnh."
+            )
+        else:
+            parts.append(
+                "QUY TẮC KÍNH NGỮ TIẾNG HÀN: Việt hóa tự nhiên các kính ngữ Hàn (-nim, oppa, hyung, unnie, noona, sunbae...) "
+                "sang đại từ tiếng Việt chuẩn ngữ cảnh (anh, chị, tiền bối, ngài, chú...)."
+            )
+    elif lang == SOURCE_LANG_ZH:
         parts.append(
-            "QUY TẮC HẬU TỐ TIẾNG NHẬT: GIỮ NGUYÊN hậu tố kính ngữ/xưng hô tiếng Nhật gắn sau tên nhân vật "
-            "(-san, -kun, -chan, -sama, -sensei, -senpai, -kouhai...) dưới dạng La-tinh (ví dụ: Tanaka-san, Sato-kun)."
+            "QUY TẮC XƯNG HÔ TIẾNG TRUNG: Chọn đại từ xưng hô tiếng Việt tự nhiên và nhất quán theo bối cảnh truyện "
+            "(hiện đại: tôi/cậu/anh/em; cổ trang/tu tiên: ta/ngươi/huynh/đệ/tiền bối/vãn bối...)."
+        )
+    elif lang == SOURCE_LANG_AUTO:
+        parts.append(
+            "QUY TẮC NGÔN NGỮ NGUỒN TỰ NHẬN DIỆN: Tự nhận diện chính xác ngôn ngữ gốc trong từng dòng thoại (Tây Ban Nha, Pháp, Đức, Bồ Đào Nha, Nga, Thái...), "
+            "giữ sắc thái đặc trưng (ví dụ mức độ thân mật/lịch sự như tú/usted, tu/vous) và chuyển ngữ sang tiếng Việt tự nhiên, nhất quán theo bối cảnh truyện."
         )
     else:
         parts.append(
-            "QUY TẮC HẬU TỐ TIẾNG NHẬT: BỎ các hậu tố tiếng Nhật (-san, -kun, -chan, -sama, -sensei, -senpai...) "
-            "và Việt hóa tự nhiên theo ngữ cảnh/quan hệ nhân vật (anh, chị, cậu, bạn, thầy, cô, ngài...)."
+            "QUY TẮC XƯNG HÔ TIẾNG ANH: Chuyển ngữ lời thoại tự nhiên theo quan hệ nhân vật và văn phong truyện tranh tiếng Việt."
         )
     cleaned_custom = (custom_context or "").strip()
     if cleaned_custom:
@@ -277,8 +341,12 @@ def _summarize_full_chapter_context(
     ocr_results: dict[int, list[dict[str, Any]]],
     all_pages: list[int],
     custom_context: str = "",
+    source_language: str = SOURCE_LANG_JP,
 ) -> str:
     """Read all pages in the file once and produce a concise global context brief."""
+    lang = normalize_source_language(source_language)
+    lang_vi, comic_kind = _SOURCE_LANG_TRANSLATION_META.get(lang, ("tiếng Nhật", "manga"))
+    summary_prompt = GLOBAL_CONTEXT_SUMMARY_PROMPT.replace("manga", comic_kind).replace("tiếng Nhật", lang_vi)
     pages_dump = [
         {
             "page_index": p,
@@ -294,7 +362,7 @@ def _summarize_full_chapter_context(
     from ObyG.ocr.prompts import SAFETY_SETTINGS
 
     config_kwargs: dict[str, Any] = {
-        "system_instruction": GLOBAL_CONTEXT_SUMMARY_PROMPT,
+        "system_instruction": summary_prompt,
         "safety_settings": SAFETY_SETTINGS,
     }
     thinking_kwargs = build_thinking_config_kwargs(thinking_level, supports_thinking)
@@ -327,6 +395,8 @@ def translate_chapter(
     on_key_disabled: Callable[[str, str, str | None], None] | None = None,
     on_log: Callable[[str], None] | None = None,
     max_retries: int = 3,
+    source_language: str = SOURCE_LANG_JP,
+    initial_context_tail: Sequence[tuple[str, str]] | None = None,
 ) -> TranslationResult:
     """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
     chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
@@ -337,7 +407,11 @@ def translate_chapter(
     completed_pages: set[int] = set()
     failed_pages: set[int] = set()
     mismatched_pages: dict[int, tuple[int, int]] = {}
-    context_tail: list[tuple[str, str]] = []
+    context_tail: list[tuple[str, str]] = (
+        list(initial_context_tail)[-TRANSLATION_CONTEXT_TAIL_LINES:]
+        if initial_context_tail
+        else []
+    )
     total_chunks = len(chunks)
     global_brief = ""
     clients_by_key: dict[str, Any] = {}
@@ -450,6 +524,7 @@ def translate_chapter(
                         ocr_results=ocr_results,
                         all_pages=all_non_empty,
                         custom_context=custom_context,
+                        source_language=source_language,
                     ),
                     "translate-global-brief",
                 )
@@ -484,6 +559,7 @@ def translate_chapter(
             honorifics_mode=honorifics_mode,
             custom_context=custom_context,
             global_brief=global_brief,
+            source_language=source_language,
         )
 
         for chunk_idx, chunk_pages in enumerate(chunks):

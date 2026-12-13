@@ -2,6 +2,8 @@ export type ThemeMode = "light" | "dark";
 export type EditorTextSize = "small" | "medium" | "large";
 export type TranslationViewMode = "toggle" | "split3" | "interleaved";
 export type BilingualExportMode = "separate" | "interleaved" | "all";
+export type SourceLanguage = "jp" | "en" | "zh" | "ko" | "vi" | "auto";
+export type ReadingDirection = "rtl" | "ltr";
 
 export type WorkspacePhase = "empty" | "ready" | "editing";
 export type JobKind =
@@ -59,8 +61,13 @@ export interface AppConfig {
   api_mode: string;
   model: string;
   thinking_level: string;
+  translation_model?: string;
+  translation_thinking_level?: string;
   num_threads: number;
   prompt_mode: string;
+  source_language?: SourceLanguage;
+  reading_direction?: ReadingDirection;
+  include_sfx?: boolean;
   translation_mode: string;
   honorifics_mode: string;
   translation_context_enabled: boolean;
@@ -106,6 +113,7 @@ export interface WorkspaceSnapshot {
   models: ModelOption[];
   files: ImageFileEntry[];
   current_img_index: number;
+  media_revision?: number;
   phase?: WorkspacePhase;
   job?: JobSnapshot;
   allowed_actions?: AllowedActions;
@@ -139,6 +147,7 @@ export interface CheckpointSummary {
   checkpoint_file: string;
   chapter_name: string;
   source_dir: string;
+  source_exists?: boolean;
   page_count: number;
   updated_at: string;
   has_translation: boolean;

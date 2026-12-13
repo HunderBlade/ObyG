@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,26 +14,26 @@ from PIL import Image, ImageDraw
 
 from ObyG.ocr import furigana
 from ObyG.workspace.config import (
-    PROMPT_MODE_MANGA_JP_EN,
-    PROMPT_MODE_MANGA_JP_SFX,
-    normalize_prompt_mode,
+    DEFAULT_READING_DIRECTION,
+    SOURCE_LANG_JP,
+    normalize_reading_direction,
+    normalize_source_language,
 )
 from ObyG.infra.image_utils import (
     _load_overlay_font,
     _open_rgb_with_orientation,
 )
 from ObyG.ocr.onnx_detector import (
+    WEBTOON_ASPECT_THRESHOLD,
     DetectedBox,
     detect_page_boxes,
     onnx_detector_available,
     pad_box_for_furigana,
 )
 from ObyG.ocr.prompts import (
-    CROP_OCR_NO_SFX_ADDON,
-    CROP_OCR_PROMPT,
-    CROP_OCR_SFX_ADDON,
     CropOcrItem,
     _clean_ocr_text_value,
+    build_crop_ocr_prompt,
     format_sfx_text,
 )
 
@@ -41,6 +42,7 @@ CLEAN_IMAGE_MIN_SIDE = 1024
 CLEAN_JPEG_QUALITY = 88
 MARKED_IMAGE_MAX_SIDE = 768
 MARKED_JPEG_QUALITY = 80
+WEBTOON_GEMINI_BAND_HEIGHT_RATIO = 2.2
 
 
 @dataclass(frozen=True)
@@ -53,12 +55,13 @@ class LocalOcrRequest:
     boxes: list[DetectedBox]
 
 
-def local_detector_supported(prompt_mode: str) -> bool:
-    """Return True for Japanese manga modes when ONNX Runtime is available."""
-    return onnx_detector_available() and normalize_prompt_mode(prompt_mode) in (
-        PROMPT_MODE_MANGA_JP_EN,
-        PROMPT_MODE_MANGA_JP_SFX,
-    )
+def local_detector_supported(
+    prompt_mode: str = "",
+    source_language: str | None = None,
+) -> bool:
+    """Return True for all supported source languages when ONNX Runtime is available."""
+    _ = (prompt_mode, source_language)
+    return onnx_detector_available()
 
 
 def save_raw_response(debug_dir: Path, image_path: Path, raw_text: str) -> None:
@@ -123,6 +126,8 @@ def _draw_numbered_boxes(
     rgb_image: Image.Image,
     boxes: list[DetectedBox],
     max_side: int = MARKED_IMAGE_MAX_SIDE,
+    *,
+    pad_furigana: bool = True,
 ) -> Image.Image:
     """Downscale to max_side first, then draw crisp numbered rectangles (1..N) onto a copy."""
     orig_w, orig_h = rgb_image.size
@@ -143,7 +148,10 @@ def _draw_numbered_boxes(
     placed_badges: list[tuple[int, int, int, int]] = []
 
     for idx, det in enumerate(boxes, start=1):
-        px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
+        if pad_furigana:
+            px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
+        else:
+            px1, py1, px2, py2 = det.rect
         x1, y1 = max(0, int(round(px1 * scale))), max(0, int(round(py1 * scale)))
         x2, y2 = min(w - 1, int(round(px2 * scale))), min(h - 1, int(round(py2 * scale)))
         color = (22, 163, 74) if det.bubble_box is not None else (37, 99, 235)
@@ -250,41 +258,163 @@ def _parse_crop_response(
     return items, False
 
 
-def build_local_ocr_request(
+def partition_boxes_into_webtoon_bands(
+    boxes: list[DetectedBox],
+    width: int,
+    height: int,
+) -> list[tuple[int, int, list[int]]]:
+    """Group boxes into non-splitting vertical (y1, y2, indices) bands for tall Webtoon strips."""
+    if not boxes:
+        return []
+    if width <= 0 or height <= 0 or height <= width * WEBTOON_ASPECT_THRESHOLD:
+        return [(0, max(0, height), list(range(len(boxes))))]
+
+    max_band_h = max(64, int(round(width * WEBTOON_GEMINI_BAND_HEIGHT_RATIO)))
+    pad_y = max(24, int(round(width * 0.06)))
+    sorted_indices = sorted(range(len(boxes)), key=lambda i: (boxes[i].y1, boxes[i].x1))
+
+    bands: list[tuple[int, int, list[int]]] = []
+    cur_group: list[int] = [sorted_indices[0]]
+    cur_min_y = boxes[sorted_indices[0]].y1
+    cur_max_y = boxes[sorted_indices[0]].y2
+
+    for idx in sorted_indices[1:]:
+        det = boxes[idx]
+        cand_min = min(cur_min_y, det.y1)
+        cand_max = max(cur_max_y, det.y2)
+        if (cand_max - cand_min) <= max_band_h:
+            cur_group.append(idx)
+            cur_min_y = cand_min
+            cur_max_y = cand_max
+        else:
+            by1 = max(0, int(math.floor(cur_min_y)) - pad_y)
+            by2 = min(height, int(math.ceil(cur_max_y)) + pad_y)
+            bands.append((by1, by2, sorted(cur_group)))
+            cur_group = [idx]
+            cur_min_y = det.y1
+            cur_max_y = det.y2
+
+    by1 = max(0, int(math.floor(cur_min_y)) - pad_y)
+    by2 = min(height, int(math.ceil(cur_max_y)) + pad_y)
+    bands.append((by1, by2, sorted(cur_group)))
+    return bands
+
+
+def _shift_box_y(det: DetectedBox, dy: float) -> DetectedBox:
+    bubble = (
+        (det.bubble_box[0], det.bubble_box[1] + dy, det.bubble_box[2], det.bubble_box[3] + dy)
+        if det.bubble_box is not None
+        else None
+    )
+    return DetectedBox(
+        det.x1,
+        det.y1 + dy,
+        det.x2,
+        det.y2 + dy,
+        det.score,
+        det.kind,
+        bubble_box=bubble,
+    )
+
+
+def build_local_ocr_requests(
     image_path: Path,
     target_size: int,
     *,
-    furigana: bool = True,
+    source_language: str = SOURCE_LANG_JP,
+    reading_direction: str = DEFAULT_READING_DIRECTION,
     include_sfx: bool = False,
-) -> LocalOcrRequest | None:
-    """Run local ONNX detection on image_path and build a 2-image (clean + numbered) Gemini request."""
+    furigana: bool | None = None,
+) -> list[LocalOcrRequest]:
+    """Run local ONNX detection and build 2-image Gemini requests (tiled cleanly for tall Webtoons)."""
+    lang = normalize_source_language(source_language)
+    rdir = normalize_reading_direction(reading_direction, fallback_lang=lang)
+    use_furigana = (lang == SOURCE_LANG_JP) if furigana is None else (bool(furigana) and lang == SOURCE_LANG_JP)
+
     rgb_image, _ = _open_rgb_with_orientation(image_path)
-    boxes = detect_page_boxes(rgb_image)
+    boxes = detect_page_boxes(rgb_image, reading_direction=rdir)
     if not boxes:
-        return None
+        return []
 
     from google.genai import types
 
     width, height = rgb_image.size
-    clean_bytes = _encode_clean_jpeg(rgb_image, max(target_size, CLEAN_IMAGE_MIN_SIDE))
-    marked_image = _draw_numbered_boxes(rgb_image, boxes, MARKED_IMAGE_MAX_SIDE)
-    marked_bytes = _encode_marked_image_bytes(marked_image)
-
-    prompt = CROP_OCR_PROMPT + (CROP_OCR_SFX_ADDON if include_sfx else CROP_OCR_NO_SFX_ADDON)
-    contents: list[Any] = [
-        "Image 1 (clean original page):",
-        types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
-        "Image 2 (numbered boxes 1..N):",
-        types.Part.from_bytes(data=marked_bytes, mime_type="image/jpeg"),
-        prompt,
-    ]
-
-    def _parse(raw_text: str) -> tuple[list[dict[str, Any]], bool]:
-        return _parse_crop_response(raw_text, boxes, width, height, furigana, include_sfx)
-
-    return LocalOcrRequest(
-        contents=contents,
-        schema=list[CropOcrItem],
-        parse=_parse,
-        boxes=boxes,
+    bands = partition_boxes_into_webtoon_bands(boxes, width, height)
+    prompt = build_crop_ocr_prompt(
+        source_language=lang,
+        reading_direction=rdir,
+        include_sfx=include_sfx,
     )
+
+    requests: list[LocalOcrRequest] = []
+    for by1, by2, band_indices in bands:
+        orig_band_boxes = [boxes[i] for i in band_indices]
+        if by1 == 0 and by2 == height:
+            band_img = rgb_image
+            draw_boxes = orig_band_boxes
+        else:
+            band_img = rgb_image.crop((0, by1, width, by2))
+            draw_boxes = [_shift_box_y(b, -float(by1)) for b in orig_band_boxes]
+
+        clean_bytes = _encode_clean_jpeg(band_img, max(target_size, CLEAN_IMAGE_MIN_SIDE))
+        marked_image = _draw_numbered_boxes(
+            band_img,
+            draw_boxes,
+            MARKED_IMAGE_MAX_SIDE,
+            pad_furigana=use_furigana,
+        )
+        marked_bytes = _encode_marked_image_bytes(marked_image)
+
+        contents: list[Any] = [
+            "Image 1 (clean original page):",
+            types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
+            "Image 2 (numbered boxes 1..N):",
+            types.Part.from_bytes(data=marked_bytes, mime_type="image/jpeg"),
+            prompt,
+        ]
+
+        def _make_parser(
+            expected_boxes: list[DetectedBox],
+        ) -> Callable[[str], tuple[list[dict[str, Any]], bool]]:
+            def _parse(raw_text: str) -> tuple[list[dict[str, Any]], bool]:
+                return _parse_crop_response(
+                    raw_text,
+                    expected_boxes,
+                    width,
+                    height,
+                    use_furigana,
+                    include_sfx,
+                )
+
+            return _parse
+
+        requests.append(
+            LocalOcrRequest(
+                contents=contents,
+                schema=list[CropOcrItem],
+                parse=_make_parser(orig_band_boxes),
+                boxes=orig_band_boxes,
+            )
+        )
+    return requests
+
+
+def build_local_ocr_request(
+    image_path: Path,
+    target_size: int,
+    *,
+    furigana: bool | None = None,
+    include_sfx: bool = False,
+    source_language: str = SOURCE_LANG_JP,
+    reading_direction: str = DEFAULT_READING_DIRECTION,
+) -> LocalOcrRequest | None:
+    """Compatibility wrapper returning the first LocalOcrRequest (or None when no boxes found)."""
+    reqs = build_local_ocr_requests(
+        image_path,
+        target_size,
+        source_language=source_language,
+        reading_direction=reading_direction,
+        include_sfx=include_sfx,
+        furigana=furigana,
+    )
+    return reqs[0] if reqs else None

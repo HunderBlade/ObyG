@@ -6,6 +6,11 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ObyG.infra.image_utils import build_page_checkpoint_keys, common_image_root
+from ObyG.workspace.config import (
+    EXPORT_SOURCE_SUFFIX_BY_LANG,
+    SOURCE_LANG_JP,
+    normalize_source_language,
+)
 
 
 def has_any_translation(ocr_results: dict[int, list[dict[str, Any]]]) -> bool:
@@ -17,24 +22,29 @@ def has_any_translation(ocr_results: dict[int, list[dict[str, Any]]]) -> bool:
     return False
 
 
+_BILINGUAL_SUFFIXES = ("_bilingual", "_jap", "_en", "_zh", "_ko", "_vi", "_src")
+
+
 def _strip_bilingual_suffix(stem: str) -> str:
     lower_stem = stem.lower()
-    if lower_stem.endswith("_jap"):
-        return stem[:-4]
-    if lower_stem.endswith("_vi"):
-        return stem[:-3]
-    if lower_stem.endswith("_bilingual"):
-        return stem[:-10]
+    for suffix in _BILINGUAL_SUFFIXES:
+        if lower_stem.endswith(suffix):
+            return stem[: -len(suffix)]
     return stem
 
 
-def derive_bilingual_export_paths(base_path: Path) -> tuple[Path, Path]:
-    """Return (<stem>_jap<suffix>, <stem>_vi<suffix>), normalizing existing _jap/_vi/_bilingual stems."""
+def derive_bilingual_export_paths(
+    base_path: Path,
+    source_language: str = SOURCE_LANG_JP,
+) -> tuple[Path, Path]:
+    """Return (<stem>_<lang><suffix>, <stem>_vi<suffix>), normalizing existing bilingual stems."""
     target = Path(base_path)
     stem = _strip_bilingual_suffix(target.stem)
     suffix = target.suffix or ".txt"
+    lang = normalize_source_language(source_language)
+    src_suffix = EXPORT_SOURCE_SUFFIX_BY_LANG.get(lang, "_jap")
     return (
-        target.with_name(f"{stem}_jap{suffix}"),
+        target.with_name(f"{stem}{src_suffix}{suffix}"),
         target.with_name(f"{stem}_vi{suffix}"),
     )
 

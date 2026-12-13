@@ -20,7 +20,12 @@ import { UpdateModal } from "./features/modals/UpdateModal";
 import { SetupPanel } from "./features/setup/SetupPanel";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
-import { deleteRow } from "./lib/rowOps";
+import {
+  deleteRow,
+  selectRowRange,
+  selectSingleRow,
+  toggleRowSelection,
+} from "./lib/rowOps";
 import {
   getSoundEnabled,
   playNotificationSound,
@@ -49,6 +54,8 @@ type ActiveModal =
 export default function App() {
   const [editPage, setEditPage] = useState<EditPagePayload | null>(null);
   const [selectedRowIndex, setSelectedRowIndex] = useState(0);
+  const [selectedRowIndices, setSelectedRowIndices] = useState<number[]>([0]);
+  const [selectionAnchorIndex, setSelectionAnchorIndex] = useState(0);
   const [showBoxOverlay, setShowBoxOverlay] = useState(true);
   const [rubyVisible, setRubyVisible] = useState(false);
   const [showViInToggle, setShowViInToggle] = useState(false);
@@ -59,21 +66,82 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
   const autoCheckedRef = useRef(false);
 
-  const loadEditPage = useCallback(async (idx: number) => {
-    try {
-      const data = await api.getEditPage(idx);
-      setEditPage(data);
-      setSelectedRowIndex(data.items.length ? 0 : -1);
-    } catch {
-      setEditPage(null);
-    }
+  const applySingleSelection = useCallback((length: number, index: number) => {
+    const next = selectSingleRow(length, index);
+    setSelectedRowIndex(next.primaryIndex);
+    setSelectedRowIndices(next.selectedIndices);
+    setSelectionAnchorIndex(next.anchorIndex);
   }, []);
+
+  const syncSingleSelection = useCallback((index: number) => {
+    setSelectedRowIndex(index);
+    setSelectedRowIndices(index >= 0 ? [index] : []);
+    setSelectionAnchorIndex(index);
+  }, []);
+
+  const loadEditPage = useCallback(
+    async (idx: number) => {
+      try {
+        const data = await api.getEditPage(idx);
+        setEditPage(data);
+        applySingleSelection(data.items.length, 0);
+      } catch {
+        setEditPage(null);
+      }
+    },
+    [applySingleSelection]
+  );
 
   const { snapshot, setSnapshot, connState, updateState, setUpdateState } =
     useWorkspaceStream({
       loadEditPage,
       onEditSyncChange: setEditSync,
     });
+
+  const handleSelectRow = useCallback(
+    (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => {
+      const len = editPage?.items.length ?? 0;
+      const next = modifiers?.shiftKey
+        ? selectRowRange(
+            len,
+            selectionAnchorIndex,
+            index,
+            Boolean(modifiers.ctrlKey),
+            selectedRowIndices
+          )
+        : modifiers?.ctrlKey
+          ? toggleRowSelection(len, selectedRowIndices, selectedRowIndex, index)
+          : selectSingleRow(len, index);
+      setSelectedRowIndex(next.primaryIndex);
+      setSelectedRowIndices(next.selectedIndices);
+      setSelectionAnchorIndex(next.anchorIndex);
+    },
+    [editPage?.items.length, selectionAnchorIndex, selectedRowIndices, selectedRowIndex]
+  );
+
+  const handleClearMultiSelect = useCallback(() => {
+    const len = editPage?.items.length ?? 0;
+    applySingleSelection(len, selectedRowIndex >= 0 ? selectedRowIndex : 0);
+  }, [editPage?.items.length, selectedRowIndex, applySingleSelection]);
+
+  const handleSplitRatioCommit = useCallback(
+    (r: number) => {
+      setSnapshot((prev) =>
+        prev ? { ...prev, config: { ...prev.config, edit_split_ratio: r } } : prev
+      );
+      void api
+        .updateConfig({ edit_split_ratio: r })
+        .then((cfg) => {
+          if (Math.abs(cfg.edit_split_ratio - r) > 1e-4) {
+            setSnapshot((prev) => (prev ? { ...prev, config: cfg } : prev));
+          }
+        })
+        .catch(() => {
+          // Ignore transient split ratio persistence failure while preserving local layout
+        });
+    },
+    [setSnapshot]
+  );
 
   useEffect(() => {
     const isDark = snapshot?.config.theme === "dark";
@@ -120,12 +188,14 @@ export default function App() {
   useGlobalShortcuts({
     snapshot,
     modalOpen: activeModal.kind !== "none",
+    hasMultiSelection: selectedRowIndices.length > 1,
     flushEditRef,
     onCloseModal: handleCloseModal,
+    onClearMultiSelect: handleClearMultiSelect,
     onOpenPagePicker: handleOpenPagePicker,
     onGoToPage: handleGoToPage,
     onSetEditPage: setEditPage,
-    onSetSelectedRowIndex: setSelectedRowIndex,
+    onSetSelectedRowIndex: syncSingleSelection,
     onSetEditSync: setEditSync,
   });
 
@@ -139,17 +209,35 @@ export default function App() {
 
   const updateConfig = async (patch: Partial<AppConfig>) => {
     const cfg = await api.updateConfig(patch);
-    setSnapshot((prev) => (prev ? { ...prev, config: cfg } : prev));
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const effectiveLang = cfg.source_language ?? (cfg.prompt_mode === "manga_vi" ? "vi" : "jp");
+      const enabled = effectiveLang !== "vi";
+      const auto_after_ocr = enabled && cfg.translation_mode === "before";
+      return {
+        ...prev,
+        config: cfg,
+        translation_policy: { enabled, auto_after_ocr },
+      };
+    });
   };
 
   const handleItemsChange = async (
     items: BilingualLineItem[],
     recordHistory = true,
-    nextSelected = selectedRowIndex
+    nextSelected = selectedRowIndex,
+    nextSelectedIndices?: number[]
   ) => {
     const idx = snapshot.current_img_index;
+    const resolvedIndices =
+      nextSelectedIndices ??
+      (items.length === 0 ? [] : nextSelected >= 0 ? [nextSelected] : [0]);
     setEditPage((prev) => (prev ? { ...prev, items } : prev));
     setSelectedRowIndex(nextSelected);
+    setSelectedRowIndices(resolvedIndices);
+    if (resolvedIndices.length <= 1) {
+      setSelectionAnchorIndex(nextSelected);
+    }
     if (!recordHistory) return;
     const updated = await api.updateEditPage(idx, items, true, nextSelected, 0);
     setEditPage(updated);
@@ -173,7 +261,9 @@ export default function App() {
     const edit = deleteRow(editPage?.items ?? [], index);
     if (!edit) return;
     await flushEditRef.current?.();
-    await handleItemsChange(edit.items, true, edit.selected);
+    const nextPrimary = edit.items.length > 0 ? edit.selected : -1;
+    const nextIndices = edit.items.length > 0 ? [edit.selected] : [];
+    await handleItemsChange(edit.items, true, nextPrimary, nextIndices);
   };
 
   const currentFile = snapshot.files[snapshot.current_img_index];
@@ -221,18 +311,20 @@ export default function App() {
       <SplitPane
         ratio={snapshot.config.edit_split_ratio}
         resizable={snapshot.is_edit_mode}
-        onRatioCommit={(r) => updateConfig({ edit_split_ratio: r })}
+        onRatioCommit={handleSplitRatioCommit}
         left={
           <ImageViewer
             files={snapshot.files}
             currentIndex={snapshot.current_img_index}
+            mediaRevision={snapshot.media_revision ?? 0}
             isEditMode={snapshot.is_edit_mode}
             isBusy={isBusy}
             items={editPage?.items || []}
             selectedRowIndex={selectedRowIndex}
+            selectedRowIndices={selectedRowIndices}
             showBoxOverlay={showBoxOverlay}
             onToggleBoxOverlay={() => setShowBoxOverlay((v) => !v)}
-            onSelectRow={setSelectedRowIndex}
+            onSelectRow={handleSelectRow}
             onDeleteRow={handleDeleteRowAt}
             onGoToPage={handleGoToPage}
             onOpenPagePicker={() => setActiveModal({ kind: "page_picker" })}
@@ -256,11 +348,14 @@ export default function App() {
               pageIndex={snapshot.current_img_index}
               items={editPage?.items || []}
               selectedRowIndex={selectedRowIndex}
+              selectedRowIndices={selectedRowIndices}
+              shortcutsDisabled={activeModal.kind !== "none"}
               canUndo={Boolean(editPage?.can_undo)}
               canRedo={Boolean(editPage?.can_redo)}
               isBusy={isBusy}
               hasAnyTranslation={snapshot.has_any_translation}
               translationEnabled={snapshot.translation_policy?.enabled ?? true}
+              sourceLanguage={snapshot.config.source_language ?? "jp"}
               fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               showViInToggle={showViInToggle}
@@ -268,25 +363,27 @@ export default function App() {
               editSync={editSync}
               onEditSyncChange={setEditSync}
               flushRef={flushEditRef}
-              onSelectRow={setSelectedRowIndex}
+              onSelectRow={handleSelectRow}
+              onClearMultiSelect={handleClearMultiSelect}
               onItemsChange={handleItemsChange}
               onUndo={() =>
                 api.undoPage(snapshot.current_img_index).then((p) => {
                   setEditPage(p);
-                  if (p.selected_row !== undefined) setSelectedRowIndex(p.selected_row);
+                  applySingleSelection(p.items.length, p.selected_row ?? 0);
                   setEditSync("dirty");
                 })
               }
               onRedo={() =>
                 api.redoPage(snapshot.current_img_index).then((p) => {
                   setEditPage(p);
-                  if (p.selected_row !== undefined) setSelectedRowIndex(p.selected_row);
+                  applySingleSelection(p.items.length, p.selected_row ?? 0);
                   setEditSync("dirty");
                 })
               }
               onResetPage={() =>
                 api.resetPage(snapshot.current_img_index).then((p) => {
                   setEditPage(p);
+                  applySingleSelection(p.items.length, 0);
                   setEditSync("dirty");
                 })
               }
@@ -295,6 +392,7 @@ export default function App() {
                   .reocrPage(snapshot.current_img_index)
                   .then((res) => {
                     setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
+                    applySingleSelection(res.items.length, 0);
                     setEditSync("dirty");
                     playNotificationSound("success");
                   })
@@ -350,6 +448,7 @@ export default function App() {
           open
           files={snapshot.files}
           currentIndex={snapshot.current_img_index}
+          mediaRevision={snapshot.media_revision ?? 0}
           isEditMode={snapshot.is_edit_mode}
           showBoxOverlay={showBoxOverlay}
           pagesLineCounts={snapshot.pages_line_counts}
@@ -386,10 +485,11 @@ export default function App() {
         <TranslateModal
           open
           currentPageIndex={snapshot.current_img_index}
+          sourceLanguage={snapshot.config.source_language ?? "jp"}
           honorificsMode={snapshot.config.honorifics_mode}
           models={snapshot.models}
-          defaultModel={snapshot.config.model}
-          defaultThinking={snapshot.config.thinking_level}
+          defaultModel={snapshot.config.translation_model || snapshot.config.model}
+          defaultThinking={snapshot.config.translation_thinking_level || snapshot.config.thinking_level}
           defaultContext={
             snapshot.config.translation_context_enabled ? snapshot.config.translation_context_text : ""
           }
