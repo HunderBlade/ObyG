@@ -85,9 +85,22 @@ class ConfigPatchTests(unittest.TestCase):
     def test_api_key_and_key_pool_coupling(self) -> None:
         result = apply_config_patch(AppConfig(), {"ocr_api_keys": ["AIzaOneKey123456789", "AIzaTwoKey123456789"]})
         self.assertEqual(result.api_key, "AIzaOneKey123456789")
-        self.assertEqual(result.ocr_api_keys[0], "AIzaOneKey123456789")
+        self.assertEqual(result.ocr_api_keys, ("AIzaTwoKey123456789",))
         again = apply_config_patch(result, {"api_key": "AIzaTwoKey123456789"})
         self.assertEqual(again.api_key, "AIzaTwoKey123456789")
+        self.assertEqual(again.ocr_api_keys, ())
+        promoted = apply_config_patch(
+            AppConfig(),
+            {"api_key": "", "ocr_api_keys": ["AIzaBackup1", "AIzaBackup2"]},
+        )
+        self.assertEqual(promoted.api_key, "AIzaBackup1")
+        self.assertEqual(promoted.ocr_api_keys, ("AIzaBackup2",))
+
+    def test_thinking_level_patch_normalizes_legacy_off_and_supports_xhigh(self) -> None:
+        self.assertEqual(apply_config_patch(AppConfig(), {"thinking_level": "off"}).thinking_level, "minimal")
+        self.assertEqual(apply_config_patch(AppConfig(), {"thinking_level": "none"}).thinking_level, "minimal")
+        self.assertEqual(apply_config_patch(AppConfig(), {"thinking_level": "xhigh"}).thinking_level, "xhigh")
+        self.assertEqual(apply_config_patch(AppConfig(), {"thinking_level": "invalid"}).thinking_level, "high")
 
     def test_invalid_values_fall_back_without_error(self) -> None:
         base = AppConfig()

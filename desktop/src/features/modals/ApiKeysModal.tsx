@@ -6,12 +6,19 @@ import type { KeyHealthItem } from "../../api/types";
 interface Props {
   open: boolean;
   keys: string[];
+  apiMode: string;
   onClose: () => void;
-  onSaveKeys: (keys: string[]) => Promise<void>;
+  onSaveKeys: (keys: string[], apiMode: string) => Promise<void>;
 }
 
-export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
+const API_MODE_OPTIONS = [
+  { value: "Google AI Studio", label: "Google AI Studio (mặc định)" },
+  { value: "Vertex AI Express", label: "Vertex AI Express" },
+];
+
+export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props) {
   const [list, setList] = useState<string[]>(keys.length ? keys : [""]);
+  const [selectedApiMode, setSelectedApiMode] = useState<string>(apiMode || "Google AI Studio");
   const [health, setHealth] = useState<KeyHealthItem[]>([]);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -24,7 +31,7 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
     setChecking(true);
     setError("");
     try {
-      const res = await api.checkKeysHealth(cleanedKeys());
+      const res = await api.checkKeysHealth(cleanedKeys(), selectedApiMode);
       setHealth(res.results);
       if (res.reordered_keys.length) {
         setList(res.reordered_keys);
@@ -37,7 +44,7 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
   };
 
   const handleSave = async () => {
-    await onSaveKeys(cleanedKeys());
+    await onSaveKeys(cleanedKeys(), selectedApiMode);
     onClose();
   };
 
@@ -58,6 +65,33 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
         </div>
 
         <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
+          <div className="space-y-1 pb-2 border-b" style={{ borderColor: "var(--border)" }}>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium whitespace-nowrap">Nhà cung cấp API</label>
+              <select
+                value={selectedApiMode}
+                onChange={(e) => {
+                  setSelectedApiMode(e.target.value);
+                  setHealth([]);
+                }}
+                className="px-2.5 py-1.5 rounded-lg border text-xs outline-none"
+                style={{
+                  background: "var(--bg-input)",
+                  borderColor: "var(--border)",
+                  color: "var(--text-main)",
+                }}
+              >
+                {API_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Google AI Studio dùng key miễn phí/trả phí thông thường; Vertex AI Express ưu tiên RPM cao và không trễ giữa các request.
+            </p>
+          </div>
           <p className="text-xs" style={{ color: "var(--text-muted)" }}>
             Key đầu tiên là key chính; các key bên dưới dùng dự phòng tự động khi hết quota hoặc lỗi 429.
           </p>
@@ -71,7 +105,10 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
                 <input
                   type="password"
                   value={val}
-                  onChange={(e) => setList((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)))}
+                  onChange={(e) => {
+                    setList((prev) => prev.map((x, i) => (i === idx ? e.target.value : x)));
+                    setHealth([]);
+                  }}
                   placeholder="AIza..."
                   className="flex-1 px-2.5 py-1.5 rounded-lg border text-xs outline-none selectable"
                   style={{
@@ -91,7 +128,10 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
                 )}
                 <button
                   type="button"
-                  onClick={() => setList((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [""]))}
+                  onClick={() => {
+                    setList((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [""]));
+                    setHealth([]);
+                  }}
                   className="p-1.5 rounded-lg border cursor-pointer"
                   style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
                 >
@@ -103,7 +143,10 @@ export function ApiKeysModal({ open, keys, onClose, onSaveKeys }: Props) {
 
           <button
             type="button"
-            onClick={() => setList((prev) => [...prev, ""])}
+            onClick={() => {
+              setList((prev) => [...prev, ""]);
+              setHealth([]);
+            }}
             className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
             style={{ borderColor: "var(--border)", color: "var(--accent)" }}
           >

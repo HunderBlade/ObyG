@@ -281,6 +281,103 @@ class TestLocalServerApi(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as err_del:
             self._req("/api/checkpoints", method="DELETE", body={"checkpoint_file": outside})
         self.assertEqual(err_del.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as err_open:
+            self._req("/api/checkpoints/open", method="POST", body={"checkpoint_file": outside})
+        self.assertEqual(err_open.exception.code, 400)
+
+    def test_static_sibling_prefix_traversal_and_oversized_json_rejected(self) -> None:
+        sibling = self.root / "dist_secret"
+        sibling.mkdir(parents=True, exist_ok=True)
+        (sibling / "leak.txt").write_text("TOP_SECRET", encoding="utf-8")
+
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
+        try:
+            conn.request("GET", "/../dist_secret/leak.txt")
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertNotIn("TOP_SECRET", body)
+            self.assertIn("window.__OBYG_BOOTSTRAP__", body)
+
+            conn.request(
+                "POST",
+                "/api/logs/clear",
+                body=b"{}",
+                headers={
+                    "X-ObyG-Token": "test-secret-token",
+                    "Content-Type": "application/json",
+                    "Content-Length": str(17 * 1024 * 1024),
+                },
+            )
+            resp2 = conn.getresponse()
+            resp2.read()
+            self.assertEqual(resp2.status, 400)
+        finally:
+            conn.close()
+
+    def test_check_keys_health_checks_all_keys_forwards_api_mode_and_reorders_results(self) -> None:
+        from unittest.mock import patch
+
+        self.state.update_config({"api_key": "AIzaDeadPrimary", "ocr_api_keys": ["AIzaHealthyBackup"]})
+        seen_modes: list[str] = []
+
+        def fake_probe(key: str, api_mode: str = "Google AI Studio") -> None:
+            seen_modes.append(api_mode)
+            if key == "AIzaDeadPrimary":
+                raise RuntimeError("HTTP 401 API_KEY_INVALID")
+
+        with patch("ObyG.server.state.probe_api_key", side_effect=fake_probe):
+            st, _, raw = self._req(
+                "/api/keys/health",
+                method="POST",
+                body={
+                    "keys": ["AIzaDeadPrimary", "AIzaHealthyBackup"],
+                    "api_mode": "Vertex AI Express",
+                },
+            )
+        self.assertEqual(st, 200)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(seen_modes, ["Vertex AI Express", "Vertex AI Express"])
+        self.assertEqual(payload["reordered_keys"], ["AIzaHealthyBackup", "AIzaDeadPrimary"])
+        self.assertEqual([r["ok"] for r in payload["results"]], [True, False])
+        self.assertEqual([r["index"] for r in payload["results"]], [0, 1])
+        # Draft modal check must not mutate saved config until user clicks Save
+        self.assertEqual(self.state._config.api_key, "AIzaDeadPrimary")
+
+    def test_bilingual_export_persists_all_paths_and_reopens_from_vi_or_interleaved_txt(self) -> None:
+        self._req("/api/files/load", method="POST", body={"paths": [str(self.img_dir)]})
+        self._req("/api/edit/enter", method="POST", body={"index": 0})
+        self._req(
+            "/api/edit/page/0",
+            method="PUT",
+            body={
+                "items": [{"id": 1, "text": "こんにちは", "vi_text": "Xin chào", "box_2d": [10, 10, 40, 40]}],
+                "record_history": True,
+            },
+        )
+        dest = self.root / "chapter_out.txt"
+        st_exp, _, raw_exp = self._req("/api/export/final", method="POST", body={"dest_path": str(dest)})
+        self.assertEqual(st_exp, 200)
+        written_paths = json.loads(raw_exp.decode("utf-8"))["paths"]
+        self.assertEqual(len(written_paths), 3)
+
+        _, _, raw_cps = self._req("/api/checkpoints")
+        cps = json.loads(raw_cps.decode("utf-8"))["items"]
+        self.assertEqual(len(cps), 1)
+        self.assertEqual(cps[0]["exported_paths"], written_paths)
+
+        self._req("/api/edit/exit", method="POST", body={})
+        for p in written_paths:
+            st_open, _, raw_open = self._req(
+                "/api/checkpoints/reopen-txt",
+                method="POST",
+                body={"txt_path": p},
+            )
+            self.assertEqual(st_open, 200)
+            self.assertTrue(json.loads(raw_open.decode("utf-8"))["is_edit_mode"])
+            self._req("/api/edit/exit", method="POST", body={})
 
 
 if __name__ == "__main__":
