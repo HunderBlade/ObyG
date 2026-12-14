@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, eventsUrl } from "../api/api";
 import type {
   ConnectionState,
@@ -33,6 +33,8 @@ export function useWorkspaceStream({
   shouldPreserveEditPage,
 }: UseWorkspaceStreamOptions) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const snapshotRef = useRef<WorkspaceSnapshot | null>(null);
+  snapshotRef.current = snapshot;
   const [connState, setConnState] = useState<ConnectionState>("bootstrapping");
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
 
@@ -65,14 +67,17 @@ export function useWorkspaceStream({
       if (!snap) return;
       receivedSseState = true;
       setConnState("connected");
-      let preservedIndex = snap.current_img_index;
-      setSnapshot((prev) => {
-        if (prev?.is_edit_mode && snap.is_edit_mode && sameChapterFiles(prev, snap)) {
-          preservedIndex = prev.current_img_index;
-          return { ...snap, current_img_index: preservedIndex };
-        }
-        return snap;
-      });
+      const prevSnap = snapshotRef.current;
+      const shouldPreserveIndex =
+        Boolean(prevSnap?.is_edit_mode && snap.is_edit_mode && sameChapterFiles(prevSnap, snap));
+      const preservedIndex = shouldPreserveIndex && prevSnap
+        ? prevSnap.current_img_index
+        : snap.current_img_index;
+      const nextSnap = shouldPreserveIndex
+        ? { ...snap, current_img_index: preservedIndex }
+        : snap;
+      snapshotRef.current = nextSnap;
+      setSnapshot(nextSnap);
       if (snap.is_edit_mode && !shouldPreserveEditPage?.()) {
         void loadEditPage(preservedIndex);
       }

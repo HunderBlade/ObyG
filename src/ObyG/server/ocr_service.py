@@ -257,8 +257,9 @@ class OcrService:
                 s.publish("job_done", {"kind": "ocr", "snapshot": s.get_snapshot()})
 
         def _on_fatal(exc: Exception) -> None:
-            s.log(f"❌ Lỗi nghiêm trọng: {exc}")
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s._workspace.finish_ocr(enter_edit=False)
                 s._runner = None
                 s._active_key_pool = None
@@ -268,6 +269,7 @@ class OcrService:
                     error_message=str(exc),
                 )
                 s.status_text = f"Dừng do lỗi: {exc}"
+            s.log(f"❌ Lỗi nghiêm trọng: {exc}")
             s.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": s.get_snapshot()})
 
         try:
