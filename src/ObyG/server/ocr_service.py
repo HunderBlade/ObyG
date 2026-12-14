@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
+
+from ObyG.infra.api_errors import (
+    ApiErrorKind,
+    PER_KEY_FATAL_KINDS,
+    classify_api_error,
+)
 
 from ObyG.infra.gemini_client import (
     FatalOcrError,
@@ -31,12 +39,17 @@ from ObyG.workspace.checkpoints import (
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
     RuntimeBatchConfig,
+    build_ocr_key_pool,
     resolve_request_delay_sec,
 )
 from ObyG.workspace.state import JobKind, JobSnapshot, WorkspacePhase
 
 if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
+
+
+REOCR_MAX_ROUNDS = 3
+REOCR_ROUND_BACKOFF_SECS = (1.0, 2.0)
 
 
 class OcrService:
@@ -99,17 +112,86 @@ class OcrService:
             raise ValueError("Empty response from Gemini")
         return raw_text
 
-    def ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
+    def _call_gemini_with_key_rotation(
+        self,
+        cfg: RuntimeBatchConfig,
+        keys: list[str],
+        contents: Any,
+        schema: Any,
+    ) -> str:
         from google import genai
 
         s = self._state
+        active_keys = list(keys)
+        last_exc: Exception | None = None
+
+        for round_idx in range(REOCR_MAX_ROUNDS):
+            if not active_keys:
+                break
+            if round_idx > 0:
+                delay = REOCR_ROUND_BACKOFF_SECS[min(round_idx - 1, len(REOCR_ROUND_BACKOFF_SECS) - 1)]
+                time.sleep(delay)
+
+            for key in list(active_keys):
+                attempt_cfg = replace(cfg, api_key=key)
+                client = create_genai_client(key, api_mode=cfg.api_mode, genai_module=genai)
+                try:
+                    return self.call_gemini(client, attempt_cfg, contents, schema)
+                except Exception as exc:
+                    last_exc = exc
+                    root_exc = exc.__cause__ or exc
+                    classified = classify_api_error(root_exc)
+                    if classified.kind == ApiErrorKind.MODEL_NOT_FOUND:
+                        raise
+                    if classified.kind in PER_KEY_FATAL_KINDS:
+                        if key in active_keys:
+                            active_keys.remove(key)
+                        s.log(
+                            f"⚠️ Re-OCR: loại API Key (...{key[-4:]}) ở vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} "
+                            f"do {classified.message_vi}"
+                        )
+                    else:
+                        s.log(
+                            f"⚠️ Re-OCR vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
+                            f"thất bại: {classified.message_vi}"
+                        )
+                finally:
+                    if hasattr(client, "close"):
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+
+        assert last_exc is not None
+        raise last_exc
+
+    def ocr_single_page(
+        self,
+        image_path: Path,
+        cfg: RuntimeBatchConfig,
+        *,
+        generate_fn: Callable[[Any, Any], str] | None = None,
+    ) -> list[dict[str, Any]]:
+        s = self._state
+        debug_dir = s._checkpoints_dir.parent / "debug"
+        if generate_fn is not None:
+            return ocr_page(
+                image_path,
+                cfg,
+                generate_fn,
+                debug_dir=debug_dir,
+                log=s.log,
+            )
+
+        from google import genai
+
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
             return ocr_page(
                 image_path,
                 cfg,
                 lambda contents, schema: self.call_gemini(client, cfg, contents, schema),
-                debug_dir=s._checkpoints_dir.parent / "debug",
+                debug_dir=debug_dir,
                 log=s.log,
             )
         finally:
@@ -245,8 +327,8 @@ class OcrService:
                 s._workspace.finish_ocr(enter_edit=not should_auto_translate)
                 if not should_auto_translate and s.image_files:
                     s.current_img_index = 0
-                    s._ensure_page_history(0)
-            s._persist_checkpoint()
+                    s.doc.ensure_page_history(0)
+            s._edit.persist_checkpoint()
             if should_auto_translate:
                 s.start_translation(scope="chapter", enter_edit_after=True)
                 s.publish("job_done", {"kind": "ocr_to_translate", "snapshot": s.get_snapshot()})
@@ -368,28 +450,29 @@ class OcrService:
             if 0 <= index < len(s.has_page_images) and not s.has_page_images[index]:
                 raise ValueError("Trang này không có ảnh gốc để Re-OCR (chế độ chỉ văn bản).")
             cfg = self.build_runtime_config(model_override=model, thinking_override=thinking)
-            if not cfg.api_key:
+            keys = build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys)
+            if not keys:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_reocr()
             s._job_meta = JobSnapshot(kind=JobKind.REOCR_PAGE, target_page=index)
             img_path = s.image_files[index]
         s.publish("state", s.get_snapshot())
 
+        reocr_generate = lambda contents, schema: self._call_gemini_with_key_rotation(  # noqa: E731
+            cfg,
+            keys,
+            contents,
+            schema,
+        )
+
         try:
             if regions:
-                from google import genai
-
-                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
-                try:
-                    new_items = ocr_regions(
-                        img_path,
-                        regions,
-                        cfg,
-                        lambda contents, schema: self.call_gemini(client, cfg, contents, schema),
-                    )
-                finally:
-                    if hasattr(client, "close"):
-                        client.close()
+                new_items = ocr_regions(
+                    img_path,
+                    regions,
+                    cfg,
+                    reocr_generate,
+                )
 
                 if new_items:
                     new_items = s._translation.maybe_translate_region_items(index, new_items)
@@ -398,7 +481,7 @@ class OcrService:
                     merged = s.doc.append_region_items(index, new_items)
                     res_items = s.doc.attach_ruby_field(index, merged)
             else:
-                full_items = self.ocr_single_page(img_path, cfg)
+                full_items = self.ocr_single_page(img_path, cfg, generate_fn=reocr_generate)
                 with s._lock:
                     cleaned = s.doc.set_page_ocr_result(index, full_items, record_history=True)
                     res_items = s.doc.attach_ruby_field(index, cleaned)
@@ -407,7 +490,7 @@ class OcrService:
                 s._workspace.finish_reocr()
                 s._workspace.has_ocr_results = bool(s.ocr_results)
                 s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s._persist_checkpoint()
+            s._edit.persist_checkpoint()
             s.publish("state", s.get_snapshot())
 
         return {"index": index, "items": res_items}
