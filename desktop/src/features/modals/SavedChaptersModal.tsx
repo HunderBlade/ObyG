@@ -48,7 +48,10 @@ export function SavedChaptersModal({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPendingDeleteKey(null);
+      return;
+    }
     setLoading(true);
     setError("");
     setQuery("");
@@ -116,6 +119,7 @@ export function SavedChaptersModal({
   };
 
   const handleOpenCheckpoint = async (cpFile: string) => {
+    if (deleting) return;
     setPendingDeleteKey(null);
     try {
       const snap = await api.openCheckpoint(cpFile);
@@ -444,7 +448,7 @@ export function SavedChaptersModal({
                     {!isEditing && (
                       <button
                         type="button"
-                        disabled={renaming}
+                        disabled={renaming || deleting}
                         onClick={() => startRename(s)}
                         className="p-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
                         style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
@@ -472,9 +476,11 @@ export function SavedChaptersModal({
                           : { borderColor: "var(--border)", color: "var(--text-muted)" }
                       }
                       title={
-                        s.storage_kind && s.storage_kind !== "app"
-                          ? "Bấm lần nữa để xóa obyg_checkpoint.json ở thư mục OCR và bản sao dự phòng (không xóa ảnh gốc hoặc file .txt)"
-                          : "Bấm lần nữa để xóa chương đã lưu này"
+                        pendingDeleteKey === s.checkpoint_file
+                          ? s.storage_kind && s.storage_kind !== "app"
+                            ? "Bấm lần nữa để xóa obyg_checkpoint.json ở thư mục OCR và bản sao dự phòng (không xóa ảnh gốc hoặc file .txt)"
+                            : "Bấm lần nữa để xóa chương đã lưu này"
+                          : "Xóa chương đã lưu này"
                       }
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -482,7 +488,7 @@ export function SavedChaptersModal({
                     </button>
                     <button
                       type="button"
-                      disabled={renaming}
+                      disabled={renaming || deleting}
                       onClick={() => handleOpenCheckpoint(s.checkpoint_file)}
                       className="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       style={{ background: "var(--accent)", color: "var(--on-accent)" }}
