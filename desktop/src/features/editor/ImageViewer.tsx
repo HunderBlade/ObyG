@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { imageUrl } from "../../api/api";
 import type { BilingualLineItem, ImageFileEntry } from "../../api/types";
-import { DROP_END_EVENT, hasDraggedFiles, setLeftDropActive } from "../../lib/dropzone";
 import {
   buildImageCacheKey,
   computeFitZoom,
@@ -41,6 +40,8 @@ interface Props {
   onOpenPagePicker: () => void;
   onConfirmCropRegions: (regions: number[][]) => void;
   onAttachImageFolder?: () => void;
+  isDragOver?: boolean;
+  dropzoneProps?: HTMLAttributes<HTMLDivElement>;
 }
 
 export function ImageViewer({
@@ -60,6 +61,8 @@ export function ImageViewer({
   onOpenPagePicker,
   onConfirmCropRegions,
   onAttachImageFolder,
+  isDragOver = false,
+  dropzoneProps,
 }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -73,18 +76,6 @@ export function ImageViewer({
     | { mode: "crop"; pending: number[][]; draft: { x1: number; y1: number; x2: number; y2: number } | null };
 
   const [tool, setTool] = useState<ViewerTool>({ mode: "pan", dragging: null });
-  const [isDragOver, setIsDragOver] = useState(false);
-  const dragDepthRef = useRef(0);
-
-  useEffect(() => {
-    const resetDrop = () => {
-      dragDepthRef.current = 0;
-      setIsDragOver(false);
-      setLeftDropActive(false);
-    };
-    window.addEventListener(DROP_END_EVENT, resetDrop);
-    return () => window.removeEventListener(DROP_END_EVENT, resetDrop);
-  }, []);
 
   const cropMode = tool.mode === "crop";
   const panning = tool.mode === "pan" ? tool.dragging : null;
@@ -229,34 +220,7 @@ export function ImageViewer({
 
   return (
     <div
-      data-obyg-dropzone="left"
-      onDragEnter={(e) => {
-        if (!hasDraggedFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        dragDepthRef.current += 1;
-        setIsDragOver(true);
-        setLeftDropActive(true);
-      }}
-      onDragOver={(e) => {
-        if (!hasDraggedFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = isBusy ? "none" : "copy";
-        setLeftDropActive(true);
-      }}
-      onDragLeave={(e) => {
-        if (!hasDraggedFiles(e.dataTransfer)) return;
-        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-        if (dragDepthRef.current === 0) {
-          setIsDragOver(false);
-          setLeftDropActive(false);
-        }
-      }}
-      onDrop={(e) => {
-        if (!hasDraggedFiles(e.dataTransfer)) return;
-        e.preventDefault();
-        dragDepthRef.current = 0;
-        setIsDragOver(false);
-      }}
+      {...dropzoneProps}
       className="flex-1 min-h-0 flex flex-col relative"
     >
       {isDragOver && !isBusy && (

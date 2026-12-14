@@ -5,7 +5,6 @@ import type {
   EditSyncStatus,
   WorkspaceSnapshot,
 } from "../api/types";
-import { useConfirm } from "../features/layout/ConfirmDialog";
 
 interface UseGlobalShortcutsOptions {
   snapshot: WorkspaceSnapshot | null;
@@ -36,25 +35,6 @@ export function useGlobalShortcuts({
   onSetSelectedRowIndex,
   onSetEditSync,
 }: UseGlobalShortcutsOptions) {
-  const confirm = useConfirm();
-
-  useEffect(() => {
-    const onRequestClose = async () => {
-      const ok = await confirm({
-        title: "Xác nhận thoát ObyG",
-        message: "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
-        confirmText: "Hủy tác vụ & Thoát",
-        cancelText: "Ở lại",
-        variant: "warning",
-      });
-      if (ok) {
-        await window.pywebview?.api?.confirm_close?.();
-      }
-    };
-    window.addEventListener("obyg:request-close", onRequestClose);
-    return () => window.removeEventListener("obyg:request-close", onRequestClose);
-  }, [confirm]);
-
   useEffect(() => {
     const onKeyDown = async (e: KeyboardEvent) => {
       if (e.key === "F1") {

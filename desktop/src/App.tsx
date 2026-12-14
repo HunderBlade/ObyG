@@ -10,7 +10,6 @@ import type {
 import { EditPanel } from "./features/editor/EditPanel";
 import { ImageViewer } from "./features/editor/ImageViewer";
 import { HeaderBar } from "./features/layout/HeaderBar";
-import { useConfirm } from "./features/layout/ConfirmDialog";
 import { SplitPane } from "./features/layout/SplitPane";
 import { ApiKeysModal } from "./features/modals/ApiKeysModal";
 import { ExportSettingsModal } from "./features/modals/ExportSettingsModal";
@@ -20,6 +19,7 @@ import { SavedChaptersModal } from "./features/modals/SavedChaptersModal";
 import { TranslateModal } from "./features/modals/TranslateModal";
 import { UpdateModal } from "./features/modals/UpdateModal";
 import { SetupPanel } from "./features/setup/SetupPanel";
+import { useDesktopBridge } from "./hooks/useDesktopBridge";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
 import {
@@ -33,7 +33,6 @@ import {
   playNotificationSound,
   setSoundEnabled as persistSoundEnabled,
 } from "./lib/sound";
-import { DROP_CONFIRM_EVENT, hasDraggedFiles, setLeftDropActive } from "./lib/dropzone";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
@@ -56,7 +55,6 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
-  const confirm = useConfirm();
   const [editPage, setEditPage] = useState<EditPagePayload | null>(null);
   const [selectedRowIndex, setSelectedRowIndex] = useState(0);
   const [selectedRowIndices, setSelectedRowIndices] = useState<number[]>([0]);
@@ -103,55 +101,22 @@ export default function App() {
       onEditSyncChange: setEditSync,
     });
 
-  useEffect(() => {
-    const isInLeftDropzone = (target: EventTarget | null) =>
-      target instanceof Element && Boolean(target.closest('[data-obyg-dropzone="left"]'));
+  const isBusy = Boolean(snapshot?.is_running || snapshot?.is_translating || snapshot?.is_reocr_running);
 
-    const onWindowDragOver = (e: DragEvent) => {
-      if (!hasDraggedFiles(e.dataTransfer)) return;
-      if (!isInLeftDropzone(e.target)) {
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
-        setLeftDropActive(false);
-      }
-    };
+  const handleLoadDroppedPaths = useCallback(
+    async (paths: string[]) => {
+      const snap = await api.loadFiles(paths);
+      setSnapshot(snap);
+      setEditSync("clean");
+      if (snap.is_edit_mode) void loadEditPage(snap.current_img_index);
+    },
+    [loadEditPage, setSnapshot],
+  );
 
-    const onWindowDrop = (e: DragEvent) => {
-      if (!hasDraggedFiles(e.dataTransfer)) return;
-      if (!isInLeftDropzone(e.target)) {
-        e.preventDefault();
-        setLeftDropActive(false);
-      }
-    };
-
-    const onDropConfirm = (e: Event) => {
-      const detail = (e as CustomEvent<{ paths?: string[] }>).detail;
-      const paths = detail?.paths;
-      if (!paths?.length) return;
-      void confirm({
-        title: "Thay thế chương đang chỉnh sửa?",
-        message: "Bạn đang ở Edit Mode. Mở tệp hoặc thư mục vừa thả sẽ thay thế chương hiện tại.",
-        confirmText: "Mở và thay thế",
-        cancelText: "Hủy",
-        variant: "danger",
-      }).then(async (ok) => {
-        if (!ok) return;
-        const snap = await api.loadFiles(paths);
-        setSnapshot(snap);
-        setEditSync("clean");
-        if (snap.is_edit_mode) void loadEditPage(snap.current_img_index);
-      });
-    };
-
-    window.addEventListener("dragover", onWindowDragOver);
-    window.addEventListener("drop", onWindowDrop);
-    window.addEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
-    return () => {
-      window.removeEventListener("dragover", onWindowDragOver);
-      window.removeEventListener("drop", onWindowDrop);
-      window.removeEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
-    };
-  }, [confirm, loadEditPage, setSnapshot]);
+  const { isDragOver, dropzoneProps } = useDesktopBridge({
+    isBusy,
+    onLoadDroppedPaths: handleLoadDroppedPaths,
+  });
 
   const handleSelectRow = useCallback(
     (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => {
@@ -311,8 +276,6 @@ export default function App() {
     });
   };
 
-  const isBusy = snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running;
-
   const handleDeleteRowAt = async (index: number) => {
     if (isBusy) return;
     const edit = deleteRow(editPage?.items ?? [], index);
@@ -409,6 +372,8 @@ export default function App() {
                 void loadEditPage(snap.current_img_index);
               }
             }}
+            isDragOver={isDragOver}
+            dropzoneProps={dropzoneProps}
           />
         }
         right={
