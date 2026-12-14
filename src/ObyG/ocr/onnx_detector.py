@@ -7,6 +7,7 @@ from __future__ import annotations
 import heapq
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,15 @@ DEFAULT_YOLO_CONF = 0.35
 SFX_RTDETR_FREE_CONF = 0.22
 SFX_YOLO_CONF = 0.22
 DEFAULT_NMS_IOU = 0.45
+WBF_CONTAINMENT_THRESHOLD = 0.70
+
+RTDETR_FUSION_WEIGHT = 1.0
+YOLO_FUSION_WEIGHT = 1.2
+AGREEMENT_SCORE_BOOST = 0.20
+SINGLE_MODEL_MIN_NORM_SCORE = 0.30
+YOLO_RESCUE_MIN_NORM_SCORE = 0.08
+SMALL_BOX_AREA_RATIO = 0.008
+SMALL_BOX_MIN_SIDE_RATIO = 0.05
 
 WEBTOON_ASPECT_THRESHOLD = 2.5
 WEBTOON_TILE_HEIGHT_RATIO = 1.5
@@ -39,6 +49,7 @@ WEBTOON_TILE_OVERLAP_RATIO = 0.20
 
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, Any] = {}
+_INFER_EXECUTOR: ThreadPoolExecutor | None = None
 
 
 @dataclass(frozen=True)
@@ -104,9 +115,32 @@ def _get_session(repo_id: str, filename: str, *, revision: str | None = None) ->
             providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
         elif "CUDAExecutionProvider" in available:
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        session = ort.InferenceSession(model_path, providers=providers)
+
+        sess_options = ort.SessionOptions()
+        if providers == ["CPUExecutionProvider"]:
+            sess_options.intra_op_num_threads = max(1, (os.cpu_count() or 4) // 2)
+            sess_options.inter_op_num_threads = 1
+        session = ort.InferenceSession(model_path, sess_options=sess_options, providers=providers)
         _SESSIONS[key] = session
         return session
+
+
+def _should_run_parallel() -> bool:
+    """Run RT-DETR and YOLO11s concurrently on CPU; serialize on DirectML GPU for driver safety."""
+    try:
+        import onnxruntime as ort
+
+        return "DmlExecutionProvider" not in ort.get_available_providers()
+    except ImportError:
+        return True
+
+
+def _get_infer_executor() -> ThreadPoolExecutor:
+    global _INFER_EXECUTOR
+    with _SESSION_LOCK:
+        if _INFER_EXECUTOR is None:
+            _INFER_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="obyg-onnx")
+        return _INFER_EXECUTOR
 
 
 def letterbox_image(
@@ -256,10 +290,46 @@ def postprocess_yolo11(
     return results
 
 
-def _box_center_inside(inner: DetectedBox, outer: tuple[float, float, float, float]) -> bool:
-    cx = (inner.x1 + inner.x2) / 2.0
-    cy = (inner.y1 + inner.y2) / 2.0
+def _rect_center_inside(rect: tuple[float, float, float, float], outer: tuple[float, float, float, float]) -> bool:
+    cx = (rect[0] + rect[2]) / 2.0
+    cy = (rect[1] + rect[3]) / 2.0
     return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]
+
+
+def _normalize_score(score: float, min_conf: float) -> float:
+    """Linearly map [min_conf, 1.0] -> [0.0, 1.0], clamped."""
+    denom = max(1e-6, 1.0 - float(min_conf))
+    return max(0.0, min(1.0, (float(score) - float(min_conf)) / denom))
+
+
+def _is_small_box(rect: tuple[float, float, float, float], page_w: int, page_h: int) -> bool:
+    bw = max(0.0, rect[2] - rect[0])
+    bh = max(0.0, rect[3] - rect[1])
+    page_area = float(max(1, page_w) * max(1, page_h))
+    if (bw * bh) / page_area <= SMALL_BOX_AREA_RATIO:
+        return True
+    return min(bw, bh) / float(max(1, page_w)) <= SMALL_BOX_MIN_SIDE_RATIO
+
+
+def _box_overlap_metrics(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> tuple[float, float]:
+    """Return (IoU, IoS) between two xyxy rectangles."""
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0, 0.0
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    union = area_a + area_b - inter
+    iou = inter / union if union > 0.0 else 0.0
+    min_area = min(area_a, area_b)
+    ios = inter / min_area if min_area > 0.0 else 0.0
+    return iou, ios
 
 
 def merge_and_group_detections(
@@ -269,29 +339,112 @@ def merge_and_group_detections(
     page_w: int,
     page_h: int,
     iou_threshold: float = DEFAULT_NMS_IOU,
+    *,
+    include_sfx: bool = False,
 ) -> list[DetectedBox]:
-    """Merge text detections from both models via NMS and attach enclosing ogkalu bubble_box."""
-    combined = rtdetr_texts + yolo_texts
-    if not combined:
+    """Fuse RT-DETR and YOLO11s detections via WBF + agreement boost, filter FPs, and attach bubble_box."""
+    if not rtdetr_texts and not yolo_texts:
         return []
 
-    arr = np.array([b.rect for b in combined], dtype=np.float32)
-    scores = np.array([b.score for b in combined], dtype=np.float32)
-    keep = nms_boxes(arr, scores, iou_threshold=iou_threshold, containment_threshold=0.70)
+    rtdetr_free_min = SFX_RTDETR_FREE_CONF if include_sfx else DEFAULT_RTDETR_CONF
+    yolo_min = SFX_YOLO_CONF if include_sfx else DEFAULT_YOLO_CONF
+
+    # (source, norm_score, weight, det)
+    candidates: list[tuple[str, float, float, DetectedBox]] = []
+    for det in rtdetr_texts:
+        min_c = rtdetr_free_min if det.kind == "text_free" else DEFAULT_RTDETR_CONF
+        candidates.append(("rtdetr", _normalize_score(det.score, min_c), RTDETR_FUSION_WEIGHT, det))
+    for det in yolo_texts:
+        candidates.append(("yolo", _normalize_score(det.score, yolo_min), YOLO_FUSION_WEIGHT, det))
+
+    candidates.sort(key=lambda item: item[1] * item[2], reverse=True)
+
+    # Each cluster: {"members": list[tuple[str, float, float, DetectedBox]], "rect": tuple[4], "sources": set[str]}
+    clusters: list[dict[str, Any]] = []
+    for source, norm_score, weight, det in candidates:
+        best_idx = -1
+        best_rank = (-1, -1.0)
+        for idx, cl in enumerate(clusters):
+            iou, ios = _box_overlap_metrics(det.rect, cl["rect"])
+            if iou >= iou_threshold or ios >= WBF_CONTAINMENT_THRESHOLD:
+                cross_model = 1 if source not in cl["sources"] else 0
+                rank = (cross_model, iou)
+                if rank > best_rank:
+                    best_rank = rank
+                    best_idx = idx
+
+        if best_idx < 0:
+            clusters.append(
+                {
+                    "members": [(source, norm_score, weight, det)],
+                    "rect": det.rect,
+                    "sources": {source},
+                }
+            )
+            continue
+
+        cl = clusters[best_idx]
+        cl["members"].append((source, norm_score, weight, det))
+        cl["sources"].add(source)
+        total_w = 0.0
+        sx1 = sy1 = sx2 = sy2 = 0.0
+        for _src, m_norm, m_weight, m_det in cl["members"]:
+            w = max(m_norm, 0.05) * m_weight
+            total_w += w
+            sx1 += m_det.x1 * w
+            sy1 += m_det.y1 * w
+            sx2 += m_det.x2 * w
+            sy2 += m_det.y2 * w
+        cl["rect"] = (sx1 / total_w, sy1 / total_w, sx2 / total_w, sy2 / total_w)
 
     bubble_rects = [(b[0], b[1], b[2], b[3]) for b in bubbles]
-    grouped: list[DetectedBox] = []
-    for idx in keep:
-        det = combined[idx]
-        x1 = max(0.0, min(float(page_w), det.x1))
-        y1 = max(0.0, min(float(page_h), det.y1))
-        x2 = max(0.0, min(float(page_w), det.x2))
-        y2 = max(0.0, min(float(page_h), det.y2))
+    fused: list[DetectedBox] = []
+    for cl in clusters:
+        rx1, ry1, rx2, ry2 = cl["rect"]
+        x1 = max(0.0, min(float(page_w), rx1))
+        y1 = max(0.0, min(float(page_h), ry1))
+        x2 = max(0.0, min(float(page_w), rx2))
+        y2 = max(0.0, min(float(page_h), ry2))
         if x2 <= x1 or y2 <= y1:
             continue
-        enclosing = next((br for br in bubble_rects if _box_center_inside(det, br)), None)
-        grouped.append(DetectedBox(x1, y1, x2, y2, det.score, det.kind, bubble_box=enclosing))
-    return grouped
+
+        clamped_rect = (x1, y1, x2, y2)
+        enclosing = next((br for br in bubble_rects if _rect_center_inside(clamped_rect, br)), None)
+        sources: set[str] = cl["sources"]
+        members: list[tuple[str, float, float, DetectedBox]] = cl["members"]
+
+        max_norm = max(m[1] for m in members)
+        if len(sources) > 1:
+            final_score = min(1.0, max_norm + AGREEMENT_SCORE_BOOST)
+        else:
+            only_source = next(iter(sources))
+            if include_sfx and enclosing is None:
+                floor = 0.0
+            elif only_source == "yolo" and (enclosing is None or _is_small_box(clamped_rect, page_w, page_h)):
+                floor = YOLO_RESCUE_MIN_NORM_SCORE
+            else:
+                floor = SINGLE_MODEL_MIN_NORM_SCORE
+            if max_norm < floor:
+                continue
+            final_score = max_norm
+
+        rtdetr_kinds = [m[3].kind for m in members if m[0] == "rtdetr"]
+        if "text_bubble" in rtdetr_kinds:
+            kind = "text_bubble"
+        elif "text_free" in rtdetr_kinds:
+            kind = "text_free"
+        else:
+            kind = members[0][3].kind
+
+        fused.append(DetectedBox(x1, y1, x2, y2, final_score, kind, bubble_box=enclosing))
+
+    if len(fused) <= 1:
+        return fused
+
+    arr = np.array([b.rect for b in fused], dtype=np.float32)
+    scores = np.array([b.score for b in fused], dtype=np.float32)
+    keep = nms_boxes(arr, scores, iou_threshold=iou_threshold, containment_threshold=WBF_CONTAINMENT_THRESHOLD)
+    return [fused[i] for i in keep]
 
 
 def pad_box_for_furigana(
@@ -463,19 +616,29 @@ def detect_page_boxes(
             return _run_yolo11(img, conf_threshold=SFX_YOLO_CONF)
         return _run_yolo11(img)
 
+    def _run_pair(img: Image.Image) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox], list[DetectedBox]]:
+        if _should_run_parallel():
+            executor = _get_infer_executor()
+            fut_rt = executor.submit(_infer_rtdetr, img)
+            fut_yo = executor.submit(_infer_yolo, img)
+            b_res, rt_res = fut_rt.result()
+            yo_res = fut_yo.result()
+            return b_res, rt_res, yo_res
+        b_res, rt_res = _infer_rtdetr(img)
+        yo_res = _infer_yolo(img)
+        return b_res, rt_res, yo_res
+
     page_w, page_h = rgb_image.size
     slices = compute_webtoon_tile_slices(page_w, page_h)
     if len(slices) <= 1:
-        bubbles, rtdetr_texts = _infer_rtdetr(rgb_image)
-        yolo_texts = _infer_yolo(rgb_image)
+        bubbles, rtdetr_texts, yolo_texts = _run_pair(rgb_image)
     else:
         bubbles = []
         rtdetr_texts = []
         yolo_texts = []
         for y1, y2 in slices:
             tile = rgb_image.crop((0, y1, page_w, y2))
-            t_bubbles, t_rtdetr = _infer_rtdetr(tile)
-            t_yolo = _infer_yolo(tile)
+            t_bubbles, t_rtdetr, t_yolo = _run_pair(tile)
             offset = float(y1)
             for bx1, by1, bx2, by2, conf in t_bubbles:
                 bubbles.append((bx1, by1 + offset, bx2, by2 + offset, conf))
@@ -487,6 +650,13 @@ def detect_page_boxes(
                 yolo_texts.append(
                     DetectedBox(det.x1, det.y1 + offset, det.x2, det.y2 + offset, det.score, det.kind)
                 )
-    merged = merge_and_group_detections(bubbles, rtdetr_texts, yolo_texts, page_w, page_h)
+    merged = merge_and_group_detections(
+        bubbles,
+        rtdetr_texts,
+        yolo_texts,
+        page_w,
+        page_h,
+        include_sfx=include_sfx,
+    )
     gray = np.asarray(rgb_image.convert("L"), dtype=np.uint8)
     return sort_boxes_reading_order(merged, gray, reading_direction=reading_direction)

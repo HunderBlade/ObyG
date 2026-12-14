@@ -287,3 +287,119 @@ def test_detect_page_boxes_passes_lower_thresholds_only_when_include_sfx() -> No
     assert seen_rtdetr_kwargs[1].get("free_text_conf") == SFX_RTDETR_FREE_CONF
     assert seen_yolo_kwargs[0].get("conf_threshold") != SFX_YOLO_CONF
     assert seen_yolo_kwargs[1].get("conf_threshold") == SFX_YOLO_CONF
+
+
+def test_wbf_blends_coordinates_toward_yolo_and_boosts_agreed_score() -> None:
+    bubbles = [(50.0, 50.0, 350.0, 450.0, 0.9)]
+    # Identical normalized score (0.50 each): RT-DETR conf 0.70 ([0.40..1.0]->0.50), YOLO conf 0.675 ([0.35..1.0]->0.50)
+    rtdetr_texts = [DetectedBox(100.0, 100.0, 200.0, 300.0, 0.70, "text_bubble")]
+    yolo_texts = [DetectedBox(112.0, 106.0, 212.0, 306.0, 0.675, "text_yolo")]
+
+    merged = merge_and_group_detections(bubbles, rtdetr_texts, yolo_texts, page_w=800, page_h=1200)
+    assert len(merged) == 1
+    fused = merged[0]
+    # YOLO weight (1.2) > RT-DETR weight (1.0) -> blended x1 > midpoint (106.0)
+    assert 106.0 < fused.x1 < 112.0
+    assert 103.0 < fused.y1 < 106.0
+    # Agreement boost raises score above single-model normalized baseline (0.50)
+    assert fused.score > 0.50
+    assert fused.bubble_box == (50.0, 50.0, 350.0, 450.0)
+    assert fused.kind == "text_bubble"
+
+
+def test_single_model_low_confidence_in_bubble_is_filtered_when_sfx_off() -> None:
+    bubbles = [(50.0, 50.0, 450.0, 550.0, 0.9)]
+    # RT-DETR 0.45 -> norm 0.083 (< 0.30); YOLO large in-bubble 0.40 -> norm 0.077 (< 0.30)
+    rtdetr_texts = [
+        DetectedBox(80.0, 80.0, 180.0, 220.0, 0.45, "text_bubble"),
+        DetectedBox(250.0, 80.0, 350.0, 220.0, 0.85, "text_bubble"),  # strong single-model -> kept
+    ]
+    yolo_texts = [
+        DetectedBox(80.0, 280.0, 260.0, 480.0, 0.40, "text_yolo"),  # large in-bubble low-conf -> dropped
+    ]
+
+    merged = merge_and_group_detections(
+        bubbles, rtdetr_texts, yolo_texts, page_w=800, page_h=1200, include_sfx=False
+    )
+    assert len(merged) == 1
+    assert abs(merged[0].x1 - 250.0) < 1e-3
+
+
+def test_yolo_rescues_small_and_off_bubble_text() -> None:
+    bubbles = [(50.0, 50.0, 300.0, 300.0, 0.9)]
+    yolo_texts = [
+        # Small box inside bubble: 30x40 = 1200 / (800*1200) = 0.00125 <= 0.008; conf 0.42 -> norm 0.108 >= 0.08
+        DetectedBox(100.0, 100.0, 130.0, 140.0, 0.42, "text_yolo"),
+        # Off-bubble box: outside bubble; conf 0.42 -> norm 0.108 >= 0.08
+        DetectedBox(500.0, 500.0, 650.0, 700.0, 0.42, "text_yolo"),
+    ]
+
+    merged = merge_and_group_detections(
+        bubbles, [], yolo_texts, page_w=800, page_h=1200, include_sfx=False
+    )
+    assert len(merged) == 2
+
+
+def test_include_sfx_preserves_low_conf_off_bubble_detections() -> None:
+    rtdetr_texts = [DetectedBox(400.0, 100.0, 520.0, 240.0, 0.25, "text_free")]
+    yolo_texts = [DetectedBox(100.0, 600.0, 250.0, 760.0, 0.25, "text_yolo")]
+
+    merged = merge_and_group_detections(
+        [], rtdetr_texts, yolo_texts, page_w=800, page_h=1200, include_sfx=True
+    )
+    assert len(merged) == 2
+
+
+def test_fusion_deduplicates_nested_and_overlapping_clusters() -> None:
+    # A large box and a smaller nested box from different models with IoS >= 0.70 should merge into 1
+    rtdetr_texts = [DetectedBox(100.0, 100.0, 260.0, 340.0, 0.80, "text_free")]
+    yolo_texts = [DetectedBox(115.0, 120.0, 220.0, 310.0, 0.88, "text_yolo")]
+
+    merged = merge_and_group_detections([], rtdetr_texts, yolo_texts, page_w=800, page_h=1200)
+    assert len(merged) == 1
+
+
+def test_detect_page_boxes_runs_parallel_on_cpu_and_sequential_on_dml() -> None:
+    import threading
+    from unittest.mock import patch
+
+    img = Image.new("RGB", (400, 600), "white")
+    barrier = threading.Barrier(2, timeout=1.5)
+    seq_active = {"count": 0, "max_concurrent": 0}
+
+    def fake_rtdetr_parallel(_img: Image.Image, **_kwargs: object):
+        barrier.wait()
+        return [], [DetectedBox(20.0, 20.0, 120.0, 80.0, 0.85, "text_free")]
+
+    def fake_yolo_parallel(_img: Image.Image, **_kwargs: object):
+        barrier.wait()
+        return [DetectedBox(22.0, 22.0, 118.0, 78.0, 0.88, "text_yolo")]
+
+    with (
+        patch("ObyG.ocr.onnx_detector._should_run_parallel", return_value=True),
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr_parallel),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo_parallel),
+    ):
+        boxes = detect_page_boxes(img)
+    assert len(boxes) == 1
+
+    def fake_rtdetr_seq(_img: Image.Image, **_kwargs: object):
+        seq_active["count"] += 1
+        seq_active["max_concurrent"] = max(seq_active["max_concurrent"], seq_active["count"])
+        seq_active["count"] -= 1
+        return [], [DetectedBox(20.0, 20.0, 120.0, 80.0, 0.85, "text_free")]
+
+    def fake_yolo_seq(_img: Image.Image, **_kwargs: object):
+        seq_active["count"] += 1
+        seq_active["max_concurrent"] = max(seq_active["max_concurrent"], seq_active["count"])
+        seq_active["count"] -= 1
+        return [DetectedBox(22.0, 22.0, 118.0, 78.0, 0.88, "text_yolo")]
+
+    with (
+        patch("ObyG.ocr.onnx_detector._should_run_parallel", return_value=False),
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr_seq),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo_seq),
+    ):
+        boxes_seq = detect_page_boxes(img)
+    assert len(boxes_seq) == 1
+    assert seq_active["max_concurrent"] == 1
