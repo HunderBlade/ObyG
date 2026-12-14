@@ -152,7 +152,8 @@ flowchart LR
 | Đường dẫn | Thành phần chính | Trách nhiệm | Trạng thái |
 |---|---|---|---|
 | `src/ObyG/ocr/onnx_detector.py` | `DetectedBox`, `detect_page_boxes()`, `merge_and_group_detections()`, `sort_boxes_reading_order()`, `pad_box_for_furigana()` | Suy luận 2 model ONNX (RT-DETR-v2 `640px` + YOLO11s `1024px`), hợp nhất NMS (`0.45`) + IoS (`0.70`), gắn `bubble_box`, sắp thứ tự đọc bằng Kahn topological sort + `heapq`. | Ổn định |
-| `src/ObyG/ocr/local_ocr_pipeline.py` | `LocalOcrRequest`, `build_local_ocr_request()`, `_draw_numbered_boxes()`, `_place_label_rect()`, `_parse_crop_response()` | Chuẩn bị 2 ảnh gửi Gemini (Ảnh 1 sạch `>=1024px`, Ảnh 2 đánh số tránh che chữ `<=768px`), parse JSON, lọc `[SFX]`, ghép ruby. | Ổn định |
+| `src/ObyG/ocr/local_ocr_pipeline.py` | `LocalOcrRequest`, `build_local_ocr_requests()`, `_draw_numbered_boxes()`, `_place_label_rect()` | Chuẩn bị 2 ảnh gửi Gemini (Ảnh 1 sạch `>=1024px`, Ảnh 2 đánh số tránh che chữ `<=768px`), parse JSON, lọc `[SFX]`, ghép ruby. | Ổn định |
+| `src/ObyG/ocr/page_ocr.py` | `ocr_page()`, `ocr_regions()`, `box_2d_to_pixel_crop()`, `build_edit_items_from_parsed()` | Thực thi OCR trang đơn (1 pass ONNX trước khi fallback plain) và **Vùng khoanh** multi-region qua adapter Gemini. | Ổn định |
 | `src/ObyG/ocr/prompts.py` | `get_ocr_prompt()`, `CROP_OCR_PROMPT`, `OcrBoxItem`, `CropOcrItem`, `MultiRegionCropEntry`, `SAFETY_SETTINGS`, `parse_ocr_response_items()`, `build_multi_region_crop_prompt()` | Định nghĩa prompt cho 3 chế độ OCR (`manga_jp_en`, `manga_jp_sfx`, `manga_vi`), lazy-load Pydantic schemas, cấu hình an toàn `BLOCK_NONE`. | Ổn định |
 | `src/ObyG/ocr/text_boxes.py` | `find_text_clusters()`, `refine_boxes_on_gray()`, `refine_boxes_with_ink()` | Lazy-load `cv2`/`numpy`; tinh chỉnh `box_2d` theo nét mực khi chạy plain fallback. | Ổn định |
 | `src/ObyG/ocr/reading_layout.py` | `panels_in_reading_order()`, `panel_index()` | Cắt XY-cut đệ quy tìm khung panel manga theo thứ tự Phải → Trái, Trên → Dưới. | Ổn định |
@@ -166,11 +167,11 @@ flowchart LR
 | `src/ObyG/translation/translator.py` | `translate_chapter()`, `TranslationResult`, `build_translation_chunks()`, `reconcile_page_translations()` | Dịch JP→VI theo chunk ≤40 trang, `global_brief` + `context_tail` 15 cặp, đối khớp 1-1 **Dòng thoại**, giữ `[SFX] `. | Thiếu retry khi `key_pool is None`. |
 | `src/ObyG/translation/policy.py` | `TranslationPolicy`, `resolve_translation_policy()`, `normalize_translation_mode()` | Thực thi **Chính sách dịch** (`enabled`, `auto_after_ocr`). | Ổn định |
 | `src/ObyG/editor/state.py` | `EditSnapshot`, `EditPageHistory`, `split_edit_item()`, `merge_edit_item_with_previous()`, `delete_edit_items()`, `reorder_edit_items()` | Phép biến đổi thuần cho danh sách **Dòng thoại** và stack Undo/Redo tối đa 50 bước. | Ổn định |
-| `src/ObyG/editor/session.py` | `EditorSession` | Điều phối phiên Edit Mode. | `[WIP]` Một số field trên `EditorSession` chưa nối hết vào `EditService`. |
+| `src/ObyG/editor/document.py` | `ChapterDocument` | Chủ sở hữu duy nhất của trang, **Dòng thoại**, `PageRuby`, `EditPageHistory`, và `attach_image_folder()`. | Ổn định |
 | `src/ObyG/editor/export.py` | `format_chapter_export_text()`, `format_chapter_interleaved_export_text()`, `derive_bilingual_export_paths()`, `build_default_export_path()` | Định dạng & xuất đơn ngữ / song ngữ so le. | Ổn định |
 | `src/ObyG/workspace/state.py` | `WorkspaceMachine`, `WorkspacePhase`, `JobKind`, `JobSnapshot`, `InvalidStateTransitionError` | Máy trạng thái hai trục (`phase × job`), cờ `allowed_actions`, lỗi HTTP 409. | Có sai lệch nhẹ giữa guard và `allowed_actions()`. |
 | `src/ObyG/workspace/config.py` | `AppConfig`, `RuntimeBatchConfig`, `resolve_data_dir()`, `load_config()`, `apply_config_patch()`, `save_config()`, `write_text_atomic()` | Chuẩn hóa cấu hình (`config.json`), xác định thư mục dữ liệu, ghi file nguyên tử. | Ổn định |
-| `src/ObyG/workspace/checkpoints.py` | `BatchCheckpoint`, `CheckpointSummary`, `load_checkpoint()`, `save_checkpoint()`, `list_saved_checkpoints()`, `find_checkpoint_by_exported_path()` | Đọc/ghi checkpoint v1 nguyên tử kèm cache metadata và tra cứu từ `.txt` đã xuất. | Ổn định |
+| `src/ObyG/workspace/checkpoints.py` | `CheckpointStore`, `OpenedCheckpoint`, `BatchCheckpoint`, `CheckpointSummary`, `load_checkpoint()`, `save_checkpoint()` | Lưu/mở/dò thư mục/đổi tên/xóa **Chương đã lưu** (kèm bản sao dự phòng & đồng bộ `.txt` theo mtime). | Ổn định |
 | `src/ObyG/infra/gemini_client.py` | `ModelOption`, `create_genai_client()`, `fetch_available_models()`, `probe_api_key()`, `build_thinking_config_kwargs()` | Khởi tạo `genai.Client` (AI Studio / Vertex Express), lọc model, kiểm tra key. | Ổn định |
 | `src/ObyG/infra/key_pool.py` | `ApiKeyPool`, `KeySlot`, `KeySlotState`, `check_api_keys_health()`, `promote_healthy_primary()` | Round-robin nhiều key với cửa sổ RPM 60s độc lập, cooldown 429, failover & đôn key khỏe. | Ổn định |
 | `src/ObyG/infra/rate_limiter.py` | `RateLimiter`, `default_rpm_for_model()` | Cửa sổ trượt RPM 60s dùng chung / đơn key. | Ổn định |
@@ -184,9 +185,11 @@ flowchart LR
 | Đường dẫn | Thành phần chính | Trách nhiệm | Trạng thái |
 |---|---|---|---|
 | `desktop/src/main.tsx` | `createRoot` | Mount `App` trong `ConfirmProvider`. | Ổn định |
-| `desktop/src/App.tsx` | `App()`, `ActiveModal` | Điều phối giao diện chính, modal, auto-check update và nối `EditPanel` / `SetupPanel` / `ImageViewer`. | Chưa nghe 3 SSE events (`config`, `models`, `page_updated`) và `phase`/`job`. |
+| `desktop/src/App.tsx` | `App()`, `ActiveModal` | Điều phối giao diện chính, modal, auto-check update và nối `useWorkspaceStream`, `useEditSession`, `useDesktopBridge`. | Ổn định |
 | `desktop/src/hooks/useWorkspaceStream.ts` | `useWorkspaceStream()` | Kết nối SSE `EventSource`, fallback REST 800ms, cập nhật `snapshot`, `connState`, `updateState` và âm báo. | Ổn định |
-| `desktop/src/hooks/useGlobalShortcuts.ts` | `useGlobalShortcuts()` | Phím tắt toàn cục (`Ctrl+G/S/Z/Y/←/→`, `Escape`) và listener `obyg:request-close`. | Ổn định |
+| `desktop/src/hooks/useEditSession.ts` | `useEditSession()`, `EditSessionController` | Quản lý trạng thái Edit Mode, **Nhóm chọn**, debounce/flush khi gõ, và toàn bộ lệnh sửa/lưu/Re-OCR. | Ổn định |
+| `desktop/src/hooks/useDesktopBridge.ts` | `useDesktopBridge()` | Giao thức WebView2 phía frontend: kéo-thả khung trái, xác nhận thay thế chương và xác nhận thoát khi bận. | Ổn định |
+| `desktop/src/hooks/useGlobalShortcuts.ts` | `useGlobalShortcuts()` | Phím tắt toàn cục (`F1`, `Ctrl+G/S/Z/Y/←/→`, `Escape`) gọi qua `EditSession`. | Ổn định |
 | `desktop/src/api/api.ts`, `desktop/src/api/types.ts` | `api`, `eventsUrl()`, `WorkspaceSnapshot`, `AppConfig`, `BilingualLineItem` | Client HTTP/SSE, bridge `window.pywebview.api` và định nghĩa kiểu TypeScript. | Đánh rơi chi tiết 409 khi throw `Error`. |
 | `desktop/src/lib/` | `rowOps.ts`, `sound.ts`, `ruby.tsx` (`renderRubySegments`) | Phép biến đổi thuần **Dòng thoại**, Web Audio notification và render `<ruby><rt>`. | Ổn định |
 | `desktop/src/features/layout/` | `HeaderBar.tsx`, `SplitPane.tsx`, `ConfirmDialog.tsx` | Thanh tiêu đề, chia đôi màn hình kéo giãn và hộp thoại xác nhận in-app. | `SplitPane` có rò listener `window.blur` khi kéo. |
