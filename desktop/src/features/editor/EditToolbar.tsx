@@ -20,11 +20,11 @@ import type { EditSession } from "../../hooks/useEditSession";
 import { canStepMoveRows } from "../../lib/rowOps";
 import { useConfirm } from "../layout/ConfirmDialog";
 
-export const MIN_FONT_PX = 10;
-export const MAX_FONT_PX = 32;
-export const DEFAULT_FONT_PX = 14;
+const MIN_FONT_PX = 10;
+const MAX_FONT_PX = 32;
+const DEFAULT_FONT_PX = 14;
 
-export function clampFontPx(val: number): number {
+function clampFontPx(val: number): number {
   if (!Number.isFinite(val)) return DEFAULT_FONT_PX;
   return Math.max(MIN_FONT_PX, Math.min(MAX_FONT_PX, Math.round(val)));
 }

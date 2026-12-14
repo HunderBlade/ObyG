@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sys
 import threading
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 import uuid
 
 MIN_THREADS = 1
@@ -171,12 +171,6 @@ LOG_BACKUP_COUNT = 3
 MIN_EDIT_SPLIT_RATIO = 0.25
 MAX_EDIT_SPLIT_RATIO = 0.75
 DEFAULT_EDIT_SPLIT_RATIO = 0.54
-MIN_EDIT_PANE_WIDTH_PX = 320
-SETUP_LEFT_WEIGHT = 54
-SETUP_RIGHT_WEIGHT = 46
-SETUP_MIN_PANE_WIDTH_PX = 520
-SPLIT_WEIGHT_SCALE = 1000
-SPLIT_DIVIDER_WIDTH_PX = 16
 
 DATA_DIR_ENV_VAR = "OBYG_DATA_DIR"
 
@@ -438,68 +432,78 @@ def normalize_editor_font_px(value: Any, fallback_text_size: str | None = None) 
     return DEFAULT_EDITOR_FONT_PX
 
 
+def _normalize_choice(
+    value: Any,
+    valid: Iterable[str],
+    default: str,
+    aliases: Mapping[str, str] | None = None,
+) -> str:
+    """Normalize a string config enum by exact key/alias then case-insensitive match."""
+    if not isinstance(value, str):
+        return default
+    candidate = value.strip()
+    valid_set = set(valid)
+    if candidate in valid_set:
+        return candidate
+    if aliases and candidate in aliases:
+        return aliases[candidate]
+    lowered = candidate.lower()
+    if lowered in valid_set:
+        return lowered
+    if aliases:
+        for k, v in aliases.items():
+            if k.lower() == lowered:
+                return v
+    return default
+
+
 def normalize_translation_view_mode(value: Any) -> str:
     """Return a valid translation view mode key from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in TRANSLATION_VIEW_MODES:
-            return candidate
-        if candidate in TRANSLATION_VIEW_BY_LABEL:
-            return TRANSLATION_VIEW_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in TRANSLATION_VIEW_MODES:
-            return lowered
-    return DEFAULT_TRANSLATION_VIEW_MODE
+    return _normalize_choice(
+        value,
+        TRANSLATION_VIEW_MODES,
+        DEFAULT_TRANSLATION_VIEW_MODE,
+        TRANSLATION_VIEW_BY_LABEL,
+    )
 
 
 def normalize_bilingual_export_mode(value: Any) -> str:
     """Return a valid bilingual export mode ('separate', 'interleaved', 'all')."""
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in EXPORT_BILINGUAL_MODES:
-            return lowered
-    return DEFAULT_BILINGUAL_EXPORT_MODE
+    return _normalize_choice(value, EXPORT_BILINGUAL_MODES, DEFAULT_BILINGUAL_EXPORT_MODE)
 
 
 def normalize_translation_mode(value: Any) -> str:
     """Return a valid translation mode key ('after', 'before') from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in TRANSLATION_MODES:
-            return candidate
-        if candidate in TRANSLATION_MODE_BY_LABEL:
-            return TRANSLATION_MODE_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in TRANSLATION_MODES:
-            return lowered
-    return DEFAULT_TRANSLATION_MODE
+    return _normalize_choice(
+        value,
+        TRANSLATION_MODES,
+        DEFAULT_TRANSLATION_MODE,
+        TRANSLATION_MODE_BY_LABEL,
+    )
+
+
+_HONORIFICS_ALIASES: dict[str, str] = {
+    **HONORIFICS_BY_LABEL,
+    "giữ hậu tố": HONORIFICS_KEEP,
+    "giữ hậu tố (-san, -kun...)": HONORIFICS_KEEP,
+    "bỏ hậu tố": HONORIFICS_DROP,
+    "bỏ hậu tố (việt hóa)": HONORIFICS_DROP,
+}
 
 
 def normalize_honorifics_mode(value: Any) -> str:
     """Return a valid honorifics mode ('drop' or 'keep') from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in HONORIFICS_MODES:
-            return candidate
-        if candidate in HONORIFICS_BY_LABEL:
-            return HONORIFICS_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in HONORIFICS_MODES:
-            return lowered
-        if lowered in ("giữ hậu tố", "giữ hậu tố (-san, -kun...)"):
-            return HONORIFICS_KEEP
-        if lowered in ("bỏ hậu tố", "bỏ hậu tố (việt hóa)"):
-            return HONORIFICS_DROP
-    return DEFAULT_HONORIFICS_MODE
+    return _normalize_choice(
+        value,
+        HONORIFICS_MODES,
+        DEFAULT_HONORIFICS_MODE,
+        _HONORIFICS_ALIASES,
+    )
 
 
 def normalize_checkpoint_storage_mode(value: Any) -> str:
     """Return 'app' or 'ocr_folder', falling back to DEFAULT_CHECKPOINT_STORAGE_MODE."""
-    if isinstance(value, str):
-        cleaned = value.strip().lower()
-        if cleaned in CHECKPOINT_STORAGE_MODES:
-            return cleaned
-    return DEFAULT_CHECKPOINT_STORAGE_MODE
+    return _normalize_choice(value, CHECKPOINT_STORAGE_MODES, DEFAULT_CHECKPOINT_STORAGE_MODE)
 
 
 def normalize_num_threads(value: Any) -> int:

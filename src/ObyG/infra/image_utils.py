@@ -161,41 +161,6 @@ def prepare_image_bytes(image_path, target_size=OCR_TARGET_SIZE):
     return _encode_clean_image_bytes(rgb_img, image_path, orientation, target_size=target_size)
 
 
-def map_canvas_rect_to_image_box(
-    canvas_rect: tuple[float, float, float, float],
-    img_offset: tuple[float, float],
-    displayed_size: tuple[int, int],
-    orig_size: tuple[int, int],
-) -> tuple[int, int, int, int] | None:
-    """Map canvas rectangle to clamped full-resolution pixel box (or None if < 4px)."""
-    disp_w, disp_h = displayed_size
-    orig_w, orig_h = orig_size
-    if disp_w <= 0 or disp_h <= 0 or orig_w <= 0 or orig_h <= 0:
-        return None
-
-    x1, y1, x2, y2 = canvas_rect
-    left = min(float(x1), float(x2)) - float(img_offset[0])
-    right = max(float(x1), float(x2)) - float(img_offset[0])
-    top = min(float(y1), float(y2)) - float(img_offset[1])
-    bottom = max(float(y1), float(y2)) - float(img_offset[1])
-
-    left = max(0.0, min(left, float(disp_w)))
-    right = max(0.0, min(right, float(disp_w)))
-    top = max(0.0, min(top, float(disp_h)))
-    bottom = max(0.0, min(bottom, float(disp_h)))
-
-    scale_x = float(orig_w) / float(disp_w)
-    scale_y = float(orig_h) / float(disp_h)
-    img_left = max(0, min(orig_w, int(round(left * scale_x))))
-    img_right = max(0, min(orig_w, int(round(right * scale_x))))
-    img_top = max(0, min(orig_h, int(round(top * scale_y))))
-    img_bottom = max(0, min(orig_h, int(round(bottom * scale_y))))
-
-    if (img_right - img_left) < 4 or (img_bottom - img_top) < 4:
-        return None
-    return (img_left, img_top, img_right, img_bottom)
-
-
 def prepare_cropped_image_bytes(
     image_path: Path,
     crop_box: tuple[int, int, int, int],
@@ -231,41 +196,6 @@ def enlarge_small_crop(data: bytes, target_side: int = 768, max_scale: float = 3
         return buf.getvalue()
 
 
-def normalize_crop_box_to_box_2d(
-    crop_box: tuple[int, int, int, int],
-    orig_size: tuple[int, int],
-) -> list[int] | None:
-    """Convert original-resolution pixel (left, top, right, bottom) to normalized 0..1000 box_2d."""
-    orig_w, orig_h = int(orig_size[0]), int(orig_size[1])
-    if orig_w <= 0 or orig_h <= 0:
-        return None
-    left, top, right, bottom = (
-        min(int(crop_box[0]), int(crop_box[2])),
-        min(int(crop_box[1]), int(crop_box[3])),
-        max(int(crop_box[0]), int(crop_box[2])),
-        max(int(crop_box[1]), int(crop_box[3])),
-    )
-    if right <= left or bottom <= top:
-        return None
-
-    ymin = max(0, min(1000, int(round(top / float(orig_h) * 1000.0))))
-    xmin = max(0, min(1000, int(round(left / float(orig_w) * 1000.0))))
-    ymax = max(0, min(1000, int(round(bottom / float(orig_h) * 1000.0))))
-    xmax = max(0, min(1000, int(round(right / float(orig_w) * 1000.0))))
-
-    if ymax <= ymin:
-        if ymin < 1000:
-            ymax = ymin + 1
-        else:
-            ymin = 999
-    if xmax <= xmin:
-        if xmin < 1000:
-            xmax = xmin + 1
-        else:
-            xmin = 999
-    return [ymin, xmin, ymax, xmax]
-
-
 def box_2d_to_display_rect(
     box_2d: Any,
     displayed_size: tuple[int, int],
@@ -283,29 +213,6 @@ def box_2d_to_display_rect(
     x2 = ox + (xmax / 1000.0) * disp_w
     y2 = oy + (ymax / 1000.0) * disp_h
     return (x1, y1, x2, y2)
-
-
-def hit_test_box_2d(
-    items: list[dict[str, Any]],
-    point_xy: tuple[float, float],
-    displayed_size: tuple[int, int],
-    offset: tuple[float, float] = (0.0, 0.0),
-) -> int:
-    """Return 0-based index of smallest-area box_2d containing point_xy, or -1."""
-    px, py = float(point_xy[0]), float(point_xy[1])
-    best_idx = -1
-    best_area: float | None = None
-    for idx, item in enumerate(items):
-        rect = box_2d_to_display_rect(item.get("box_2d"), displayed_size, offset)
-        if rect is None:
-            continue
-        x1, y1, x2, y2 = rect
-        if x1 <= px <= x2 and y1 <= py <= y2:
-            area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-            if best_area is None or area < best_area:
-                best_area = area
-                best_idx = idx
-    return best_idx
 
 
 _OVERLAY_FONT_TLS = threading.local()

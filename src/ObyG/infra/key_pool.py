@@ -191,9 +191,6 @@ class ApiKeyPool:
         with self._lock:
             return sum(1 for slot in self._slots if not slot.disabled)
 
-    def has_enabled_keys(self) -> bool:
-        return self.enabled_count() > 0
-
     def first_enabled_key(self) -> str | None:
         with self._lock:
             for slot in self._slots:

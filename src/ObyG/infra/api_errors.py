@@ -35,7 +35,6 @@ FATAL_KINDS = frozenset(
     }
 )
 PER_KEY_FATAL_KINDS = frozenset({ApiErrorKind.KEY_INVALID, ApiErrorKind.QUOTA_DAILY})
-BATCH_FATAL_KINDS = frozenset({ApiErrorKind.MODEL_NOT_FOUND, ApiErrorKind.BAD_REQUEST})
 RATE_LIMIT_KINDS = frozenset({ApiErrorKind.RATE_LIMIT_RPM, ApiErrorKind.QUOTA_TPM})
 
 _STATUS_RE = re.compile(

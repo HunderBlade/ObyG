@@ -184,7 +184,7 @@ class EditService:
             pages_payload: dict[str, list[dict[str, Any]]] = {}
             for idx in sorted(s.ocr_results.keys()):
                 if 0 <= idx < len(page_keys):
-                    pages_payload[page_keys[idx]] = s._with_furigana(
+                    pages_payload[page_keys[idx]] = s.doc.with_furigana(
                         idx, copy.deepcopy(s.ocr_results[idx])
                     )
             source_dir = str(work_dir)
@@ -219,7 +219,7 @@ class EditService:
             include_nums = bool(s._config.export_include_line_numbers)
             results = {
                 idx: (
-                    s._with_furigana(idx, copy.deepcopy(items))
+                    s.doc.with_furigana(idx, copy.deepcopy(items))
                     if export_furi
                     else copy.deepcopy(items)
                 )

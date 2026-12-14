@@ -1,4 +1,4 @@
-export const SOUND_STORAGE_KEY = "obyg_sound_enabled";
+const SOUND_STORAGE_KEY = "obyg_sound_enabled";
 
 let sharedAudioCtx: AudioContext | null = null;
 

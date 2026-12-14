@@ -39,7 +39,6 @@ from ObyG.workspace.config import (
     MAX_LOG_LINES,
     THINKING_OPTIONS,
     AppConfig,
-    RuntimeBatchConfig,
     apply_config_patch,
     build_ocr_key_pool,
     load_config,
@@ -485,13 +484,6 @@ class ServerAppState:
     # ------------------------------------------------------------------
     # OCR Delegation
     # ------------------------------------------------------------------
-    def _build_runtime_config(
-        self,
-        model_override: str | None = None,
-        thinking_override: str | None = None,
-    ) -> RuntimeBatchConfig:
-        return self._ocr.build_runtime_config(model_override=model_override, thinking_override=thinking_override)
-
     def build_key_pool(self) -> ApiKeyPool:
         """Build an ApiKeyPool from the current config (caller holds _lock or reads atomically)."""
         return ApiKeyPool(
@@ -499,12 +491,6 @@ class ServerAppState:
             overrides=self._config.rpm_overrides,
             api_mode=self._config.api_mode,
         )
-
-    def _take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self.doc.take_furigana(page_index, items)
-
-    def _with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self.doc.with_furigana(page_index, items)
 
     def start_batch_ocr(self) -> dict[str, Any]:
         return self._ocr.start_batch_ocr()
@@ -556,12 +542,6 @@ class ServerAppState:
     # ------------------------------------------------------------------
     # Edit Mode, Export & Checkpoints Delegation
     # ------------------------------------------------------------------
-    def _ensure_page_history(self, index: int) -> EditPageHistory:
-        return self.doc.ensure_page_history(index)
-
-    def _persist_checkpoint(self) -> None:
-        self._edit.persist_checkpoint()
-
     def enter_edit_mode(self, index: int | None = None) -> dict[str, Any]:
         return self._edit.enter_edit_mode(index=index)
 
@@ -638,17 +618,11 @@ class ServerAppState:
     def get_update_state(self) -> dict[str, Any]:
         return self._updater.get_update_state()
 
-    def _publish_update_state(self) -> dict[str, Any]:
-        return self._updater.publish_update_state()
-
     def check_update(self, manual: bool = False) -> dict[str, Any]:
         return self._updater.check_update(manual=manual)
 
     def start_update_download(self) -> dict[str, Any]:
         return self._updater.start_update_download()
-
-    def _run_update_download(self, manifest: UpdateManifest, cancel_ev: Any) -> None:
-        self._updater.run_update_download(manifest, cancel_ev)
 
     def cancel_update_download(self) -> dict[str, Any]:
         return self._updater.cancel_update_download()

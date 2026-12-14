@@ -214,7 +214,7 @@ def test_server_state_ocr_folder_mode_saves_dual_and_deletes_both(tmp_path: Path
     state.update_config({"checkpoint_storage_mode": "ocr_folder"})
     state.load_paths([str(img_dir)])
     state.ocr_results[0] = [{"id": 1, "text": "hello", "box_2d": [1, 1, 10, 10]}]
-    state._persist_checkpoint()
+    state._edit.persist_checkpoint()
 
     folder_cp = img_dir / FOLDER_CHECKPOINT_FILENAME
     app_backup = build_checkpoint_path(cp_dir, img_dir)

@@ -92,7 +92,7 @@ class TranslationService:
             if patch_updates:
                 s._config = apply_config_patch(s._config, patch_updates)
                 save_config(s._config_file, s._config, on_error=s.log)
-            cfg = s._build_runtime_config(model_override=eff_model, thinking_override=eff_thinking)
+            cfg = s._ocr.build_runtime_config(model_override=eff_model, thinking_override=eff_thinking)
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_translation()
@@ -114,7 +114,7 @@ class TranslationService:
             }
             target_pages = [page_index] if scope == "page" and page_index is not None else sorted(s.ocr_results.keys())
             snapshot_results = {
-                p: s._with_furigana(p, copy.deepcopy(s.ocr_results[p]))
+                p: s.doc.with_furigana(p, copy.deepcopy(s.ocr_results[p]))
                 for p in target_pages
                 if p in s.ocr_results
             }
@@ -188,12 +188,12 @@ class TranslationService:
                         s._workspace.finish_translation(enter_edit=enter_edit_after)
                         if enter_edit_after and s.image_files:
                             s.current_img_index = 0
-                            s._ensure_page_history(0)
+                            s.doc.ensure_page_history(0)
                         s._active_key_pool = None
                         s._translate_cancel_event = None
                         s._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 if owner:
-                    s._persist_checkpoint()
+                    s._edit.persist_checkpoint()
                     s.publish("job_done", {"kind": "translate", "snapshot": s.get_snapshot()})
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -211,14 +211,14 @@ class TranslationService:
                 s._workspace.finish_translation(enter_edit=enter_edit)
                 if enter_edit and s.image_files:
                     s.current_img_index = 0
-                    s._ensure_page_history(0)
+                    s.doc.ensure_page_history(0)
                 s._active_key_pool = None
                 s._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 s.status_text = "Đã hủy dịch"
         if ev is not None:
             ev.set()
         if changed:
-            s._persist_checkpoint()
+            s._edit.persist_checkpoint()
             s.publish("job_done", {"kind": "translate_cancelled", "snapshot": s.get_snapshot()})
         return {"cancelling": bool(changed)}
 
@@ -244,7 +244,7 @@ class TranslationService:
             last = dict(getattr(s, "_last_translation_settings", {}) or {})
             eff_model = s._config.translation_model.strip() or s._config.model
             eff_thinking = s._config.translation_thinking_level.strip() or s._config.thinking_level
-            cfg = s._build_runtime_config(
+            cfg = s._ocr.build_runtime_config(
                 model_override=eff_model,
                 thinking_override=eff_thinking,
             )
