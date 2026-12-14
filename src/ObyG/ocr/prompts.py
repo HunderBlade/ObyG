@@ -149,6 +149,7 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 CROP_OCR_PROMPT = r"""
 Task: Read the Japanese manga text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original page) to read every character and furigana clearly.
 - IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.
+- STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.
 - Reorder the output JSON array in true Japanese manga reading flow: identify panels first (Right-to-Left, Top-to-Bottom); finish all boxes inside a panel (Right-to-Left, Top-to-Bottom) before moving to the next panel.
 - Return one JSON object per numbered box: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
 - Read vertical Japanese columns right-to-left, top-to-bottom within each box; join wrapped lines into a single string with no internal newlines.
@@ -286,6 +287,7 @@ def build_crop_ocr_prompt(
     base = (
         f"Task: Read the {lang_label} text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original image) to read every character clearly.\n"
         "- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.\n"
+        "- STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.\n"
         f"- Reorder the output JSON array in true {flow_desc} comic reading flow: identify panels first ({flow_desc}); finish all boxes inside a panel ({flow_desc}) before moving to the next panel.\n"
         '- Return one JSON object per numbered box: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
         f"- {text_rule}\n"
