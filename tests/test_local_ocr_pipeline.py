@@ -17,7 +17,6 @@ from ObyG.workspace.config import (
 from ObyG.ocr.local_ocr_pipeline import (
     LocalOcrRequest,
     _place_label_rect,
-    build_local_ocr_request,
     build_local_ocr_requests,
     local_detector_supported,
     partition_boxes_into_webtoon_bands,
@@ -42,8 +41,8 @@ def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> N
     Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=[]):
-        req = build_local_ocr_request(img_path, target_size=900)
-    assert req is None
+        reqs = build_local_ocr_requests(img_path, target_size=900)
+    assert reqs == []
 
 
 def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp_path: Path) -> None:
@@ -56,7 +55,8 @@ def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp
     ]
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
-        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=True)
+        reqs = build_local_ocr_requests(img_path, target_size=900, furigana=True, include_sfx=True)
+    req = reqs[0]
 
     assert isinstance(req, LocalOcrRequest)
     assert len(req.boxes) == 2
@@ -96,7 +96,8 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
     ]
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
-        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
+        reqs = build_local_ocr_requests(img_path, target_size=900, furigana=True, include_sfx=False)
+    req = reqs[0] if reqs else None
 
     assert req is not None
     assert "SFX EXCLUSION" in req.contents[-1]
@@ -114,7 +115,7 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
 
 
 def test_box_2d_to_pixel_crop_converts_ymin_xmin_ymax_xmax() -> None:
-    from ObyG.server.ocr_service import _box_2d_to_pixel_crop
+    from ObyG.ocr.page_ocr import box_2d_to_pixel_crop as _box_2d_to_pixel_crop
 
     assert _box_2d_to_pixel_crop([400, 750, 700, 950], 651, 923) == (488, 369, 618, 646)
 

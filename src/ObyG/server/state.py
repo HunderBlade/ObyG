@@ -500,14 +500,8 @@ class ServerAppState:
             api_mode=self._config.api_mode,
         )
 
-    def _build_edit_items_from_parsed(self, parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
-        return self._ocr.build_edit_items_from_parsed(parsed_items, image_path=image_path)
-
     def _call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
         return self._ocr.call_gemini(client, cfg, contents, schema)
-
-    def _prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
-        return self._ocr.prepare_page_request(image_path, cfg)
 
     def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
         return self._ocr.ocr_single_page(image_path, cfg)

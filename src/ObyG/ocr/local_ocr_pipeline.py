@@ -512,24 +512,3 @@ def build_local_ocr_requests(
             )
         )
     return requests
-
-
-def build_local_ocr_request(
-    image_path: Path,
-    target_size: int,
-    *,
-    furigana: bool | None = None,
-    include_sfx: bool = False,
-    source_language: str = SOURCE_LANG_JP,
-    reading_direction: str = DEFAULT_READING_DIRECTION,
-) -> LocalOcrRequest | None:
-    """Compatibility wrapper returning the first LocalOcrRequest (or None when no boxes found)."""
-    reqs = build_local_ocr_requests(
-        image_path,
-        target_size,
-        source_language=source_language,
-        reading_direction=reading_direction,
-        include_sfx=include_sfx,
-        furigana=furigana,
-    )
-    return reqs[0] if reqs else None

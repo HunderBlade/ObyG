@@ -14,12 +14,8 @@ from ObyG.infra.gemini_client import (
     is_fatal_api_error,
 )
 from ObyG.infra.image_utils import (
-    OCR_TARGET_SIZE,
     build_page_checkpoint_keys,
     common_image_root,
-    enlarge_small_crop,
-    prepare_cropped_image_bytes,
-    prepare_image_bytes,
 )
 from ObyG.ocr.batch_runner import (
     OcrBatchRunner,
@@ -27,22 +23,7 @@ from ObyG.ocr.batch_runner import (
     ProgressSnapshot,
     format_progress_status,
 )
-from ObyG.ocr.local_ocr_pipeline import (
-    build_local_ocr_request,
-    build_local_ocr_requests,
-    local_detector_supported,
-    save_raw_response,
-)
-from ObyG.ocr.prompts import (
-    REGION_RUBY_PROMPT,
-    build_multi_region_crop_prompt,
-    build_plain_ocr_prompt,
-    parse_multi_region_response,
-    parse_ocr_response_items,
-    parse_ocr_response_texts,
-    strip_sfx_prefix,
-)
-from ObyG.ocr.text_boxes import refine_boxes_with_ink
+from ObyG.ocr.page_ocr import ocr_page, ocr_regions
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
     clear_checkpoint,
@@ -50,7 +31,6 @@ from ObyG.workspace.checkpoints import (
 )
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
-    SOURCE_LANG_JP,
     RuntimeBatchConfig,
     resolve_request_delay_sec,
 )
@@ -60,18 +40,8 @@ if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
 
 
-def _box_2d_to_pixel_crop(box_2d: list[int], orig_w: int, orig_h: int) -> tuple[int, int, int, int]:
-    """Convert normalized [ymin, xmin, ymax, xmax] (0..1000) into pixel (left, top, right, bottom)."""
-    ymin, xmin, ymax, xmax = box_2d
-    left = max(0, min(orig_w - 1, round(xmin / 1000.0 * orig_w)))
-    top = max(0, min(orig_h - 1, round(ymin / 1000.0 * orig_h)))
-    right = max(left + 1, min(orig_w, round(xmax / 1000.0 * orig_w)))
-    bottom = max(top + 1, min(orig_h, round(ymax / 1000.0 * orig_h)))
-    return (left, top, right, bottom)
-
-
 class OcrService:
-    """Orchestrates batch OCR, Re-OCR, Gemini request building, and furigana stripping/restoring."""
+    """Orchestrates batch OCR, Re-OCR, and Gemini client lifecycle."""
 
     def __init__(self, state: ServerAppState) -> None:
         self._state = state
@@ -101,19 +71,6 @@ class OcrService:
             include_sfx=cfg.include_sfx,
         )
 
-    def build_edit_items_from_parsed(
-        self, parsed_items: list[dict], image_path: Path | None = None
-    ) -> list[dict]:
-        if image_path is not None and parsed_items:
-            parsed_items = refine_boxes_with_ink(image_path, parsed_items)
-        out: list[dict] = []
-        for idx, item in enumerate(parsed_items, start=1):
-            entry: dict[str, Any] = {"id": idx, "text": str(item.get("text", ""))}
-            if item.get("box_2d") is not None:
-                entry["box_2d"] = list(item["box_2d"])
-            out.append(entry)
-        return out
-
     def call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
         from google.genai import types
         from ObyG.ocr.prompts import SAFETY_SETTINGS
@@ -142,85 +99,19 @@ class OcrService:
             raise ValueError("Empty response from Gemini")
         return raw_text
 
-    def prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
-        from google.genai import types
-        from ObyG.ocr.prompts import OcrBoxItem
-
-        s = self._state
-        if local_detector_supported(cfg.prompt_mode, cfg.source_language):
-            request = build_local_ocr_request(
-                image_path,
-                OCR_TARGET_SIZE,
-                source_language=cfg.source_language,
-                reading_direction=cfg.reading_direction,
-                include_sfx=cfg.include_sfx,
-                furigana=(cfg.source_language == SOURCE_LANG_JP),
-            )
-            if request is not None:
-                def _parse_local(text: str):
-                    save_raw_response(s._checkpoints_dir.parent / "debug", image_path, text)
-                    items, has_invalid = request.parse(text)
-                    return self.build_edit_items_from_parsed(items), has_invalid
-
-                return request.contents, request.schema, _parse_local
-
-        img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
-        image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-
-        def _parse_plain(text: str):
-            items, has_invalid = parse_ocr_response_items(text)
-            return self.build_edit_items_from_parsed(items, image_path), has_invalid
-
-        plain_prompt = build_plain_ocr_prompt(
-            cfg.source_language,
-            cfg.reading_direction,
-            cfg.include_sfx,
-            is_region=False,
-        )
-        if cfg.source_language == SOURCE_LANG_JP:
-            plain_prompt += REGION_RUBY_PROMPT
-        return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
-
     def ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
         from google import genai
 
         s = self._state
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
-            if local_detector_supported(cfg.prompt_mode, cfg.source_language):
-                requests = build_local_ocr_requests(
-                    image_path,
-                    OCR_TARGET_SIZE,
-                    source_language=cfg.source_language,
-                    reading_direction=cfg.reading_direction,
-                    include_sfx=cfg.include_sfx,
-                    furigana=(cfg.source_language == SOURCE_LANG_JP),
-                )
-                if requests:
-                    all_items: list[dict[str, Any]] = []
-                    for req in requests:
-                        band_items: list[dict[str, Any]] = []
-                        for box_attempt in range(2):
-                            raw_text = self.call_gemini(client, cfg, req.contents, req.schema)
-                            save_raw_response(s._checkpoints_dir.parent / "debug", image_path, raw_text)
-                            band_items, has_invalid = req.parse(raw_text)
-                            if not band_items or not has_invalid:
-                                break
-                            if box_attempt == 0:
-                                s.log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
-                        all_items.extend(band_items)
-                    return self.build_edit_items_from_parsed(all_items)
-
-            contents, schema, parse = self.prepare_page_request(image_path, cfg)
-            items: list[dict] = []
-            for box_attempt in range(2):
-                raw_text = self.call_gemini(client, cfg, contents, schema)
-                items, has_invalid = parse(raw_text)
-                if not items or not has_invalid:
-                    break
-                if box_attempt == 0:
-                    s.log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
-            return items
+            return ocr_page(
+                image_path,
+                cfg,
+                lambda contents, schema: self.call_gemini(client, cfg, contents, schema),
+                debug_dir=s._checkpoints_dir.parent / "debug",
+                log=s.log,
+            )
         finally:
             if hasattr(client, "close"):
                 try:
@@ -462,54 +353,16 @@ class OcrService:
 
         try:
             if regions:
-                from PIL import Image, ImageOps
                 from google import genai
-                from google.genai import types
-                from ObyG.ocr.prompts import MultiRegionCropEntry
 
-                with Image.open(img_path) as raw_img:
-                    orig_w, orig_h = ImageOps.exif_transpose(raw_img).size
-
-                region_prompt = build_plain_ocr_prompt(
-                    cfg.source_language,
-                    cfg.reading_direction,
-                    cfg.include_sfx,
-                    is_region=True,
-                )
                 client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
-                new_items: list[dict[str, Any]] = []
                 try:
-                    if len(regions) > 1:
-                        batch_contents: list[Any] = []
-                        parts: list[Any] = []
-                        for i, box in enumerate(regions, start=1):
-                            pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
-                            raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
-                            part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
-                            parts.append(part)
-                            batch_contents.extend([f"REGION {i}:", part])
-                        batch_contents.append(build_multi_region_crop_prompt(region_prompt, len(regions)))
-                        raw_txt = self.call_gemini(client, cfg, batch_contents, list[MultiRegionCropEntry])
-                        parsed = parse_multi_region_response(raw_txt, len(regions))
-                        for idx_b, box in enumerate(regions):
-                            texts = parsed.get(idx_b)
-                            if texts is None:
-                                r_txt = self.call_gemini(client, cfg, [parts[idx_b], region_prompt], list[str])
-                                texts = parse_ocr_response_texts(r_txt)
-                            for t in texts:
-                                cleaned_t = strip_sfx_prefix(t) if not cfg.include_sfx else t
-                                if cleaned_t:
-                                    new_items.append({"text": cleaned_t, "box_2d": list(box)})
-                    else:
-                        box = regions[0]
-                        pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
-                        raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
-                        part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
-                        r_txt = self.call_gemini(client, cfg, [part, region_prompt], list[str])
-                        for t in parse_ocr_response_texts(r_txt):
-                            cleaned_t = strip_sfx_prefix(t) if not cfg.include_sfx else t
-                            if cleaned_t:
-                                new_items.append({"text": cleaned_t, "box_2d": list(box)})
+                    new_items = ocr_regions(
+                        img_path,
+                        regions,
+                        cfg,
+                        lambda contents, schema: self.call_gemini(client, cfg, contents, schema),
+                    )
                 finally:
                     if hasattr(client, "close"):
                         client.close()

@@ -308,7 +308,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
         self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "ocr_service.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ocr" / "page_ocr.py").read_text(encoding="utf-8")
         self.assertIn("build_plain_ocr_prompt(", src)
         self.assertIn("is_region=False", src)
         self.assertIn("is_region=True", src)
