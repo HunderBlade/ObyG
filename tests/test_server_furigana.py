@@ -63,3 +63,32 @@ class TestServerFuriganaSeparation:
         cp = load_checkpoint(state.active_checkpoint_file)
         first_page_items = next(iter(cp.pages.values()))
         assert first_page_items[0]["text"] == "第《だい》33話《わ》"
+
+    def test_bilingual_export_respects_export_furigana(self, tmp_path: Path):
+        img = _make_dummy_image(tmp_path / "001.png")
+        state = ServerAppState(config_file=tmp_path / "cfg.json", checkpoints_dir=tmp_path / "cps")
+        state.load_paths([str(img)])
+
+        cleaned = state._take_furigana(
+            0,
+            [{"id": 1, "text": "第《だい》33話《わ》", "vi_text": "Chương 33"}],
+        )
+        state.ocr_results[0] = cleaned
+        state.original_ocr_results[0] = list(cleaned)
+
+        base_dest = tmp_path / "ch33.txt"
+        state.update_config({"bilingual_export_mode": "all", "export_furigana": False})
+        plain_paths = [Path(p) for p in state.export_chapter(str(base_dest))["paths"]]
+        jap_plain = next(p for p in plain_paths if p.name.endswith("_jap.txt"))
+        bi_plain = next(p for p in plain_paths if p.name.endswith("_bilingual.txt"))
+        assert "《" not in jap_plain.read_text(encoding="utf-8")
+        assert "《" not in bi_plain.read_text(encoding="utf-8")
+        assert "第33話" in jap_plain.read_text(encoding="utf-8")
+        assert "第33話" in bi_plain.read_text(encoding="utf-8")
+
+        state.update_config({"export_furigana": True})
+        ruby_paths = [Path(p) for p in state.export_chapter(str(base_dest))["paths"]]
+        jap_ruby = next(p for p in ruby_paths if p.name.endswith("_jap.txt"))
+        bi_ruby = next(p for p in ruby_paths if p.name.endswith("_bilingual.txt"))
+        assert "第《だい》33話《わ》" in jap_ruby.read_text(encoding="utf-8")
+        assert "第《だい》33話《わ》" in bi_ruby.read_text(encoding="utf-8")

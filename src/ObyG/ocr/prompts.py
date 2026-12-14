@@ -167,9 +167,20 @@ Task: Read the Japanese manga text inside each numbered box (1..N) shown in Imag
 """
 
 
-CROP_OCR_SFX_ADDON = r"""
-- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` and transcribe its exact kana/characters in `text` (without `[SFX]` prefix).
-"""
+UNBOXED_SFX_RESCUE_RULE = (
+    '- UNBOXED SFX RESCUE: if Image 1 contains a clear hand-drawn sound effect / onomatopoeia NOT covered '
+    'by any numbered box `1..N`, insert an item inline in reading order with `"id": 0`, `"text": "<exact SFX>"`, '
+    '"ruby": [], `"is_sfx": true`, and `"box_2d": [ymin, xmin, ymax, xmax]` (0..1000 coordinates). '
+    'Exclude incidental lettering on signs, clothes, or background props.'
+)
+
+
+CROP_OCR_SFX_ADDON = (
+    '\n- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` '
+    'and transcribe its exact kana/characters in `text` (without `[SFX]` prefix).\n'
+    + UNBOXED_SFX_RESCUE_RULE
+    + "\n"
+)
 
 
 CROP_OCR_NO_SFX_ADDON = r"""
@@ -294,7 +305,8 @@ def build_crop_ocr_prompt(
     if include_sfx:
         addon = (
             '\n- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` '
-            'and transcribe its exact text in `text` (without `[SFX]` prefix).'
+            'and transcribe its exact text in `text` (without `[SFX]` prefix).\n'
+            + UNBOXED_SFX_RESCUE_RULE
         )
     else:
         addon = (
@@ -324,7 +336,7 @@ def build_plain_ocr_prompt(
     lang_label, text_rule = _CROP_LANG_LABELS.get(lang, _CROP_LANG_LABELS[SOURCE_LANG_JP])
     flow_desc = "Left-to-Right, Top-to-Bottom" if rdir == READING_DIR_LTR else "Right-to-Left, Top-to-Bottom"
     sfx_rule = (
-        '- Sound effects / onomatopoeia / screams hand-drawn as artwork: prefix each SFX item with "[SFX] " placed inline in reading order.'
+        '- Sound effects / onomatopoeia / screams hand-drawn as artwork: prefix each SFX item with "[SFX] " placed inline in reading order; exclude incidental lettering on signs, clothes, or background props.'
         if include_sfx
         else "- Exclude hand-drawn SFX / onomatopoeia artwork."
     )
@@ -409,6 +421,7 @@ def __getattr__(name: str) -> Any:
             text: str
             ruby: list[RubyPair] = []
             is_sfx: bool = False
+            box_2d: list[int] | None = None
 
         safety_settings = [
             types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),

@@ -15,6 +15,7 @@ interface UseGlobalShortcutsOptions {
   onCloseModal: () => void;
   onClearMultiSelect?: () => void;
   onOpenPagePicker: () => void;
+  onOpenHelp?: () => void;
   onGoToPage: (idx: number) => Promise<void>;
   onSetEditPage: (page: EditPagePayload | null) => void;
   onSetSelectedRowIndex: (index: number) => void;
@@ -29,6 +30,7 @@ export function useGlobalShortcuts({
   onCloseModal,
   onClearMultiSelect,
   onOpenPagePicker,
+  onOpenHelp,
   onGoToPage,
   onSetEditPage,
   onSetSelectedRowIndex,
@@ -55,6 +57,13 @@ export function useGlobalShortcuts({
 
   useEffect(() => {
     const onKeyDown = async (e: KeyboardEvent) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        if (!modalOpen) {
+          onOpenHelp?.();
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (modalOpen) {
           e.preventDefault();
@@ -72,7 +81,7 @@ export function useGlobalShortcuts({
           e.preventDefault();
           onOpenPagePicker();
         }
-      } else if (snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
+      } else if (!modalOpen && snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
         const k = e.key.toLowerCase();
         if (k === "s" && !e.shiftKey) {
           e.preventDefault();
@@ -121,6 +130,7 @@ export function useGlobalShortcuts({
     onCloseModal,
     onClearMultiSelect,
     onOpenPagePicker,
+    onOpenHelp,
     onGoToPage,
     onSetEditPage,
     onSetSelectedRowIndex,

@@ -10,9 +10,11 @@ import type {
 import { EditPanel } from "./features/editor/EditPanel";
 import { ImageViewer } from "./features/editor/ImageViewer";
 import { HeaderBar } from "./features/layout/HeaderBar";
+import { useConfirm } from "./features/layout/ConfirmDialog";
 import { SplitPane } from "./features/layout/SplitPane";
 import { ApiKeysModal } from "./features/modals/ApiKeysModal";
 import { ExportSettingsModal } from "./features/modals/ExportSettingsModal";
+import { HelpModal } from "./features/modals/HelpModal";
 import { PagePickerModal } from "./features/modals/PagePickerModal";
 import { SavedChaptersModal } from "./features/modals/SavedChaptersModal";
 import { TranslateModal } from "./features/modals/TranslateModal";
@@ -31,10 +33,11 @@ import {
   playNotificationSound,
   setSoundEnabled as persistSoundEnabled,
 } from "./lib/sound";
+import { DROP_CONFIRM_EVENT, hasDraggedFiles, setLeftDropActive } from "./lib/dropzone";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.2", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.3", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -49,9 +52,11 @@ type ActiveModal =
   | { kind: "api_keys" }
   | { kind: "translate" }
   | { kind: "export_settings" }
+  | { kind: "help" }
   | { kind: "update" };
 
 export default function App() {
+  const confirm = useConfirm();
   const [editPage, setEditPage] = useState<EditPagePayload | null>(null);
   const [selectedRowIndex, setSelectedRowIndex] = useState(0);
   const [selectedRowIndices, setSelectedRowIndices] = useState<number[]>([0]);
@@ -97,6 +102,56 @@ export default function App() {
       loadEditPage,
       onEditSyncChange: setEditSync,
     });
+
+  useEffect(() => {
+    const isInLeftDropzone = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-obyg-dropzone="left"]'));
+
+    const onWindowDragOver = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      if (!isInLeftDropzone(e.target)) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+        setLeftDropActive(false);
+      }
+    };
+
+    const onWindowDrop = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      if (!isInLeftDropzone(e.target)) {
+        e.preventDefault();
+        setLeftDropActive(false);
+      }
+    };
+
+    const onDropConfirm = (e: Event) => {
+      const detail = (e as CustomEvent<{ paths?: string[] }>).detail;
+      const paths = detail?.paths;
+      if (!paths?.length) return;
+      void confirm({
+        title: "Thay thế chương đang chỉnh sửa?",
+        message: "Bạn đang ở Edit Mode. Mở tệp hoặc thư mục vừa thả sẽ thay thế chương hiện tại.",
+        confirmText: "Mở và thay thế",
+        cancelText: "Hủy",
+        variant: "danger",
+      }).then(async (ok) => {
+        if (!ok) return;
+        const snap = await api.loadFiles(paths);
+        setSnapshot(snap);
+        setEditSync("clean");
+        if (snap.is_edit_mode) void loadEditPage(snap.current_img_index);
+      });
+    };
+
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("drop", onWindowDrop);
+    window.addEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("drop", onWindowDrop);
+      window.removeEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
+    };
+  }, [confirm, loadEditPage, setSnapshot]);
 
   const handleSelectRow = useCallback(
     (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => {
@@ -184,6 +239,7 @@ export default function App() {
 
   const handleCloseModal = useCallback(() => setActiveModal({ kind: "none" }), []);
   const handleOpenPagePicker = useCallback(() => setActiveModal({ kind: "page_picker" }), []);
+  const handleOpenHelp = useCallback(() => setActiveModal({ kind: "help" }), []);
 
   useGlobalShortcuts({
     snapshot,
@@ -193,6 +249,7 @@ export default function App() {
     onCloseModal: handleCloseModal,
     onClearMultiSelect: handleClearMultiSelect,
     onOpenPagePicker: handleOpenPagePicker,
+    onOpenHelp: handleOpenHelp,
     onGoToPage: handleGoToPage,
     onSetEditPage: setEditPage,
     onSetSelectedRowIndex: syncSingleSelection,
@@ -282,6 +339,8 @@ export default function App() {
         isCheckingUpdate={
           updateState?.status === "checking" || updateState?.status === "downloading"
         }
+        appVersion={updateState?.local_build.version ?? DEFAULT_UPDATE_STATE.local_build.version}
+        buildSha={updateState?.local_build.build_sha ?? DEFAULT_UPDATE_STATE.local_build.build_sha}
         onToggleTheme={() =>
           updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
         }
@@ -294,6 +353,7 @@ export default function App() {
           }
         }}
         onOpenSavedChapters={() => setActiveModal({ kind: "saved_chapters" })}
+        onOpenHelp={handleOpenHelp}
         onOpenUpdate={() => {
           setActiveModal({ kind: "update" });
           if (
@@ -340,6 +400,15 @@ export default function App() {
                 throw err;
               }
             }}
+            onAttachImageFolder={async () => {
+              const folders = await window.pywebview?.api?.pick_folder();
+              if (!folders?.length) return;
+              const snap = await api.attachImageFolder(folders[0]);
+              setSnapshot(snap);
+              if (snap.is_edit_mode) {
+                void loadEditPage(snap.current_img_index);
+              }
+            }}
           />
         }
         right={
@@ -353,13 +422,14 @@ export default function App() {
               canUndo={Boolean(editPage?.can_undo)}
               canRedo={Boolean(editPage?.can_redo)}
               isBusy={isBusy}
+              canReocr={snapshot.files[snapshot.current_img_index]?.has_image !== false}
               hasAnyTranslation={snapshot.has_any_translation}
               translationEnabled={snapshot.translation_policy?.enabled ?? true}
               sourceLanguage={snapshot.config.source_language ?? "jp"}
               fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               showViInToggle={showViInToggle}
-              rubyVisible={Boolean(snapshot.config.export_furigana ?? rubyVisible)}
+              rubyVisible={rubyVisible}
               editSync={editSync}
               onEditSyncChange={setEditSync}
               flushRef={flushEditRef}
@@ -404,11 +474,7 @@ export default function App() {
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               isTranslating={snapshot.is_translating}
               onCancelTranslate={() => void api.cancelTranslation()}
-              onToggleRuby={() => {
-                const next = !Boolean(snapshot.config.export_furigana ?? rubyVisible);
-                setRubyVisible(next);
-                void updateConfig({ export_furigana: next });
-              }}
+              onToggleRuby={() => setRubyVisible((v) => !v)}
               onChangeFontPx={(px) => updateConfig({ editor_font_px: px })}
               onChangeViewMode={(mode) => updateConfig({ translation_view_mode: mode })}
               onToggleLanguage={() => setShowViInToggle((v) => !v)}
@@ -461,6 +527,10 @@ export default function App() {
       {activeModal.kind === "saved_chapters" && (
         <SavedChaptersModal
           open
+          storageMode={snapshot.config.checkpoint_storage_mode ?? "app"}
+          onChangeStorageMode={(mode) => {
+            void updateConfig({ checkpoint_storage_mode: mode });
+          }}
           onClose={() => setActiveModal({ kind: "none" })}
           onOpenedSnapshot={(snap) => {
             setSnapshot(snap);
@@ -517,6 +587,10 @@ export default function App() {
           onClose={() => setActiveModal({ kind: "none" })}
           onSave={updateConfig}
         />
+      )}
+
+      {activeModal.kind === "help" && (
+        <HelpModal open onClose={() => setActiveModal({ kind: "none" })} />
       )}
 
       {activeModal.kind === "update" && (

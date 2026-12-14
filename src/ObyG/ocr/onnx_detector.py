@@ -27,6 +27,8 @@ YOLO_INPUT_SIZE = 1024
 
 DEFAULT_RTDETR_CONF = 0.40
 DEFAULT_YOLO_CONF = 0.35
+SFX_RTDETR_FREE_CONF = 0.22
+SFX_YOLO_CONF = 0.22
 DEFAULT_NMS_IOU = 0.45
 
 WEBTOON_ASPECT_THRESHOLD = 2.5
@@ -187,22 +189,25 @@ def postprocess_rtdetr(
     boxes: np.ndarray,
     scores: np.ndarray,
     conf_threshold: float = DEFAULT_RTDETR_CONF,
+    free_text_conf_threshold: float | None = None,
 ) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox]]:
     """Split ogkalu RT-DETR outputs into bubbles (class 0) and text boxes (class 1=text_bubble, 2=text_free)."""
     lbl = labels[0] if labels.ndim == 2 else labels
     bxs = boxes[0] if boxes.ndim == 3 else boxes
     scs = scores[0] if scores.ndim == 2 else scores
 
+    free_thresh = conf_threshold if free_text_conf_threshold is None else float(free_text_conf_threshold)
     bubbles: list[tuple[float, float, float, float, float]] = []
     texts: list[DetectedBox] = []
     for label_id, box, score in zip(lbl, bxs, scs):
         conf = float(score)
-        if conf < conf_threshold:
+        cls_id = int(label_id)
+        min_conf = free_thresh if cls_id == 2 else conf_threshold
+        if conf < min_conf:
             continue
         x1, y1, x2, y2 = (float(v) for v in box)
         if x2 <= x1 or y2 <= y1:
             continue
-        cls_id = int(label_id)
         if cls_id == 0:
             bubbles.append((x1, y1, x2, y2, conf))
         elif cls_id == 1:
@@ -403,7 +408,11 @@ def sort_boxes_reading_order(
     return ordered
 
 
-def _run_rtdetr(rgb_image: Image.Image) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox]]:
+def _run_rtdetr(
+    rgb_image: Image.Image,
+    *,
+    free_text_conf: float | None = None,
+) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox]]:
     session = _get_session(RTDETR_REPO_ID, RTDETR_FILENAME)
     orig_w, orig_h = rgb_image.size
     resized = rgb_image.resize((RTDETR_INPUT_SIZE, RTDETR_INPUT_SIZE), Image.Resampling.BILINEAR)
@@ -419,35 +428,51 @@ def _run_rtdetr(rgb_image: Image.Image) -> tuple[list[tuple[float, float, float,
     outputs = session.run(None, feed)
     # RT-DETR outputs: labels [1, 300], boxes [1, 300, 4], scores [1, 300]
     labels, boxes, scores = outputs[0], outputs[1], outputs[2]
-    return postprocess_rtdetr(labels, boxes, scores)
+    return postprocess_rtdetr(labels, boxes, scores, free_text_conf_threshold=free_text_conf)
 
 
-def _run_yolo11(rgb_image: Image.Image) -> list[DetectedBox]:
+def _run_yolo11(
+    rgb_image: Image.Image,
+    *,
+    conf_threshold: float = DEFAULT_YOLO_CONF,
+) -> list[DetectedBox]:
     session = _get_session(YOLO_REPO_ID, YOLO_FILENAME)
     tensor, ratio, pad = letterbox_image(rgb_image, target_size=YOLO_INPUT_SIZE)
     input_name = session.get_inputs()[0].name
     output = session.run(None, {input_name: tensor})[0]
-    return postprocess_yolo11(output, ratio, pad, rgb_image.size)
+    return postprocess_yolo11(output, ratio, pad, rgb_image.size, conf_threshold=conf_threshold)
 
 
 def detect_page_boxes(
     rgb_image: Image.Image,
     reading_direction: str = "rtl",
+    *,
+    include_sfx: bool = False,
 ) -> list[DetectedBox]:
     """Detect text regions using both ONNX models (with Webtoon tiling when tall), merge, and sort."""
+    def _infer_rtdetr(img: Image.Image):
+        if include_sfx:
+            return _run_rtdetr(img, free_text_conf=SFX_RTDETR_FREE_CONF)
+        return _run_rtdetr(img)
+
+    def _infer_yolo(img: Image.Image):
+        if include_sfx:
+            return _run_yolo11(img, conf_threshold=SFX_YOLO_CONF)
+        return _run_yolo11(img)
+
     page_w, page_h = rgb_image.size
     slices = compute_webtoon_tile_slices(page_w, page_h)
     if len(slices) <= 1:
-        bubbles, rtdetr_texts = _run_rtdetr(rgb_image)
-        yolo_texts = _run_yolo11(rgb_image)
+        bubbles, rtdetr_texts = _infer_rtdetr(rgb_image)
+        yolo_texts = _infer_yolo(rgb_image)
     else:
         bubbles = []
         rtdetr_texts = []
         yolo_texts = []
         for y1, y2 in slices:
             tile = rgb_image.crop((0, y1, page_w, y2))
-            t_bubbles, t_rtdetr = _run_rtdetr(tile)
-            t_yolo = _run_yolo11(tile)
+            t_bubbles, t_rtdetr = _infer_rtdetr(tile)
+            t_yolo = _infer_yolo(tile)
             offset = float(y1)
             for bx1, by1, bx2, by2, conf in t_bubbles:
                 bubbles.append((bx1, by1 + offset, bx2, by2 + offset, conf))

@@ -133,7 +133,7 @@ flowchart LR
 |---|---|---|---|
 | `src/ObyG/__main__.py` | `main()` | Điểm vào CLI/executable gọi `ObyG.desktop:main()`. | Ổn định |
 | `src/ObyG/desktop.py` | `JsBridge`, `main()`, `_on_closing()`, `_on_drop()` | Khởi tạo `ServerAppState`, `ObyGLocalServer`, cửa sổ `pywebview` (`1360x860`, tối thiểu `1020x660`), đăng ký kéo-thả tệp, native file dialogs và close guard (`confirm_close()`). | Ổn định |
-| `src/ObyG/build_info.py` | `APP_VERSION`, `BUILD_SHA`, `BUILT_AT`, `GITHUB_REPO`, `RELEASE_TAG`, `ASSET_NAME`, `MANIFEST_NAME` | Lưu metadata bản dựng mặc định (`0.5.2`, `"dev"`); được ghi đè khi chạy release workflow trên CI. | Ổn định |
+| `src/ObyG/build_info.py` | `APP_VERSION`, `BUILD_SHA`, `BUILT_AT`, `GITHUB_REPO`, `RELEASE_TAG`, `ASSET_NAME`, `MANIFEST_NAME` | Lưu metadata bản dựng mặc định (`0.5.3`, `"dev"`); được ghi đè khi chạy release workflow trên CI. | Ổn định |
 
 ### 4.2 Local HTTP/SSE Bridge (`src/ObyG/server/`)
 
@@ -199,7 +199,7 @@ flowchart LR
 | Đường dẫn | Thành phần chính | Trách nhiệm | Trạng thái |
 |---|---|---|---|
 | `packaging/ObyG.spec` | `Analysis`, `EXE`, `COLLECT` | Cấu hình PyInstaller `--onedir` nhúng `desktop/dist` xuất `dist/ObyG/ObyG.exe`. | Đã đồng bộ |
-| `packaging/ObyG.iss` | Inno Setup 6 script | Đóng gói `dist/ObyG/*` thành `dist/ObyG-Setup.exe` (`MyAppVersion` `0.5.2`). | Đã đồng bộ |
+| `packaging/ObyG.iss` | Inno Setup 6 script | Đóng gói `dist/ObyG/*` thành `dist/ObyG-Setup.exe` (`MyAppVersion` `0.5.3`). | Đã đồng bộ |
 | `.github/workflows/ci.yml` | Jobs `test` & `frontend` | Chạy `pytest`, `tsc --noEmit`, `vitest`, và `vite build` trên mọi push/PR. | Đã đồng bộ |
 | `.github/workflows/release-latest.yml` | Job `build-and-release` | Build React SPA, chạy `pytest`, stamp `build_info.py`, build PyInstaller + Inno Setup, tạo `update_manifest.json` và đẩy release `latest`. | Đã đồng bộ |
 

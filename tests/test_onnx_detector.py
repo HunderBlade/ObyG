@@ -226,3 +226,64 @@ def test_models_cache_dir_uses_writable_data_dir_when_frozen() -> None:
 
     with patch.dict(os.environ, {"OBYG_MODELS_DIR": r"D:\onnx_cache"}, clear=False):
         assert _models_cache_dir(is_frozen=True) == Path(r"D:\onnx_cache")
+
+
+def test_postprocess_rtdetr_lowers_free_text_threshold_when_configured() -> None:
+    from ObyG.ocr.onnx_detector import SFX_RTDETR_FREE_CONF, postprocess_rtdetr
+
+    labels = np.array([[0, 1, 2, 2]])
+    boxes = np.array([
+        [
+            [10.0, 10.0, 200.0, 200.0],  # bubble score 0.25 -> skipped (<0.40)
+            [20.0, 20.0, 100.0, 100.0],  # text_bubble score 0.25 -> skipped (<0.40)
+            [300.0, 20.0, 420.0, 120.0],  # text_free score 0.25 -> kept when free_text_conf=0.22
+            [300.0, 150.0, 420.0, 220.0],  # text_free score 0.15 -> skipped (<0.22)
+        ]
+    ])
+    scores = np.array([[0.25, 0.25, 0.25, 0.15]])
+
+    bubbles_default, texts_default = postprocess_rtdetr(labels, boxes, scores)
+    assert bubbles_default == []
+    assert texts_default == []
+
+    bubbles_sfx, texts_sfx = postprocess_rtdetr(
+        labels,
+        boxes,
+        scores,
+        free_text_conf_threshold=SFX_RTDETR_FREE_CONF,
+    )
+    assert bubbles_sfx == []
+    assert len(texts_sfx) == 1
+    assert texts_sfx[0].kind == "text_free"
+    assert texts_sfx[0].score == 0.25
+
+
+def test_detect_page_boxes_passes_lower_thresholds_only_when_include_sfx() -> None:
+    from unittest.mock import patch
+    from PIL import Image
+    from ObyG.ocr.onnx_detector import SFX_RTDETR_FREE_CONF, SFX_YOLO_CONF
+
+    img = Image.new("RGB", (400, 600), "white")
+    seen_rtdetr_kwargs: list[dict[str, object]] = []
+    seen_yolo_kwargs: list[dict[str, object]] = []
+
+    def fake_rtdetr(_img: Image.Image, **kwargs: object):
+        seen_rtdetr_kwargs.append(dict(kwargs))
+        return [], []
+
+    def fake_yolo(_img: Image.Image, **kwargs: object):
+        seen_yolo_kwargs.append(dict(kwargs))
+        return []
+
+    with (
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo),
+    ):
+        detect_page_boxes(img, include_sfx=False)
+        detect_page_boxes(img, include_sfx=True)
+
+    assert len(seen_rtdetr_kwargs) == 2
+    assert seen_rtdetr_kwargs[0].get("free_text_conf") is None
+    assert seen_rtdetr_kwargs[1].get("free_text_conf") == SFX_RTDETR_FREE_CONF
+    assert seen_yolo_kwargs[0].get("conf_threshold") != SFX_YOLO_CONF
+    assert seen_yolo_kwargs[1].get("conf_threshold") == SFX_YOLO_CONF

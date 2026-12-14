@@ -11,9 +11,12 @@ interface Props {
   disabled: boolean;
   hasUpdateAvailable: boolean;
   isCheckingUpdate: boolean;
+  appVersion: string;
+  buildSha?: string;
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onOpenSavedChapters: () => void;
+  onOpenHelp: () => void;
   onOpenUpdate: () => void;
 }
 
@@ -27,9 +30,12 @@ export function HeaderBar({
   disabled,
   hasUpdateAvailable,
   isCheckingUpdate,
+  appVersion,
+  buildSha,
   onToggleTheme,
   onToggleSound,
   onOpenSavedChapters,
+  onOpenHelp,
   onOpenUpdate,
 }: Props) {
   const isConnected = connState === "connected";
@@ -46,20 +52,35 @@ export function HeaderBar({
     : connState === "reconnecting" || connState === "bootstrapping"
     ? "var(--warning)"
     : "var(--danger)";
+  const cleanVersion = (appVersion || "").replace(/^v/i, "").trim() || "0.5.3";
+  const shortSha = (buildSha || "").trim().slice(0, 7) || "dev";
   return (
     <header
       className="h-12 shrink-0 px-4 flex items-center justify-between border-b"
       style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <div
-          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-sm shrink-0"
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-        >
-          O
-        </div>
+        <img
+          src="/icon.png"
+          alt="ObyG"
+          className="w-7 h-7 rounded-lg object-cover shrink-0"
+        />
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-semibold text-sm tracking-tight">ObyG</span>
+          <button
+            type="button"
+            onClick={onOpenUpdate}
+            disabled={!isConnected}
+            title={`Phiên bản v${cleanVersion} (${shortSha}) — bấm để kiểm tra cập nhật`}
+            className="text-[11px] font-mono font-medium px-1.5 py-0.5 rounded-md border transition-colors cursor-pointer disabled:cursor-default disabled:opacity-75 hover:opacity-90"
+            style={{
+              background: "var(--bg-input)",
+              borderColor: "var(--border)",
+              color: "var(--text-muted)",
+            }}
+          >
+            v{cleanVersion}
+          </button>
           <span
             className="text-[11px] font-medium px-2 py-0.5 rounded-full"
             style={{
@@ -135,6 +156,21 @@ export function HeaderBar({
 
         <button
           type="button"
+          onClick={onOpenHelp}
+          title="Hướng dẫn sử dụng (F1)"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
+          style={{
+            background: "var(--bg-input)",
+            borderColor: "var(--border)",
+            color: "var(--text-main)",
+          }}
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Hướng dẫn</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleSound}
           title={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
           aria-label={soundEnabled ? "Tắt âm thanh thông báo" : "Bật âm thanh thông báo"}
@@ -161,10 +197,6 @@ export function HeaderBar({
         >
           {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
-
-        <span className="sr-only">
-          <BookOpen className="w-4 h-4" />
-        </span>
       </div>
     </header>
   );

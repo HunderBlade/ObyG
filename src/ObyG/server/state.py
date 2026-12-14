@@ -32,10 +32,19 @@ from ObyG.server.ocr_service import OcrService
 from ObyG.server.translation_service import TranslationService
 from ObyG.server.update_service import UpdateService
 from ObyG.translation.policy import resolve_translation_policy
-from ObyG.workspace.checkpoints import build_checkpoint_path, load_checkpoint_summary
+from ObyG.workspace.checkpoints import (
+    build_checkpoint_path,
+    build_folder_checkpoint_path,
+    load_checkpoint_summary,
+    register_external_checkpoint,
+    resolve_chapter_checkpoint,
+    unregister_external_checkpoint,
+)
 from ObyG.workspace.config import (
     CHECKPOINTS_DIR,
+    CHECKPOINT_STORAGE_OCR_FOLDER,
     CONFIG_FILE,
+    FOLDER_CHECKPOINT_FILENAME,
     MAX_LOG_LINES,
     THINKING_OPTIONS,
     AppConfig,
@@ -61,10 +70,12 @@ class ServerAppState:
         self._lock = threading.RLock()
         self._config_file = Path(config_file)
         self._checkpoints_dir = Path(checkpoints_dir)
+        self._external_registry_file = self._checkpoints_dir.parent / "external_checkpoints.json"
         self._config: AppConfig = load_config(self._config_file)
 
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
         self.image_files: list[Path] = []
+        self.has_page_images: list[bool] = []
         self.current_img_index: int = 0
         self.media_revision: int = 0
         self.ocr_results: dict[int, list[dict[str, Any]]] = {}
@@ -77,6 +88,8 @@ class ServerAppState:
         self.saved_output_path: Path | None = None
         self.saved_export_paths: list[str] = []
         self.active_checkpoint_file: Path | None = None
+        self.active_backup_checkpoint_file: Path | None = None
+        self.active_work_dir: Path | None = None
         self._pending_chapter_name: str | None = None
 
         self._workspace = WorkspaceMachine()
@@ -229,6 +242,7 @@ class ServerAppState:
             "export_pair_separator": cfg.export_pair_separator,
             "export_include_line_numbers": bool(cfg.export_include_line_numbers),
             "check_update": bool(cfg.check_update),
+            "checkpoint_storage_mode": cfg.checkpoint_storage_mode,
             "theme": cfg.theme,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
@@ -253,12 +267,32 @@ class ServerAppState:
             for m in self.model_options.values()
         ]
 
+    def _compute_storage_paths(self, chapter_dir: Path) -> tuple[Path, Path | None]:
+        if self._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
+            return (
+                build_folder_checkpoint_path(chapter_dir),
+                build_checkpoint_path(self._checkpoints_dir, chapter_dir),
+            )
+        return (build_checkpoint_path(self._checkpoints_dir, chapter_dir), None)
+
+    def _resolve_existing_checkpoint(self, chapter_dir: Path) -> tuple[Path | None, Path | None]:
+        return resolve_chapter_checkpoint(self._checkpoints_dir, chapter_dir)
+
+    def _register_external_checkpoint(self, cp_file: Path) -> None:
+        try:
+            if not cp_file.resolve().is_relative_to(self._checkpoints_dir.resolve()):
+                register_external_checkpoint(self._external_registry_file, cp_file)
+        except OSError:
+            pass
+
+    def _unregister_external_checkpoint(self, cp_file: Path) -> None:
+        unregister_external_checkpoint(self._external_registry_file, cp_file)
+
     def _can_reopen_checkpoint(self) -> bool:
-        if not self.image_files:
+        if not self.image_files or not any(self.has_page_images):
             return False
-        cp_file = build_checkpoint_path(self._checkpoints_dir, common_image_root(self.image_files))
-        summary = load_checkpoint_summary(cp_file)
-        return summary is not None and summary.page_count > 0
+        primary, _ = self._resolve_existing_checkpoint(common_image_root(self.image_files))
+        return primary is not None
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -275,9 +309,15 @@ class ServerAppState:
                 "config": self._serialize_config(),
                 "models": self._serialize_models(),
                 "files": [
-                    {"index": i, "name": p.name, "path": str(p)}
+                    {
+                        "index": i,
+                        "name": p.name,
+                        "path": str(p),
+                        "has_image": self.has_page_images[i] if i < len(self.has_page_images) else True,
+                    }
                     for i, p in enumerate(self.image_files)
                 ],
+                "is_text_only": bool(self.image_files) and not any(self.has_page_images),
                 "current_img_index": self.current_img_index,
                 "media_revision": self.media_revision,
                 "phase": self._workspace.phase.value,
@@ -368,12 +408,36 @@ class ServerAppState:
     # Files, Images & Thumbnails
     # ------------------------------------------------------------------
     def load_paths(self, paths: list[str]) -> dict[str, Any]:
+        if len(paths) == 1:
+            single = Path(paths[0])
+            if single.is_file():
+                suf = single.suffix.lower()
+                if suf == ".json":
+                    return self.open_checkpoint(str(single))
+                if suf == ".txt":
+                    return self.reopen_exported_txt(str(single))
+
         extracted = collect_image_files(paths)
+        if not extracted and len(paths) == 1 and Path(paths[0]).is_dir():
+            folder = Path(paths[0])
+            preferred_cp = folder / FOLDER_CHECKPOINT_FILENAME
+            if load_checkpoint_summary(preferred_cp) is not None:
+                return self.open_checkpoint(str(preferred_cp))
+            for cand_json in sorted(folder.glob("*.json")):
+                if load_checkpoint_summary(cand_json) is not None:
+                    return self.open_checkpoint(str(cand_json))
+            for cand_txt in sorted(folder.glob("*.txt")):
+                try:
+                    return self.reopen_exported_txt(str(cand_txt))
+                except ValueError:
+                    continue
+
         if not extracted:
             raise ValueError("Không tìm thấy ảnh hợp lệ trong đường dẫn đã chọn.")
         with self._lock:
             self._workspace.on_files_loaded(True)
             self.image_files = extracted
+            self.has_page_images = [True] * len(extracted)
             self.current_img_index = 0
             self.ocr_results.clear()
             self.original_ocr_results.clear()
@@ -384,6 +448,8 @@ class ServerAppState:
             self.saved_output_path = None
             self.saved_export_paths.clear()
             self.active_checkpoint_file = None
+            self.active_backup_checkpoint_file = None
+            self.active_work_dir = common_image_root(extracted)
             self._pending_chapter_name = None
             self._last_translation_settings.clear()
             self._job_meta = JobSnapshot(kind=JobKind.IDLE)
@@ -554,6 +620,9 @@ class ServerAppState:
 
     def delete_checkpoint(self, checkpoint_path: str) -> bool:
         return self._edit.delete_checkpoint(checkpoint_path)
+
+    def attach_image_folder(self, folder_path: str) -> dict[str, Any]:
+        return self._edit.attach_image_folder(folder_path)
 
     def clear_all_checkpoints(self) -> int:
         return self._edit.clear_all_checkpoints()

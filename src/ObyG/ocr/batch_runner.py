@@ -11,7 +11,11 @@ import time
 from typing import Any, Callable
 
 from ObyG.infra.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, classify_api_error
-from ObyG.workspace.checkpoints import clear_checkpoint, save_checkpoint
+from ObyG.workspace.checkpoints import (
+    clear_checkpoint,
+    save_checkpoint,
+    save_checkpoint_with_backup,
+)
 from ObyG.workspace.config import (
     DEFAULT_MAX_RETRY_DELAY_SEC,
     DEFAULT_MODEL,
@@ -151,6 +155,7 @@ class OcrBatchRunner:
         on_key_disabled: Callable[[str, str, str | None], None] | None = None,
         checkpoint_source_dir: str | Path | None = None,
         checkpoint_chapter_name: str | None = None,
+        backup_checkpoint_file: Path | None = None,
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -167,6 +172,9 @@ class OcrBatchRunner:
         self._on_complete = on_complete
         self._on_fatal_error = on_fatal_error
         self._checkpoint_file = Path(checkpoint_file) if checkpoint_file is not None else None
+        self._backup_checkpoint_file = (
+            Path(backup_checkpoint_file) if backup_checkpoint_file is not None else None
+        )
         self._checkpoint_source_dir = checkpoint_source_dir
         self._checkpoint_chapter_name = checkpoint_chapter_name
         self._initial_completed_pages = dict(initial_completed_pages or {})
@@ -705,12 +713,22 @@ class OcrBatchRunner:
                                     save_kwargs["source_dir"] = self._checkpoint_source_dir
                                 if self._checkpoint_chapter_name is not None:
                                     save_kwargs["chapter_name"] = self._checkpoint_chapter_name
-                                if save_checkpoint(
-                                    self._checkpoint_file,
-                                    cp_pages,
-                                    on_error=self._log_checkpoint_error,
-                                    **save_kwargs,
-                                ):
+                                if self._backup_checkpoint_file is not None:
+                                    save_kwargs["backup_file"] = self._backup_checkpoint_file
+                                    saved_ok = save_checkpoint_with_backup(
+                                        self._checkpoint_file,
+                                        cp_pages,
+                                        on_error=self._log_checkpoint_error,
+                                        **save_kwargs,
+                                    )
+                                else:
+                                    saved_ok = save_checkpoint(
+                                        self._checkpoint_file,
+                                        cp_pages,
+                                        on_error=self._log_checkpoint_error,
+                                        **save_kwargs,
+                                    )
+                                if saved_ok:
                                     self._cp_written_seq = cp_seq
                     finally:
                         with self._checkpoint_done:

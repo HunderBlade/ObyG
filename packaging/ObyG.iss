@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.2"
+  #define MyAppVersion "0.5.3"
 #endif
 
 [Setup]
@@ -19,6 +19,7 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir=..\dist
 OutputBaseFilename=ObyG-Setup
+SetupIconFile=icon.ico
 CloseApplications=force
 CloseApplicationsFilter=*.exe
 RestartApplications=no

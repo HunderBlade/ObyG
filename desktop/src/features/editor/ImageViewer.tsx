@@ -5,6 +5,7 @@ import {
   Crop,
   Eye,
   EyeOff,
+  FolderOpen,
   Grid3X3,
   Maximize2,
   X,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { imageUrl } from "../../api/api";
 import type { BilingualLineItem, ImageFileEntry } from "../../api/types";
+import { DROP_END_EVENT, hasDraggedFiles, setLeftDropActive } from "../../lib/dropzone";
 import {
   buildImageCacheKey,
   computeFitZoom,
@@ -38,6 +40,7 @@ interface Props {
   onGoToPage: (index: number) => void;
   onOpenPagePicker: () => void;
   onConfirmCropRegions: (regions: number[][]) => void;
+  onAttachImageFolder?: () => void;
 }
 
 export function ImageViewer({
@@ -56,6 +59,7 @@ export function ImageViewer({
   onGoToPage,
   onOpenPagePicker,
   onConfirmCropRegions,
+  onAttachImageFolder,
 }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -69,6 +73,18 @@ export function ImageViewer({
     | { mode: "crop"; pending: number[][]; draft: { x1: number; y1: number; x2: number; y2: number } | null };
 
   const [tool, setTool] = useState<ViewerTool>({ mode: "pan", dragging: null });
+  const [isDragOver, setIsDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    const resetDrop = () => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      setLeftDropActive(false);
+    };
+    window.addEventListener(DROP_END_EVENT, resetDrop);
+    return () => window.removeEventListener(DROP_END_EVENT, resetDrop);
+  }, []);
 
   const cropMode = tool.mode === "crop";
   const panning = tool.mode === "pan" ? tool.dragging : null;
@@ -207,9 +223,59 @@ export function ImageViewer({
 
   const hasFiles = files.length > 0;
   const zoomPct = Math.round(zoom * 100);
+  const currentHasImage = hasFiles && files[currentIndex]?.has_image !== false;
+  const isTextOnlyMode = hasFiles && files.every((f) => f.has_image === false);
+  const noImageTitle = "Không có ảnh gốc (chế độ chỉ văn bản)";
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
+    <div
+      data-obyg-dropzone="left"
+      onDragEnter={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setIsDragOver(true);
+        setLeftDropActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = isBusy ? "none" : "copy";
+        setLeftDropActive(true);
+      }}
+      onDragLeave={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) {
+          setIsDragOver(false);
+          setLeftDropActive(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setIsDragOver(false);
+      }}
+      className="flex-1 min-h-0 flex flex-col relative"
+    >
+      {isDragOver && !isBusy && (
+        <div
+          className="absolute inset-2 z-40 rounded-xl border-2 border-dashed flex flex-col items-center justify-center pointer-events-none backdrop-blur-[1px]"
+          style={{
+            borderColor: "var(--accent)",
+            background: "rgba(59, 130, 246, 0.12)",
+            color: "var(--text-main)",
+          }}
+        >
+          <FolderOpen className="w-8 h-8 mb-2" style={{ color: "var(--accent)" }} />
+          <p className="text-sm font-semibold">
+            {isTextOnlyMode
+              ? "Thả thư mục ảnh để gắn vào chương hiện tại"
+              : "Thả ảnh, thư mục, checkpoint (.json) hoặc .txt vào đây"}
+          </p>
+        </div>
+      )}
       {/* Top Viewer Toolbar */}
       <div
         className="h-10 px-2.5 border-b flex items-center justify-between gap-2 shrink-0"
@@ -218,41 +284,41 @@ export function ImageViewer({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            disabled={!hasFiles}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("manual");
               setZoom((z) => Math.max(0.1, z - 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Thu nhỏ"
+            title={currentHasImage ? "Thu nhỏ" : noImageTitle}
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
           <span className="text-xs font-medium w-11 text-center">{zoomPct}%</span>
           <button
             type="button"
-            disabled={!hasFiles}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("manual");
               setZoom((z) => Math.min(5.0, z + 0.15));
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Phóng to"
+            title={currentHasImage ? "Phóng to" : noImageTitle}
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            disabled={!hasFiles}
+            disabled={!currentHasImage}
             onClick={() => {
               setZoomMode("fit");
               fitZoom();
             }}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Vừa khung"
+            title={currentHasImage ? "Vừa khung" : noImageTitle}
           >
             <Maximize2 className="w-3 h-3" /> Fit
           </button>
@@ -261,20 +327,22 @@ export function ImageViewer({
             <>
               <button
                 type="button"
+                disabled={!currentHasImage}
                 onClick={onToggleBoxOverlay}
-                className="ml-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer flex items-center gap-1"
+                className="ml-1 px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer flex items-center gap-1 disabled:opacity-40"
                 style={{
                   borderColor: showBoxOverlay ? "var(--accent)" : "var(--border)",
                   background: showBoxOverlay ? "var(--accent)" : "var(--bg-input)",
                   color: showBoxOverlay ? "var(--on-accent)" : "var(--text-main)",
                 }}
+                title={currentHasImage ? "Hiện/ẩn khung box" : noImageTitle}
               >
                 {showBoxOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                 Box
               </button>
               <button
                 type="button"
-                disabled={!hasFiles || isBusy}
+                disabled={!currentHasImage || isBusy}
                 onClick={() => {
                   setTool((t) =>
                     t.mode === "crop"
@@ -288,6 +356,7 @@ export function ImageViewer({
                   background: cropMode ? "var(--row-selected)" : "var(--bg-input)",
                   color: cropMode ? "var(--accent)" : "var(--text-main)",
                 }}
+                title={currentHasImage ? "Khoanh vùng Re-OCR" : noImageTitle}
               >
                 <Crop className="w-3 h-3" /> Khoanh vùng
               </button>
@@ -345,7 +414,29 @@ export function ImageViewer({
         {!hasFiles ? (
           <div className="text-center px-6" style={{ color: "var(--text-muted)" }}>
             <p className="text-sm font-medium">Kéo thả ảnh hoặc thư mục manga vào đây</p>
-            <p className="text-xs mt-1">Hỗ trợ PNG, JPG, WebP, BMP</p>
+            <p className="text-xs mt-1">Hỗ trợ PNG, JPG, WebP, BMP, checkpoint (.json) và .txt</p>
+          </div>
+        ) : files[currentIndex]?.has_image === false ? (
+          <div className="text-center px-6 space-y-3" style={{ color: "var(--text-muted)" }}>
+            <div>
+              <p className="text-sm font-medium" style={{ color: "var(--text-main)" }}>
+                Chế độ chỉ văn bản (không có ảnh gốc)
+              </p>
+              <p className="text-xs mt-1">
+                Trang hiện tại: <span className="font-mono">{files[currentIndex]?.name}</span>
+              </p>
+            </div>
+            {onAttachImageFolder && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={onAttachImageFolder}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+              >
+                <FolderOpen className="w-3.5 h-3.5" /> Chọn thư mục ảnh...
+              </button>
+            )}
           </div>
         ) : (
           <div

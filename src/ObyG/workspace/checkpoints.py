@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable
 
 from ObyG.workspace.config import (
     CHECKPOINT_VERSION,
+    FOLDER_CHECKPOINT_FILENAME,
     _emit_error,
     normalize_box_2d,
     write_text_atomic,
@@ -47,6 +48,8 @@ class CheckpointSummary:
     has_translation: bool
     exported_paths: tuple[str, ...] = ()
     source_exists: bool = True
+    storage_kind: str = "app"
+    backup_file: Path | None = None
 
 
 def load_checkpoint(
@@ -265,6 +268,45 @@ def save_checkpoint(
         return False
 
 
+def save_checkpoint_with_backup(
+    checkpoint_file: Path,
+    pages: dict[str, list[dict[str, Any]]],
+    on_error: Callable[[str], None] | None = None,
+    *,
+    backup_file: Path | None = None,
+    source_dir: str | Path | None = None,
+    chapter_name: str | None = None,
+    exported_paths: Iterable[str | Path] | None = None,
+    updated_at: str | None = None,
+) -> bool:
+    """Save primary checkpoint and, when configured, an identical-timestamp app backup."""
+    eff_updated_at = (
+        updated_at.strip()
+        if isinstance(updated_at, str) and updated_at.strip()
+        else datetime.now().isoformat(timespec="seconds")
+    )
+    ok = save_checkpoint(
+        checkpoint_file,
+        pages,
+        on_error=on_error,
+        source_dir=source_dir,
+        chapter_name=chapter_name,
+        exported_paths=exported_paths,
+        updated_at=eff_updated_at,
+    )
+    if backup_file is not None and _normalize_match_path(backup_file) != _normalize_match_path(checkpoint_file):
+        save_checkpoint(
+            backup_file,
+            pages,
+            on_error=on_error,
+            source_dir=source_dir,
+            chapter_name=chapter_name,
+            exported_paths=exported_paths,
+            updated_at=eff_updated_at,
+        )
+    return ok
+
+
 def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
     """Fast metadata-only summary reader that skips per-item OCR validation."""
     cp_file = Path(checkpoint_file)
@@ -322,13 +364,16 @@ def rename_checkpoint(
     new_name: str,
     *,
     checkpoints_dir: Path | None = None,
+    backup_file: Path | None = None,
 ) -> CheckpointSummary:
     """Update checkpoint display chapter_name without altering disk folders or updated_at order."""
     cp_file = Path(checkpoint_file)
+    resolved = cp_file.resolve()
+    if resolved.suffix.lower() != ".json":
+        raise ValueError("Đường dẫn checkpoint không hợp lệ.")
     if checkpoints_dir is not None:
         cp_dir = Path(checkpoints_dir).resolve()
-        resolved = cp_file.resolve()
-        if not resolved.is_relative_to(cp_dir) or resolved.suffix.lower() != ".json":
+        if not resolved.is_relative_to(cp_dir):
             raise ValueError("Đường dẫn checkpoint không hợp lệ.")
     if not cp_file.exists():
         raise FileNotFoundError("Không tìm thấy checkpoint.")
@@ -374,25 +419,208 @@ def rename_checkpoint(
     summary = load_checkpoint_summary(cp_file)
     if summary is None:
         raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+    if (
+        backup_file is not None
+        and Path(backup_file).exists()
+        and _normalize_match_path(backup_file) != _normalize_match_path(cp_file)
+    ):
+        try:
+            rename_checkpoint(Path(backup_file), eff_name)
+        except (OSError, ValueError):
+            pass
     return summary
 
 
-def list_saved_checkpoints(checkpoints_dir: Path) -> list[CheckpointSummary]:
-    """List locally saved checkpoints sorted newest-first."""
-    root = Path(checkpoints_dir)
-    if not root.exists():
-        return []
-    entries: list[tuple[float, str, CheckpointSummary]] = []
-    for cp_file in root.glob("*.json"):
-        summary = load_checkpoint_summary(cp_file)
-        if summary is None:
-            continue
+_registry_lock = threading.Lock()
+
+
+def load_external_checkpoint_paths(registry_file: Path) -> list[Path]:
+    """Return deduplicated list of registered external checkpoint paths."""
+    reg = Path(registry_file)
+    with _registry_lock:
+        if not reg.exists():
+            return []
         try:
-            mtime = cp_file.stat().st_mtime
+            raw = json.loads(reg.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[Path] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        p = Path(item.strip())
+        try:
+            p = p.resolve()
         except OSError:
-            mtime = 0.0
-        entries.append((mtime, summary.updated_at, summary))
-    entries.sort(key=lambda row: (row[1], row[0]), reverse=True)
+            pass
+        norm = _normalize_match_path(p)
+        if norm not in seen:
+            seen.add(norm)
+            out.append(p)
+    return out
+
+
+def register_external_checkpoint(registry_file: Path, checkpoint_file: Path) -> None:
+    """Add an external checkpoint path to the persistent registry file."""
+    reg = Path(registry_file)
+    target = Path(checkpoint_file)
+    try:
+        target = target.resolve()
+    except OSError:
+        pass
+    target_norm = _normalize_match_path(target)
+    with _registry_lock:
+        existing: list[str] = []
+        if reg.exists():
+            try:
+                raw = json.loads(reg.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    existing = [str(x).strip() for x in raw if isinstance(x, str) and x.strip()]
+            except (OSError, json.JSONDecodeError):
+                existing = []
+        if any(_normalize_match_path(x) == target_norm for x in existing):
+            return
+        existing.append(str(target))
+        try:
+            write_text_atomic(reg, json.dumps(existing, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+
+
+def unregister_external_checkpoint(registry_file: Path, checkpoint_file: Path) -> None:
+    """Remove an external checkpoint path from the persistent registry file."""
+    reg = Path(registry_file)
+    target_norm = _normalize_match_path(checkpoint_file)
+    with _registry_lock:
+        if not reg.exists():
+            return
+        try:
+            raw = json.loads(reg.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, list):
+            return
+        filtered = [
+            str(x).strip()
+            for x in raw
+            if isinstance(x, str) and x.strip() and _normalize_match_path(x) != target_norm
+        ]
+        try:
+            write_text_atomic(reg, json.dumps(filtered, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+
+
+def _file_sort_key(cp_file: Path, updated_at: str) -> tuple[str, float]:
+    try:
+        mtime = cp_file.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (updated_at, mtime)
+
+
+def is_app_copy_newer(
+    ext_file: Path,
+    ext_updated_at: str,
+    app_file: Path,
+    app_updated_at: str,
+) -> bool:
+    """Return True if the app checkpoint copy is strictly newer than the OCR-folder copy."""
+    ext_key = _file_sort_key(ext_file, ext_updated_at)
+    app_key = _file_sort_key(app_file, app_updated_at)
+    return app_key[0] > ext_key[0] or (
+        app_key[0] == ext_key[0] and (app_key[1] - ext_key[1]) >= 1.0
+    )
+
+
+def list_saved_checkpoints(
+    checkpoints_dir: Path,
+    external_registry_file: Path | None = None,
+) -> list[CheckpointSummary]:
+    """List locally saved checkpoints (app + registered OCR-folder), deduplicated and sorted newest-first."""
+    root = Path(checkpoints_dir)
+    app_by_norm: dict[str, CheckpointSummary] = {}
+    if root.exists():
+        for cp_file in root.glob("*.json"):
+            summary = load_checkpoint_summary(cp_file)
+            if summary is None:
+                continue
+            app_by_norm[_normalize_match_path(cp_file)] = summary
+
+    paired_app_norms: set[str] = set()
+    entries: list[tuple[str, float, CheckpointSummary]] = []
+
+    if external_registry_file is not None:
+        for ext_path in load_external_checkpoint_paths(external_registry_file):
+            ext_summary = load_checkpoint_summary(ext_path)
+            if ext_summary is None:
+                continue
+            candidate_app_norms: list[str] = []
+            for dir_hint in (ext_path.parent, Path(ext_summary.source_dir) if ext_summary.source_dir else None):
+                if dir_hint is not None:
+                    candidate_app_norms.append(
+                        _normalize_match_path(build_checkpoint_path(root, dir_hint))
+                    )
+            paired_app: CheckpointSummary | None = None
+            for cand_norm in candidate_app_norms:
+                if cand_norm in app_by_norm:
+                    paired_app = app_by_norm[cand_norm]
+                    paired_app_norms.add(cand_norm)
+                    break
+
+            if paired_app is not None:
+                app_is_newer = is_app_copy_newer(
+                    ext_summary.checkpoint_file,
+                    ext_summary.updated_at,
+                    paired_app.checkpoint_file,
+                    paired_app.updated_at,
+                )
+                primary_item = paired_app if app_is_newer else ext_summary
+                secondary_file = (
+                    ext_summary.checkpoint_file.resolve()
+                    if app_is_newer
+                    else paired_app.checkpoint_file.resolve()
+                )
+                chosen = CheckpointSummary(
+                    checkpoint_file=primary_item.checkpoint_file.resolve(),
+                    chapter_name=primary_item.chapter_name,
+                    source_dir=primary_item.source_dir,
+                    page_count=primary_item.page_count,
+                    updated_at=primary_item.updated_at,
+                    has_translation=primary_item.has_translation,
+                    exported_paths=primary_item.exported_paths,
+                    source_exists=primary_item.source_exists,
+                    storage_kind="ocr_folder_with_backup",
+                    backup_file=secondary_file,
+                )
+                sort_k = _file_sort_key(chosen.checkpoint_file, chosen.updated_at)
+                entries.append((sort_k[0], sort_k[1], chosen))
+            else:
+                chosen = CheckpointSummary(
+                    checkpoint_file=ext_summary.checkpoint_file.resolve(),
+                    chapter_name=ext_summary.chapter_name,
+                    source_dir=ext_summary.source_dir,
+                    page_count=ext_summary.page_count,
+                    updated_at=ext_summary.updated_at,
+                    has_translation=ext_summary.has_translation,
+                    exported_paths=ext_summary.exported_paths,
+                    source_exists=ext_summary.source_exists,
+                    storage_kind="ocr_folder",
+                    backup_file=None,
+                )
+                sort_k = _file_sort_key(chosen.checkpoint_file, chosen.updated_at)
+                entries.append((sort_k[0], sort_k[1], chosen))
+
+    for norm, app_summary in app_by_norm.items():
+        if norm in paired_app_norms:
+            continue
+        sort_k = _file_sort_key(app_summary.checkpoint_file, app_summary.updated_at)
+        entries.append((sort_k[0], sort_k[1], app_summary))
+
+    entries.sort(key=lambda row: (row[0], row[1]), reverse=True)
     return [row[2] for row in entries]
 
 
@@ -407,6 +635,44 @@ def find_checkpoint_by_exported_path(
             if _normalize_match_path(exp) == target_norm:
                 return summary.checkpoint_file
     return None
+
+
+def find_portable_checkpoint_for_txt(
+    checkpoints_dir: Path,
+    exported_txt_path: str | Path,
+) -> Path | None:
+    """Locate a checkpoint for a .txt file: sibling obyg_checkpoint.json, sibling *.json, or app registry."""
+    txt_file = Path(exported_txt_path)
+    parent = txt_file.parent
+    if parent.exists():
+        preferred = parent / FOLDER_CHECKPOINT_FILENAME
+        if load_checkpoint_summary(preferred) is not None:
+            return preferred
+        for cand in sorted(parent.glob("*.json")):
+            if load_checkpoint_summary(cand) is not None:
+                return cand
+    return find_checkpoint_by_exported_path(checkpoints_dir, txt_file)
+
+
+def resolve_chapter_checkpoint(
+    checkpoints_dir: Path,
+    chapter_dir: Path,
+) -> tuple[Path | None, Path | None]:
+    """Return (primary, backup) existing checkpoint files for chapter_dir, preferring the newer copy."""
+    folder_cp = build_folder_checkpoint_path(chapter_dir)
+    app_cp = build_checkpoint_path(checkpoints_dir, chapter_dir)
+    folder_sum = load_checkpoint_summary(folder_cp)
+    app_sum = load_checkpoint_summary(app_cp)
+
+    if folder_sum is not None and app_sum is not None:
+        if is_app_copy_newer(folder_cp, folder_sum.updated_at, app_cp, app_sum.updated_at):
+            return app_cp, folder_cp
+        return folder_cp, app_cp
+    if folder_sum is not None:
+        return folder_cp, None
+    if app_sum is not None:
+        return app_cp, None
+    return None, None
 
 
 def clear_all_checkpoints(
@@ -439,6 +705,11 @@ def clear_checkpoint(
     except OSError as exc:
         _emit_error(on_error, f"⚠️ Không thể xóa checkpoint {checkpoint_file.name}: {exc}")
         return False
+
+
+def build_folder_checkpoint_path(chapter_dir: Path) -> Path:
+    """Return portable checkpoint path <chapter_dir>/obyg_checkpoint.json."""
+    return Path(chapter_dir) / FOLDER_CHECKPOINT_FILENAME
 
 
 def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:

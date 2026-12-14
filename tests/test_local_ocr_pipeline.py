@@ -192,3 +192,111 @@ def test_auto_language_prompt_preserves_spanish_diacritics_and_disables_ruby(tmp
     assert "without translating or anglicizing" in prompt_text
     assert '"ruby": []' in prompt_text
     assert "Left-to-Right, Top-to-Bottom" in prompt_text
+
+
+def test_parse_crop_response_rescues_unboxed_sfx_when_include_sfx_enabled() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_bubble")]
+    raw = (
+        '['
+        '{"id": 1, "text": "いくぞ", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "バンッ", "ruby": [], "is_sfx": true, "box_2d": [220, 400, 380, 620]}'
+        ']'
+    )
+    items, parse_failed = _parse_crop_response(raw, boxes, 1000, 1000, False, True)
+    assert parse_failed is False
+    assert items == [
+        {"text": "いくぞ", "box_2d": [100, 100, 200, 300]},
+        {"text": "[SFX] バンッ", "box_2d": [220, 400, 380, 620]},
+    ]
+
+
+def test_parse_crop_response_ignores_id_zero_when_include_sfx_disabled() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_bubble")]
+    raw = (
+        '['
+        '{"id": 1, "text": "いくぞ", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "バンッ", "ruby": [], "is_sfx": true, "box_2d": [220, 400, 380, 620]}'
+        ']'
+    )
+    items, parse_failed = _parse_crop_response(raw, boxes, 1000, 1000, False, False)
+    assert parse_failed is False
+    assert items == [{"text": "いくぞ", "box_2d": [100, 100, 200, 300]}]
+
+
+def test_parse_crop_response_deduplicates_rescued_sfx_by_text_or_overlap() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_free")]
+    raw = (
+        '['
+        '{"id": 1, "text": "ドン", "ruby": [], "is_sfx": true},'
+        # Duplicate text
+        '{"id": 0, "text": "[SFX] ドン", "ruby": [], "is_sfx": true, "box_2d": [500, 500, 600, 600]},'
+        # High box overlap with box 1 ([100, 100, 200, 300])
+        '{"id": 0, "text": "ドンッ", "ruby": [], "is_sfx": true, "box_2d": [105, 105, 195, 295]},'
+        # Distinct SFX -> kept
+        '{"id": 0, "text": "ゴゴゴ", "ruby": [], "is_sfx": true, "box_2d": [400, 100, 520, 250]}'
+        ']'
+    )
+    items, parse_failed = _parse_crop_response(raw, boxes, 1000, 1000, False, True)
+    assert parse_failed is False
+    assert items == [
+        {"text": "[SFX] ドン", "box_2d": [100, 100, 200, 300]},
+        {"text": "[SFX] ゴゴゴ", "box_2d": [400, 100, 520, 250]},
+    ]
+
+
+def test_build_local_ocr_requests_passes_include_sfx_and_rescue_prompt(tmp_path: Path) -> None:
+    from ObyG.ocr.prompts import build_crop_ocr_prompt
+
+    prompt_jp = build_crop_ocr_prompt(source_language="jp", reading_direction="rtl", include_sfx=True)
+    assert '"id": 0' in prompt_jp
+    assert "box_2d" in prompt_jp
+    assert "sign" in prompt_jp.lower() or "clothing" in prompt_jp.lower()
+
+    img_path = tmp_path / "sfx_page.png"
+    Image.new("RGB", (600, 900), color="white").save(img_path)
+    detected = [DetectedBox(100.0, 100.0, 400.0, 300.0, 0.92, "text_bubble")]
+
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected) as mock_detect:
+        build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            include_sfx=True,
+        )
+    assert mock_detect.call_args.kwargs.get("include_sfx") is True
+
+
+def test_parse_crop_response_orders_rescued_sfx_by_reading_direction() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [
+        DetectedBox(600.0, 100.0, 800.0, 200.0, 0.9, "text_bubble"),  # right
+        DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_bubble"),  # left
+    ]
+    # Gemini emits id=0 at the end, in the middle horizontally (xmin=400, xmax=500)
+    raw = (
+        '['
+        '{"id": 1, "text": "右", "ruby": [], "is_sfx": false},'
+        '{"id": 2, "text": "左", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "ザッ", "ruby": [], "is_sfx": true, "box_2d": [100, 400, 200, 500]}'
+        ']'
+    )
+    rtl_items, _ = _parse_crop_response(raw, boxes, 1000, 1000, False, True, reading_direction="rtl")
+    assert [it["text"] for it in rtl_items] == ["右", "[SFX] ザッ", "左"]
+
+    ltr_raw = (
+        '['
+        '{"id": 2, "text": "Left", "ruby": [], "is_sfx": false},'
+        '{"id": 1, "text": "Right", "ruby": [], "is_sfx": false},'
+        '{"id": 0, "text": "BAM", "ruby": [], "is_sfx": true, "box_2d": [100, 400, 200, 500]}'
+        ']'
+    )
+    ltr_items, _ = _parse_crop_response(ltr_raw, boxes, 1000, 1000, False, True, reading_direction="ltr")
+    assert [it["text"] for it in ltr_items] == ["Left", "[SFX] BAM", "Right"]

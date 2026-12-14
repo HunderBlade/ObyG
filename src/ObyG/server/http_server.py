@@ -282,6 +282,12 @@ class ObyGLocalServer:
                     if path == "/api/edit/exit":
                         self._send_json(HTTPStatus.OK, st.exit_edit_mode())
                         return
+                    if path == "/api/edit/attach-images":
+                        self._send_json(
+                            HTTPStatus.OK,
+                            st.attach_image_folder(str(body.get("folder_path", ""))),
+                        )
+                        return
                     if path.startswith("/api/edit/page/") and path.endswith("/undo"):
                         idx = int(path.split("/")[4])
                         self._send_json(HTTPStatus.OK, st.undo_page(idx))

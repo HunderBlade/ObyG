@@ -29,7 +29,12 @@ const MODE_OPTIONS: { value: BilingualExportMode; label: string; desc: string }[
 ];
 
 const FALLBACK_SAMPLE: BilingualLineItem[] = [
-  { id: 1, text: "まあちょっと男前だとは思うけど", vi_text: "Ừ thì thấy cũng nam tính đấy" },
+  {
+    id: 1,
+    text: "まあちょっと男前だとは思うけど",
+    ruby_text: "まあちょっと男前《おとこまえ》だとは思うけど",
+    vi_text: "Ừ thì thấy cũng nam tính đấy",
+  },
   { id: 2, text: "おじさんは？", vi_text: "Còn ông chú thì sao?" },
 ];
 
@@ -47,6 +52,9 @@ export function ExportSettingsModal({
   const [includeNumbers, setIncludeNumbers] = useState<boolean>(
     Boolean(config.export_include_line_numbers)
   );
+  const [exportFurigana, setExportFurigana] = useState<boolean>(
+    Boolean(config.export_furigana)
+  );
   const [saving, setSaving] = useState(false);
 
   const previewText = useMemo(() => {
@@ -56,7 +64,7 @@ export function ExportSettingsModal({
     const pairs: string[] = [];
     let num = 0;
     for (const item of source) {
-      const jp = (item.text || "").trim();
+      const jp = ((exportFurigana ? item.ruby_text || item.text : item.text) || "").trim();
       const vi = (item.vi_text || "").trim() || "(Bản dịch tiếng Việt...)";
       if (!jp && !vi) continue;
       num += 1;
@@ -74,7 +82,7 @@ export function ExportSettingsModal({
         : `\n${pairSep}\n`;
     const header = `/${currentPageName || "001.png"}`;
     return pairs.length ? `${header}\n${pairs.join(joiner)}` : header;
-  }, [sampleItems, currentPageName, jpPrefix, viPrefix, pairSep, includeNumbers]);
+  }, [sampleItems, currentPageName, jpPrefix, viPrefix, pairSep, includeNumbers, exportFurigana]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -85,6 +93,7 @@ export function ExportSettingsModal({
         export_vi_prefix: viPrefix,
         export_pair_separator: pairSep,
         export_include_line_numbers: includeNumbers,
+        export_furigana: exportFurigana,
       });
       onClose();
     } finally {
@@ -248,6 +257,24 @@ export function ExportSettingsModal({
               <span>Đánh số thứ tự bong bóng (1., 2., ...)</span>
             </label>
           </div>
+
+          <label
+            className="flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer select-none"
+            style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={exportFurigana}
+              onChange={(e) => setExportFurigana(e.target.checked)}
+            />
+            <div>
+              <div className="font-medium">Xuất kèm Furigana (漢字《かんじ》)</div>
+              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                Áp dụng cho file tiếng Nhật (.txt, _jap.txt) và dòng Nhật trong _bilingual.txt. Chương đã lưu vẫn giữ nguyên furigana.
+              </div>
+            </div>
+          </label>
 
           <div>
             <div className="font-medium mb-1" style={{ color: "var(--text-muted)" }}>

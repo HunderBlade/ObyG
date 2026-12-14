@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
 import traceback
+from typing import Literal
 import urllib.request
 
 import webview
@@ -66,7 +68,7 @@ class JsBridge:
         res = self._window.create_file_dialog(
             _dialog_kind("OPEN"),
             allow_multiple=False,
-            file_types=("Text files (*.txt)", "All files (*.*)"),
+            file_types=("Checkpoint / Text (*.txt;*.json)", "All files (*.*)"),
         )
         return str(res[0]) if res else ""
 
@@ -160,10 +162,112 @@ def run_smoke_test(
             server.stop()
 
 
+DropOutcome = Literal["empty", "busy", "loaded", "attached", "confirm_required"]
+
+
+def handle_dropped_paths(state: ServerAppState, paths: list[str]) -> DropOutcome:
+    """Route dropped file/folder paths according to current workspace state."""
+    if not paths:
+        return "empty"
+    if state.has_active_job():
+        return "busy"
+    snap = state.get_snapshot()
+    if snap.get("is_edit_mode"):
+        if snap.get("is_text_only") and len(paths) == 1 and Path(paths[0]).is_dir():
+            state.attach_image_folder(paths[0])
+            return "attached"
+        return "confirm_required"
+    state.load_paths(paths)
+    return "loaded"
+
+
+def _resolve_window_icon() -> str | None:
+    """Return path to packaging/icon.ico for dev or frozen builds, or None if missing."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "packaging" / "icon.ico")
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "_internal" / "packaging" / "icon.ico")
+    candidates.append(Path(__file__).resolve().parents[2] / "packaging" / "icon.ico")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _set_windows_app_id() -> None:
+    """Assign an explicit Windows AppUserModelID so taskbar grouping uses ObyG's icon instead of python.exe."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HunderBlade.ObyG")
+    except Exception:
+        pass
+
+
+def _apply_hidpi_window_icon(window: webview.Window, icon_path: str | None) -> list[int]:
+    """Set explicit HiDPI ICON_BIG (256px) and ICON_SMALL (32px) via Win32 WM_SETICON."""
+    if not sys.platform.startswith("win") or not icon_path:
+        return []
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        u32.LoadImageW.restype = ctypes.c_void_p
+        u32.FindWindowW.restype = ctypes.c_void_p
+        u32.SendMessageW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+        ]
+        u32.SendMessageW.restype = ctypes.c_ssize_t
+        u32.DestroyIcon.argtypes = [ctypes.c_void_p]
+
+        hwnd = 0
+        native = getattr(window, "native", None)
+        handle = getattr(native, "Handle", None) if native is not None else None
+        if handle is not None:
+            hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
+        if not hwnd:
+            hwnd = int(u32.FindWindowW(None, window.title) or 0)
+        if not hwnd:
+            return []
+
+        created: list[int] = []
+        for icon_slot, size in ((1, 256), (0, 32)):
+            hicon = u32.LoadImageW(None, icon_path, 1, size, size, 0x10)
+            if hicon:
+                u32.SendMessageW(hwnd, 0x0080, icon_slot, hicon)
+                created.append(int(hicon))
+        return created
+    except Exception:
+        return []
+
+
+def _destroy_window_icons(handles: list[int]) -> None:
+    if not sys.platform.startswith("win") or not handles:
+        return
+    try:
+        import ctypes
+
+        u32 = ctypes.windll.user32
+        u32.DestroyIcon.argtypes = [ctypes.c_void_p]
+        for h in handles:
+            if h:
+                u32.DestroyIcon(h)
+    except Exception:
+        pass
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
 
+    _set_windows_app_id()
     state = ServerAppState()
     server = ObyGLocalServer(state=state)
     server.start()
@@ -183,11 +287,27 @@ def main() -> None:
     def _on_drop(event) -> None:
         files = (event or {}).get("dataTransfer", {}).get("files", []) or []
         paths = [f.get("pywebviewFullPath") for f in files if isinstance(f, dict) and f.get("pywebviewFullPath")]
-        if paths and not state.has_active_job():
+        try:
+            in_left = bool(window.evaluate_js("Boolean(window.__obygLeftDropActive)"))
+        except Exception:
+            in_left = True
+        try:
+            if paths and in_left:
+                outcome = handle_dropped_paths(state, paths)
+                if outcome == "confirm_required":
+                    payload = json.dumps(paths, ensure_ascii=False)
+                    window.evaluate_js(
+                        f"window.dispatchEvent(new CustomEvent('obyg:drop-confirm', {{ detail: {{ paths: {payload} }} }}))"
+                    )
+        except Exception as exc:
+            state.log(f"⚠️ Không thể mở tệp kéo thả: {exc}")
+        finally:
             try:
-                state.load_paths(paths)
-            except Exception as exc:
-                state.log(f"⚠️ Không thể mở tệp kéo thả: {exc}")
+                window.evaluate_js(
+                    "window.__obygLeftDropActive = false; window.dispatchEvent(new CustomEvent('obyg:drop-end'));"
+                )
+            except Exception:
+                pass
 
     def _on_loaded() -> None:
         try:
@@ -205,13 +325,21 @@ def main() -> None:
         server.stop()
         return True
 
+    icon_path = _resolve_window_icon()
+    icon_handles: list[int] = []
+
+    def _on_shown() -> None:
+        icon_handles.extend(_apply_hidpi_window_icon(window, icon_path))
+
+    window.events.shown += _on_shown
     window.events.loaded += _on_loaded
     window.events.closing += _on_closing
 
     gui_backend = "edgechromium" if sys.platform.startswith("win") else None
     try:
-        webview.start(gui=gui_backend, debug=False)
+        webview.start(gui=gui_backend, debug=False, icon=icon_path)
     finally:
+        _destroy_window_icons(icon_handles)
         server.stop()
 
 

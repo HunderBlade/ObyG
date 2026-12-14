@@ -47,11 +47,11 @@ from ObyG.ocr.prompts import (
 from ObyG.ocr.text_boxes import refine_boxes_with_ink
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
-    build_checkpoint_path,
     clear_checkpoint,
     load_checkpoint_summary,
 )
 from ObyG.workspace.config import (
+    CHECKPOINT_STORAGE_OCR_FOLDER,
     SOURCE_LANG_JP,
     RuntimeBatchConfig,
     resolve_request_delay_sec,
@@ -267,11 +267,18 @@ class OcrService:
             s._active_key_pool = key_pool
             files = list(s.image_files)
             root_dir = common_image_root(files)
-            cp_file = build_checkpoint_path(s._checkpoints_dir, root_dir)
-            prev_summary = load_checkpoint_summary(cp_file)
+            cp_file, backup_file = s._compute_storage_paths(root_dir)
+            prev_primary, _ = s._resolve_existing_checkpoint(root_dir)
+            prev_summary = load_checkpoint_summary(prev_primary) if prev_primary is not None else None
             preserved_chapter_name = prev_summary.chapter_name if prev_summary is not None else None
             clear_checkpoint(cp_file)
+            if backup_file is not None:
+                clear_checkpoint(backup_file)
             s.active_checkpoint_file = cp_file
+            s.active_backup_checkpoint_file = backup_file
+            s.active_work_dir = root_dir
+            if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
+                s._register_external_checkpoint(cp_file)
             s._pending_chapter_name = preserved_chapter_name
             s.ocr_results.clear()
             s.original_ocr_results.clear()
@@ -403,6 +410,7 @@ class OcrService:
             key_pool=key_pool,
             checkpoint_source_dir=str(root_dir),
             checkpoint_chapter_name=preserved_chapter_name,
+            backup_checkpoint_file=backup_file,
         )
         with s._lock:
             s._runner = runner
@@ -470,6 +478,8 @@ class OcrService:
         with s._lock:
             if not (0 <= index < len(s.image_files)):
                 raise IndexError("Page index out of range")
+            if 0 <= index < len(s.has_page_images) and not s.has_page_images[index]:
+                raise ValueError("Trang này không có ảnh gốc để Re-OCR (chế độ chỉ văn bản).")
             cfg = self.build_runtime_config(model_override=model, thinking_override=thinking)
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")

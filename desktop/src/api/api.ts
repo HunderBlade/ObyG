@@ -89,6 +89,11 @@ export const api = {
   enterEditMode: (index?: number) =>
     request<WorkspaceSnapshot>("/api/edit/enter", { method: "POST", body: JSON.stringify({ index }) }),
   exitEditMode: () => request<WorkspaceSnapshot>("/api/edit/exit", { method: "POST" }),
+  attachImageFolder: (folderPath: string) =>
+    request<WorkspaceSnapshot>("/api/edit/attach-images", {
+      method: "POST",
+      body: JSON.stringify({ folder_path: folderPath }),
+    }),
   getEditPage: (index: number) => request<EditPagePayload>(`/api/edit/page/${index}`),
   updateEditPage: (
     index: number,

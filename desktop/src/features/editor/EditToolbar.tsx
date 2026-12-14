@@ -35,6 +35,7 @@ interface EditToolbarProps {
   canUndo: boolean;
   canRedo: boolean;
   isBusy: boolean;
+  canReocr?: boolean;
   hasAnyTranslation: boolean;
   translationEnabled: boolean;
   sourceLanguage?: SourceLanguage;
@@ -72,6 +73,7 @@ export function EditToolbar({
   canUndo,
   canRedo,
   isBusy,
+  canReocr = true,
   hasAnyTranslation,
   translationEnabled,
   sourceLanguage = "jp",
@@ -231,9 +233,10 @@ export function EditToolbar({
           <button
             type="button"
             onClick={onReocrPage}
-            disabled={isBusy}
+            disabled={isBusy || !canReocr}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+            title={canReocr ? "Re-OCR trang hiện tại" : "Không có ảnh gốc (chế độ chỉ văn bản)"}
           >
             <RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} /> Re-OCR
           </button>
@@ -268,6 +271,7 @@ export function EditToolbar({
                 background: rubyVisible ? "var(--accent)" : "var(--bg-input)",
                 color: rubyVisible ? "var(--on-accent)" : "var(--text-main)",
               }}
+              title="Hiện/ẩn furigana khi xem trong Edit Mode (không ảnh hưởng file xuất)"
             >
               ふりがな
             </button>

@@ -13,7 +13,7 @@ Tập một hoặc nhiều **Dòng thoại** đang được chọn cùng lúc (q
 _Avoid_: multi-row buffer, selection bucket
 
 **Chương đã lưu**:
-Bản lưu tiến trình cục bộ (checkpoint) của một lô ảnh trong quá trình OCR và biên tập, gắn với một thư mục ảnh manga cụ thể và tách biệt với tệp `.txt` đã xuất ra ngoài. Có thể đặt tên hiển thị tùy chỉnh để phân biệt các chương trùng tên thư mục (như `raw`), không làm thay đổi thư mục ảnh trên đĩa hay quy tắc đặt tên file `.txt` xuất ra.
+Bản lưu tiến trình (checkpoint) của một lô ảnh trong quá trình OCR và biên tập, có thể lưu trong ứng dụng hoặc trực tiếp tại thư mục ảnh OCR (kèm bản sao dự phòng trong ứng dụng) và có thể đặt tên hiển thị tùy chỉnh mà không làm thay đổi thư mục ảnh hay quy tắc đặt tên tệp `.txt` xuất ra. **Chương đã lưu** mang tính di động theo thư mục: có thể mở lại từ bất kỳ vị trí nào (kể cả qua tệp `.txt` đã xuất), chạy ở chế độ chỉ văn bản khi thiếu ảnh gốc và gắn lại một thư mục ảnh tự chọn khi cần.
 _Avoid_: project slot, bookmark, session file, backup
 
 **Chế độ dịch**:
