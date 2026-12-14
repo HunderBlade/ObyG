@@ -57,8 +57,9 @@ class OcrService:
         opt = s.model_options.get(model_name)
         supports_thinking = opt.supports_thinking if opt else True
         thinking = thinking_override or cfg.thinking_level
+        eff_key = cfg.api_key.strip() or (cfg.ocr_api_keys[0].strip() if cfg.ocr_api_keys else "")
         return RuntimeBatchConfig(
-            api_key=cfg.api_key,
+            api_key=eff_key,
             ocr_api_keys=tuple(cfg.ocr_api_keys),
             api_mode=cfg.api_mode,
             model=model_name,
@@ -157,10 +158,17 @@ class OcrService:
 
         s.publish("state", s.get_snapshot())
 
+        runner_box: list[OcrBatchRunner] = []
+
+        def _is_active_runner() -> bool:
+            return bool(runner_box) and s._runner is runner_box[0]
+
         def _on_progress(snap: ProgressSnapshot) -> None:
             ratio = (snap.completed_total / snap.total) if snap.total > 0 else 1.0
             status = format_progress_status(snap.completed_total, snap.total, snap.active_threads, snap.eta_sec)
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s.progress_ratio = ratio
                 s.status_text = status
                 s._job_meta = JobSnapshot(
@@ -190,6 +198,8 @@ class OcrService:
 
         def _on_page_started(task) -> None:
             with s._lock:
+                if not _is_active_runner():
+                    return
                 if not s.is_paused and s.is_running:
                     s.current_img_index = task.page_index
             s.publish("page_started", {"index": task.page_index})
@@ -198,6 +208,8 @@ class OcrService:
             if res.items is not None:
                 items = copy.deepcopy(res.items)
                 with s._lock:
+                    if not _is_active_runner():
+                        return
                     s.ocr_results[res.page_index] = items
                     s.original_ocr_results[res.page_index] = copy.deepcopy(items)
                     s._workspace.has_ocr_results = True
@@ -206,6 +218,8 @@ class OcrService:
         def _on_complete(results: dict[int, PageResult]) -> None:
             should_auto_translate = False
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s._runner = None
                 s._active_key_pool = None
                 for idx, res in results.items():
@@ -256,25 +270,34 @@ class OcrService:
                 s.status_text = f"Dừng do lỗi: {exc}"
             s.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": s.get_snapshot()})
 
-        runner = OcrBatchRunner(
-            image_files=files,
-            initial_config=cfg,
-            ocr_page_fn=self.ocr_single_page,
-            on_log=s.log,
-            on_progress_snapshot=_on_progress,
-            on_page_started=_on_page_started,
-            on_page_completed=_on_page_completed,
-            on_complete=_on_complete,
-            on_fatal_error=_on_fatal,
-            checkpoint_file=cp_file,
-            clear_on_complete=False,
-            page_keys=build_page_checkpoint_keys(files),
-            request_delay=request_delay,
-            key_pool=key_pool,
-            checkpoint_source_dir=str(root_dir),
-            checkpoint_chapter_name=preserved_chapter_name,
-            backup_checkpoint_file=backup_file,
-        )
+        try:
+            runner = OcrBatchRunner(
+                image_files=files,
+                initial_config=cfg,
+                ocr_page_fn=self.ocr_single_page,
+                on_log=s.log,
+                on_progress_snapshot=_on_progress,
+                on_page_started=_on_page_started,
+                on_page_completed=_on_page_completed,
+                on_complete=_on_complete,
+                on_fatal_error=_on_fatal,
+                checkpoint_file=cp_file,
+                clear_on_complete=False,
+                page_keys=build_page_checkpoint_keys(files),
+                request_delay=request_delay,
+                key_pool=key_pool,
+                checkpoint_source_dir=str(root_dir),
+                checkpoint_chapter_name=preserved_chapter_name,
+                backup_checkpoint_file=backup_file,
+            )
+        except Exception:
+            with s._lock:
+                s._workspace.finish_ocr(enter_edit=False)
+                s._runner = None
+                s._active_key_pool = None
+                s._job_meta = JobSnapshot(kind=JobKind.IDLE)
+            raise
+        runner_box.append(runner)
         with s._lock:
             s._runner = runner
         runner.start()

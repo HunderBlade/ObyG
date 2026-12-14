@@ -73,6 +73,17 @@ class ObyGLocalServer:
             def log_message(self, format: str, *args: Any) -> None:
                 return
 
+            def _is_valid_host(self) -> bool:
+                host = (self.headers.get("Host") or "").strip().lower()
+                if not host:
+                    return True
+                allowed = {
+                    f"127.0.0.1:{server_ref.port}",
+                    f"localhost:{server_ref.port}",
+                    f"[::1]:{server_ref.port}",
+                }
+                return host in allowed
+
             def _is_authorized(self, query: dict[str, list[str]]) -> bool:
                 header_tok = self.headers.get("X-ObyG-Token", "")
                 query_tok = (query.get("token") or [""])[0]
@@ -161,6 +172,9 @@ class ObyGLocalServer:
                     server_ref.state.unsubscribe(sub_q)
 
             def do_GET(self) -> None:
+                if not self._is_valid_host():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+                    return
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)
@@ -211,6 +225,9 @@ class ObyGLocalServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             def do_PUT(self) -> None:
+                if not self._is_valid_host():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+                    return
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)
@@ -243,6 +260,9 @@ class ObyGLocalServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             def do_POST(self) -> None:
+                if not self._is_valid_host():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+                    return
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)
@@ -370,6 +390,9 @@ class ObyGLocalServer:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
             def do_DELETE(self) -> None:
+                if not self._is_valid_host():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+                    return
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)

@@ -156,7 +156,21 @@ class TranslationService:
                     if s._translate_cancel_event is cancel_ev:
                         for p, vi_lines in res.translations.items():
                             s.doc.apply_page_translation(p, vi_lines)
-                        s.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                        if res.error_message:
+                            s.status_text = (
+                                f"Lỗi dịch ({len(res.completed_pages)} trang xong): {res.error_message}"
+                                if res.completed_pages
+                                else f"Lỗi dịch: {res.error_message}"
+                            )
+                        elif res.failed_pages:
+                            s.status_text = (
+                                f"Đã dịch {len(res.completed_pages)} trang "
+                                f"({len(res.failed_pages)} trang lỗi)"
+                            )
+                        else:
+                            s.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                if res.error_message:
+                    s.log(f"❌ Lỗi dịch: {res.error_message}")
             except Exception as exc:
                 s.log(f"❌ Lỗi dịch: {exc}")
                 with s._lock:

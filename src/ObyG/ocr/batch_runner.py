@@ -250,6 +250,9 @@ class OcrBatchRunner:
             api_mode=normalize_api_mode(cfg.api_mode),
             prompt_mode=normalize_prompt_mode(cfg.prompt_mode),
             ocr_api_keys=cfg.ocr_api_keys,
+            source_language=cfg.source_language,
+            reading_direction=cfg.reading_direction,
+            include_sfx=bool(cfg.include_sfx),
         )
 
     def _log(self, msg: str) -> None:

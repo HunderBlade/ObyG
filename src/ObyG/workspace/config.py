@@ -8,7 +8,9 @@ import math
 import os
 from pathlib import Path
 import sys
+import threading
 from typing import Any, Callable, Iterable
+import uuid
 
 MIN_THREADS = 1
 MAX_THREADS = 16
@@ -822,20 +824,26 @@ def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
     return replace(config, **changes)
 
 
+_ATOMIC_WRITE_LOCK = threading.Lock()
+
+
 def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
-    """Atomically write text to path via a sibling .tmp file and os.replace."""
+    """Atomically write text to path via a unique per-write .tmp file and serialized os.replace."""
     target = Path(path)
-    tmp_file = target.with_name(f"{target.name}.tmp")
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file.write_text(text, encoding=encoding)
-        os.replace(tmp_file, target)
-    except OSError:
+    tmp_file = target.with_name(
+        f"{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp"
+    )
+    with _ATOMIC_WRITE_LOCK:
         try:
-            tmp_file.unlink(missing_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file.write_text(text, encoding=encoding)
+            os.replace(tmp_file, target)
         except OSError:
-            pass
-        raise
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 def save_config(

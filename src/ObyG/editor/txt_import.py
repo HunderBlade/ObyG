@@ -18,7 +18,9 @@ from ObyG.workspace.config import (
 
 _PAGE_HEADER_RE = re.compile(r"^/([^\s/].*)$")
 _LINE_NUMBER_RE = re.compile(r"^(\d+)\.\s+(.*)$")
-_SOURCE_LANG_SUFFIXES = tuple(dict.fromkeys([*EXPORT_SOURCE_SUFFIX_BY_LANG.values(), "_src"]))
+_SOURCE_LANG_SUFFIXES = tuple(
+    dict.fromkeys([*(s for s in EXPORT_SOURCE_SUFFIX_BY_LANG.values() if s != "_vi"), "_src"])
+)
 
 
 @dataclass(frozen=True)

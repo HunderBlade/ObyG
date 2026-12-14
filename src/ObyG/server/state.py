@@ -194,7 +194,7 @@ class ServerAppState:
                 try:
                     q.get_nowait()
                     q.put_nowait((event, payload))
-                except queue.Empty:
+                except (queue.Empty, queue.Full):
                     pass
 
     def log(self, message: str, clear: bool = False) -> None:

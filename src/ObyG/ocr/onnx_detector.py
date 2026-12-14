@@ -19,8 +19,10 @@ from ObyG.workspace.config import resolve_data_dir
 
 RTDETR_REPO_ID = "ogkalu/comic-text-and-bubble-detector"
 RTDETR_FILENAME = "detector.onnx"
+RTDETR_REVISION = "16e8a622f91fabc6b5b65c96d32d1183f8843546"
 YOLO_REPO_ID = "lordtrilink/manga-text-detector-v0"
 YOLO_FILENAME = "best-1024-fp32.onnx"
+YOLO_REVISION = "ba686d01c556d4e7c6f382e5d685c7fe75f5dd49"
 
 RTDETR_INPUT_SIZE = 640
 YOLO_INPUT_SIZE = 1024
@@ -77,7 +79,7 @@ def _models_cache_dir(
     return resolve_data_dir(is_frozen=is_frozen, local_appdata=local_appdata) / "models"
 
 
-def _get_session(repo_id: str, filename: str) -> Any:
+def _get_session(repo_id: str, filename: str, *, revision: str | None = None) -> Any:
     """Lazily download (if missing) and load an ONNX Runtime InferenceSession."""
     key = f"{repo_id}/{filename}"
     with _SESSION_LOCK:
@@ -93,6 +95,7 @@ def _get_session(repo_id: str, filename: str) -> Any:
         model_path = hf_hub_download(
             repo_id=repo_id,
             filename=filename,
+            revision=revision,
             local_dir=str(cache_dir / repo_id.replace("/", "__")),
         )
         providers = ["CPUExecutionProvider"]
@@ -413,7 +416,7 @@ def _run_rtdetr(
     *,
     free_text_conf: float | None = None,
 ) -> tuple[list[tuple[float, float, float, float, float]], list[DetectedBox]]:
-    session = _get_session(RTDETR_REPO_ID, RTDETR_FILENAME)
+    session = _get_session(RTDETR_REPO_ID, RTDETR_FILENAME, revision=RTDETR_REVISION)
     orig_w, orig_h = rgb_image.size
     resized = rgb_image.resize((RTDETR_INPUT_SIZE, RTDETR_INPUT_SIZE), Image.Resampling.BILINEAR)
     arr = np.asarray(resized, dtype=np.float32) / 255.0
@@ -436,7 +439,7 @@ def _run_yolo11(
     *,
     conf_threshold: float = DEFAULT_YOLO_CONF,
 ) -> list[DetectedBox]:
-    session = _get_session(YOLO_REPO_ID, YOLO_FILENAME)
+    session = _get_session(YOLO_REPO_ID, YOLO_FILENAME, revision=YOLO_REVISION)
     tensor, ratio, pad = letterbox_image(rgb_image, target_size=YOLO_INPUT_SIZE)
     input_name = session.get_inputs()[0].name
     output = session.run(None, {input_name: tensor})[0]
