@@ -404,3 +404,53 @@ def test_checkpoint_store_roundtrip_probe_rename_and_delete(tmp_path: Path) -> N
     assert store.list() == []
 
 
+def test_checkpoint_store_open_checkpoint_pairing_and_cache(tmp_path: Path) -> None:
+    import os
+    from unittest.mock import patch
+    from ObyG.workspace.checkpoints import CheckpointStore, load_checkpoint_summary
+
+    cp_dir = tmp_path / "app" / "checkpoints"
+    store = CheckpointStore(cp_dir)
+    chapter_dir = tmp_path / "ch_pair"
+    chapter_dir.mkdir()
+    folder_cp, app_cp = store.storage_paths(chapter_dir, "ocr_folder")
+    assert app_cp is not None
+
+    store.save(
+        folder_cp,
+        {"001.png": [{"id": 1, "text": "older"}]},
+        backup_file=app_cp,
+        source_dir=str(chapter_dir),
+        chapter_name="Pair",
+    )
+    # Make app copy newer than folder copy
+    store.save(
+        app_cp,
+        {"001.png": [{"id": 1, "text": "newer_in_app"}]},
+        source_dir=str(chapter_dir),
+        chapter_name="Pair",
+    )
+    os.utime(app_cp, (folder_cp.stat().st_mtime + 20, folder_cp.stat().st_mtime + 20))
+
+    # 1) Opening external folder copy still prefers newer app backup and keeps backup_file
+    opened_ext = store.open_checkpoint(folder_cp, storage_mode="ocr_folder")
+    assert opened_ext.checkpoint.pages["001.png"][0]["text"] == "newer_in_app"
+    assert opened_ext.backup_file == app_cp
+
+    # 2) Opening app primary when folder copy exists preserves folder copy as backup_file
+    opened_app = store.open_checkpoint(app_cp, storage_mode="ocr_folder")
+    assert opened_app.primary_file == app_cp.resolve()
+    assert opened_app.backup_file == folder_cp
+
+    # 3) resolve_existing uses CheckpointStore._meta_cache instead of re-parsing unchanged files
+    first = store.resolve_existing(chapter_dir)
+    assert first == (app_cp, folder_cp)
+    with patch(
+        "ObyG.workspace.checkpoints.load_checkpoint_summary",
+        side_effect=AssertionError("should hit _meta_cache"),
+    ):
+        second = store.resolve_existing(chapter_dir)
+        assert second == (app_cp, folder_cp)
+    assert load_checkpoint_summary(app_cp) is not None
+
+

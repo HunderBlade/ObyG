@@ -59,6 +59,7 @@ export interface PendingTypingEdit {
 export class EditSessionController {
   pendingEdit: PendingTypingEdit | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private inflight: Promise<void> | null = null;
   private readonly debounceMs: number;
 
   constructor(debounceMs = 450) {
@@ -78,7 +79,14 @@ export class EditSessionController {
       const entry = this.pendingEdit;
       this.pendingEdit = null;
       if (entry) {
-        void onFire(entry);
+        const p = Promise.resolve(onFire(entry))
+          .catch(() => {})
+          .finally(() => {
+            if (this.inflight === p) {
+              this.inflight = null;
+            }
+          });
+        this.inflight = p;
       }
     }, this.debounceMs);
   }
@@ -90,6 +98,9 @@ export class EditSessionController {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.inflight) {
+      await this.inflight;
     }
     const entry = this.pendingEdit;
     this.pendingEdit = null;
@@ -123,7 +134,6 @@ export interface EditSession {
   scheduleTypingCommit: (pageIndex: number, items: BilingualLineItem[], rowIndex: number) => void;
   commitItems: (
     items: BilingualLineItem[],
-    recordHistory?: boolean,
     selectedRow?: number,
     selectedIndices?: number[],
   ) => Promise<void>;
@@ -172,6 +182,8 @@ export function useEditSession({
   const currentPageIdx = snapshot?.current_img_index ?? 0;
   const currentPageIdxRef = useRef(currentPageIdx);
   currentPageIdxRef.current = currentPageIdx;
+  const editSeqRef = useRef(0);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     const ctrl = controllerRef.current;
@@ -204,14 +216,13 @@ export function useEditSession({
   const commitItems = useCallback(
     async (
       items: BilingualLineItem[],
-      recordHistory = true,
       nextSelected = selectedRowIndex,
       nextSelectedIndices?: number[],
     ) => {
+      const seq = ++editSeqRef.current;
       controllerRef.current?.cancelTyping();
       setEditPage((prev) => (prev ? { ...prev, items } : prev));
       syncSelectionAfterEdit(items.length, nextSelected, nextSelectedIndices);
-      if (!recordHistory) return;
       const targetPage = currentPageIdxRef.current;
       try {
         const updated = await transport.updateEditPage(
@@ -221,12 +232,14 @@ export function useEditSession({
           nextSelected,
           0,
         );
-        if (currentPageIdxRef.current === targetPage) {
+        if (seq === editSeqRef.current && currentPageIdxRef.current === targetPage) {
           setEditPage(updated);
+          setEditSync("dirty");
         }
-        setEditSync("dirty");
       } catch {
-        setEditSync("dirty");
+        if (seq === editSeqRef.current) {
+          setEditSync("dirty");
+        }
       }
     },
     [selectedRowIndex, syncSelectionAfterEdit, transport],
@@ -234,20 +247,22 @@ export function useEditSession({
 
   const flushTyping = useCallback(async () => {
     await controllerRef.current?.flushTyping(currentPageIdx, async (entry) => {
-      await commitItems(entry.items, true, entry.selectedRow, entry.selectedIndices);
-      setEditSync("dirty");
+      await commitItems(entry.items, entry.selectedRow, entry.selectedIndices);
     });
   }, [commitItems, currentPageIdx]);
 
   const scheduleTypingCommit = useCallback(
     (pageIndex: number, items: BilingualLineItem[], rowIndex: number) => {
+      const seq = ++editSeqRef.current;
       setEditSync("typing");
       setEditPage((prev) => (prev ? { ...prev, items } : prev));
       syncSelectionAfterEdit(items.length, rowIndex, [rowIndex]);
       controllerRef.current?.scheduleTyping(
         { pageIndex, items, selectedRow: rowIndex, selectedIndices: [rowIndex] },
         async (entry) => {
-          setEditSync("saving");
+          if (seq === editSeqRef.current) {
+            setEditSync("saving");
+          }
           try {
             const updated = await transport.updateEditPage(
               entry.pageIndex,
@@ -256,11 +271,15 @@ export function useEditSession({
               entry.selectedRow,
               0,
             );
-            if (currentPageIdxRef.current === entry.pageIndex) {
+            if (seq === editSeqRef.current && currentPageIdxRef.current === entry.pageIndex) {
               setEditPage(updated);
             }
+          } catch {
+            // Keep dirty state so the user is prompted before discarding edits.
           } finally {
-            setEditSync("dirty");
+            if (seq === editSeqRef.current) {
+              setEditSync("dirty");
+            }
           }
         },
       );
@@ -270,11 +289,15 @@ export function useEditSession({
 
   const loadEditPage = useCallback(
     async (idx: number) => {
+      const seq = ++loadSeqRef.current;
+      editSeqRef.current += 1;
       try {
         const data = await transport.getEditPage(idx);
+        if (seq !== loadSeqRef.current) return;
         setEditPage(data);
         applySingleSelection(data.items.length, 0);
       } catch {
+        if (seq !== loadSeqRef.current) return;
         setEditPage(null);
       }
     },
@@ -327,13 +350,14 @@ export function useEditSession({
       await flushTyping();
       const nextPrimary = edit.items.length > 0 ? edit.selected : -1;
       const nextIndices = edit.items.length > 0 ? [edit.selected] : [];
-      await commitItems(edit.items, true, nextPrimary, nextIndices);
+      await commitItems(edit.items, nextPrimary, nextIndices);
     },
     [commitItems, editPage?.items, flushTyping, isBusy],
   );
 
   const undo = useCallback(async () => {
     await flushTyping();
+    editSeqRef.current += 1;
     const p = await transport.undoPage(currentPageIdx);
     setEditPage(p);
     applySingleSelection(p.items.length, p.selected_row ?? 0);
@@ -342,6 +366,7 @@ export function useEditSession({
 
   const redo = useCallback(async () => {
     await flushTyping();
+    editSeqRef.current += 1;
     const p = await transport.redoPage(currentPageIdx);
     setEditPage(p);
     applySingleSelection(p.items.length, p.selected_row ?? 0);
@@ -350,6 +375,7 @@ export function useEditSession({
 
   const resetPage = useCallback(async () => {
     await flushTyping();
+    editSeqRef.current += 1;
     const p = await transport.resetPage(currentPageIdx);
     setEditPage(p);
     applySingleSelection(p.items.length, 0);
@@ -358,29 +384,29 @@ export function useEditSession({
 
   const reocrPage = useCallback(async () => {
     await flushTyping();
+    editSeqRef.current += 1;
     try {
       const res = await transport.reocrPage(currentPageIdx);
       setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
       applySingleSelection(res.items.length, 0);
       setEditSync("dirty");
       playNotificationSound("success");
-    } catch (err) {
+    } catch {
       playNotificationSound("error");
-      throw err;
     }
   }, [applySingleSelection, currentPageIdx, flushTyping, transport]);
 
   const reocrRegions = useCallback(
     async (regions: number[][]) => {
       await flushTyping();
+      editSeqRef.current += 1;
       try {
         const res = await transport.reocrPage(currentPageIdx, regions);
         setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
         setEditSync("dirty");
         playNotificationSound("success");
-      } catch (err) {
+      } catch {
         playNotificationSound("error");
-        throw err;
       }
     },
     [currentPageIdx, flushTyping, transport],

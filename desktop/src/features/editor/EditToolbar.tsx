@@ -142,7 +142,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void undo()}
+            onClick={() => void undo().catch(() => {})}
             disabled={!canUndo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -152,7 +152,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void redo()}
+            onClick={() => void redo().catch(() => {})}
             disabled={!canRedo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -206,7 +206,7 @@ export function EditToolbar({
           )}
           <button
             type="button"
-            onClick={() => void resetPage()}
+            onClick={() => void resetPage().catch(() => {})}
             disabled={isBusy}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -215,7 +215,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void reocrPage()}
+            onClick={() => void reocrPage().catch(() => {})}
             disabled={isBusy || !canReocr}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -290,7 +290,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void saveDraft()}
+            onClick={() => void saveDraft().catch(() => {})}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -300,7 +300,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void saveAndClose()}
+            onClick={() => void saveAndClose().catch(() => {})}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
@@ -310,7 +310,7 @@ export function EditToolbar({
           <button
             type="button"
             onClick={async () => {
-              if (editSync === "dirty" || editSync === "typing") {
+              if (editSync !== "clean") {
                 const ok = await confirm({
                   title: "Thoát Edit Mode?",
                   message:
@@ -323,7 +323,7 @@ export function EditToolbar({
                   return;
                 }
               }
-              await cancelEdit();
+              await cancelEdit().catch(() => {});
             }}
             disabled={isBusy}
             className="px-2 py-1 rounded-md border text-[11px] disabled:opacity-40 cursor-pointer flex items-center gap-1"

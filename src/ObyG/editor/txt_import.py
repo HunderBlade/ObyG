@@ -185,9 +185,6 @@ def find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
     return None
 
 
-_find_bilingual_pair_files = find_bilingual_pair_files
-
-
 def parse_exported_txt(
     txt_path: str | Path,
     *,

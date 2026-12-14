@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -206,14 +205,12 @@ class OcrService:
 
         def _on_page_completed(res: PageResult) -> None:
             if res.items is not None:
-                items = copy.deepcopy(res.items)
                 with s._lock:
                     if not _is_active_runner():
                         return
-                    s.ocr_results[res.page_index] = items
-                    s.original_ocr_results[res.page_index] = copy.deepcopy(items)
+                    cleaned = s.doc.set_page_ocr_result(res.page_index, res.items)
                     s._workspace.has_ocr_results = True
-                s.publish("page_updated", {"index": res.page_index, "line_count": len(items)})
+                s.publish("page_updated", {"index": res.page_index, "line_count": len(cleaned)})
 
         def _on_complete(results: dict[int, PageResult]) -> None:
             should_auto_translate = False
@@ -301,6 +298,8 @@ class OcrService:
             raise
         runner_box.append(runner)
         with s._lock:
+            if s._workspace.job != JobKind.OCR_RUNNING:
+                return {"started": False}
             s._runner = runner
         runner.start()
         return {"started": True}

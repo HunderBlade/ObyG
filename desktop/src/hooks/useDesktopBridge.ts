@@ -86,7 +86,7 @@ export function useDesktopBridge({
       }).then(async (ok) => {
         if (!ok) return;
         await onLoadDroppedPaths(paths);
-      });
+      }).catch(() => {});
     };
 
     const onDropEnd = () => {

@@ -66,3 +66,21 @@ def test_chapter_document_attach_image_folder_partial_and_full_remap(tmp_path: P
     assert doc2.has_page_images == [True, False]
     assert doc2.ocr_results[0][0]["text"] == "p1"
     assert doc2.ocr_results[1][0]["text"] == "p99"
+
+
+def test_chapter_document_undo_redo_reset_out_of_range_raises(tmp_path: Path) -> None:
+    import pytest
+
+    doc = ChapterDocument()
+    doc.reset_for_images([tmp_path / "001.png"])
+
+    for fn in (doc.undo, doc.redo, doc.reset_page):
+        with pytest.raises(IndexError):
+            fn(999)
+        with pytest.raises(IndexError):
+            fn(-1)
+
+    assert 999 not in doc.ocr_results
+    assert 999 not in doc.edit_histories
+    assert -1 not in doc.ocr_results
+    assert -1 not in doc.edit_histories

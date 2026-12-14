@@ -500,20 +500,11 @@ class ServerAppState:
             api_mode=self._config.api_mode,
         )
 
-    def _call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
-        return self._ocr.call_gemini(client, cfg, contents, schema)
-
-    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
-        return self._ocr.ocr_single_page(image_path, cfg)
-
     def _take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return self.doc.take_furigana(page_index, items)
 
     def _with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return self.doc.with_furigana(page_index, items)
-
-    def _attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self.doc.attach_ruby_field(page_index, plain_items)
 
     def start_batch_ocr(self) -> dict[str, Any]:
         return self._ocr.start_batch_ocr()
@@ -604,9 +595,6 @@ class ServerAppState:
 
     def reset_page(self, index: int) -> dict[str, Any]:
         return self._edit.reset_page(index)
-
-    def _export_to_path(self, dest: Path) -> list[str]:
-        return self._edit.export_to_path(dest)
 
     def save_draft_export(self) -> dict[str, Any]:
         return self._edit.save_draft_export()

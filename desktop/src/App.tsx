@@ -78,14 +78,15 @@ export default function App() {
   });
   editSessionRef.current = edit;
 
+  const { loadEditPage, setEditSync } = edit;
   const handleLoadDroppedPaths = useCallback(
     async (paths: string[]) => {
       const snap = await api.loadFiles(paths);
       setSnapshot(snap);
-      edit.setEditSync("clean");
-      if (snap.is_edit_mode) void edit.loadEditPage(snap.current_img_index);
+      setEditSync("clean");
+      if (snap.is_edit_mode) void loadEditPage(snap.current_img_index);
     },
-    [edit, setSnapshot],
+    [loadEditPage, setEditSync, setSnapshot],
   );
 
   const { isDragOver, dropzoneProps } = useDesktopBridge({

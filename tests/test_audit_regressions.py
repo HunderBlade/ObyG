@@ -167,3 +167,69 @@ def test_http_server_rejects_foreign_host_header(tmp_path: Path) -> None:
         conn.close()
     finally:
         srv.stop()
+
+
+def test_partial_batch_ocr_strips_furigana_on_page_completed(tmp_path: Path) -> None:
+    from ObyG.ocr.batch_runner import PageResult
+
+    img = tmp_path / "001.png"
+    img.write_bytes(b"fake")
+    state = ServerAppState(
+        config_file=tmp_path / "config.json",
+        checkpoints_dir=tmp_path / "checkpoints",
+    )
+    state.update_config({"api_key": "test-key", "source_language": "jp"})
+    state.load_paths([str(img)])
+
+    captured: dict[str, object] = {}
+
+    class _FakeRunner:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def start(self):
+            pass
+
+    with patch("ObyG.server.ocr_service.OcrBatchRunner", _FakeRunner):
+        state.start_batch_ocr()
+        on_page_completed = captured["on_page_completed"]
+        on_page_completed(
+            PageResult(
+                page_index=0,
+                filename="001.png",
+                items=[{"id": 1, "text": "漢字《かんじ》だ", "box_2d": [0, 0, 10, 10]}],
+                attempts=1,
+                elapsed_sec=0.1,
+            )
+        )
+        state.cancel_ocr()
+
+    assert state.ocr_results[0][0]["text"] == "漢字だ"
+    assert state.doc.with_furigana(0, state.ocr_results[0])[0]["text"] == "漢字《かんじ》だ"
+
+
+def test_start_batch_ocr_aborts_if_cancelled_before_runner_start(tmp_path: Path) -> None:
+    img = tmp_path / "001.png"
+    img.write_bytes(b"fake")
+    state = ServerAppState(
+        config_file=tmp_path / "config.json",
+        checkpoints_dir=tmp_path / "checkpoints",
+    )
+    state.update_config({"api_key": "test-key"})
+    state.load_paths([str(img)])
+
+    started_calls: list[bool] = []
+
+    class _RacingRunner:
+        def __init__(self, **kwargs):
+            state.cancel_ocr()
+
+        def start(self):
+            started_calls.append(True)
+
+    with patch("ObyG.server.ocr_service.OcrBatchRunner", _RacingRunner):
+        res = state.start_batch_ocr()
+
+    assert res == {"started": False}
+    assert started_calls == []
+    assert state._runner is None

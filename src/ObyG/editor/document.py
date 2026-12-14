@@ -140,6 +140,8 @@ class ChapterDocument:
 
     def ensure_page_history(self, page_index: int) -> EditPageHistory:
         """Return existing EditPageHistory for page_index or initialize from current items."""
+        if not (0 <= page_index < len(self.image_files)):
+            raise IndexError("Page index out of range")
         hist = self.edit_histories.get(page_index)
         if hist is None:
             hist = EditPageHistory()
@@ -200,9 +202,9 @@ class ChapterDocument:
 
     def reset_page(self, page_index: int) -> tuple[list[dict[str, Any]], EditPageHistory]:
         """Restore page_index to its original_ocr_results snapshot."""
+        hist = self.ensure_page_history(page_index)
         orig = copy.deepcopy(self.original_ocr_results.get(page_index, []))
         self.ocr_results[page_index] = orig
-        hist = self.ensure_page_history(page_index)
         hist.push(EditSnapshot.from_items(orig, selected_row=0 if orig else -1, cursor_pos=0))
         return orig, hist
 

@@ -124,6 +124,9 @@ export function SetupPanel({
   const handleStart = async () => {
     setError("");
     try {
+      if (apiKeyDraft !== config.api_key) {
+        await onUpdateConfig({ api_key: apiKeyDraft });
+      }
       await api.startOcr();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

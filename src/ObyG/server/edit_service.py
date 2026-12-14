@@ -15,7 +15,6 @@ from ObyG.editor.export import (
     format_chapter_interleaved_export_text,
     has_any_translation,
 )
-from ObyG.editor.state import EditPageHistory
 from ObyG.infra.image_utils import (
     build_page_checkpoint_keys,
     collect_image_files,
@@ -42,9 +41,6 @@ class EditService:
 
     def __init__(self, state: ServerAppState) -> None:
         self._state = state
-
-    def ensure_page_history(self, index: int) -> EditPageHistory:
-        return self._state.doc.ensure_page_history(index)
 
     def enter_edit_mode(self, index: int | None = None) -> dict[str, Any]:
         s = self._state

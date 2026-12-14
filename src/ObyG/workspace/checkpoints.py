@@ -754,7 +754,7 @@ class CheckpointStore:
             else self._checkpoints_dir.parent / "external_checkpoints.json"
         )
         self._meta_cache: dict[Path, tuple[int, int, CheckpointSummary | None]] = {}
-        self._registry_lock = threading.Lock()
+        self._meta_lock = threading.Lock()
 
     @property
     def checkpoints_dir(self) -> Path:
@@ -771,7 +771,9 @@ class CheckpointStore:
             return False
 
     def _invalidate_cache(self, cp_file: Path) -> None:
-        self._meta_cache.pop(cp_file.resolve(), None)
+        resolved = cp_file.resolve()
+        with self._meta_lock:
+            self._meta_cache.pop(resolved, None)
         _invalidate_checkpoint_meta(cp_file)
 
     def _load_summary(self, cp_file: Path) -> CheckpointSummary | None:
@@ -785,11 +787,13 @@ class CheckpointStore:
         except OSError:
             self._invalidate_cache(cp_file)
             return None
-        cached = self._meta_cache.get(resolved)
+        with self._meta_lock:
+            cached = self._meta_cache.get(resolved)
         if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
             return cached[2]
         summary = load_checkpoint_summary(cp_file)
-        self._meta_cache[resolved] = (sig[0], sig[1], summary)
+        with self._meta_lock:
+            self._meta_cache[resolved] = (sig[0], sig[1], summary)
         return summary
 
     def storage_paths(self, chapter_dir: Path, storage_mode: str) -> tuple[Path, Path | None]:
@@ -803,7 +807,20 @@ class CheckpointStore:
 
     def resolve_existing(self, chapter_dir: Path) -> tuple[Path | None, Path | None]:
         """Return (primary, backup) existing checkpoints for chapter_dir, preferring the newer copy."""
-        return resolve_chapter_checkpoint(self._checkpoints_dir, chapter_dir)
+        folder_cp = build_folder_checkpoint_path(chapter_dir)
+        app_cp = build_checkpoint_path(self._checkpoints_dir, chapter_dir)
+        folder_sum = self._load_summary(folder_cp)
+        app_sum = self._load_summary(app_cp)
+
+        if folder_sum is not None and app_sum is not None:
+            if is_app_copy_newer(folder_cp, folder_sum.updated_at, app_cp, app_sum.updated_at):
+                return app_cp, folder_cp
+            return folder_cp, app_cp
+        if folder_sum is not None:
+            return folder_cp, None
+        if app_sum is not None:
+            return app_cp, None
+        return None, None
 
     def can_reopen(self, chapter_dir: Path) -> bool:
         """Return True if chapter_dir has a reopenable checkpoint in folder or app storage."""
@@ -814,13 +831,11 @@ class CheckpointStore:
         """Register cp_file in external_checkpoints.json if stored outside checkpoints_dir."""
         if self._is_in_app_dir(cp_file):
             return
-        with self._registry_lock:
-            register_external_checkpoint(self._external_registry_file, cp_file)
+        register_external_checkpoint(self._external_registry_file, cp_file)
 
     def unregister_external(self, cp_file: Path) -> None:
         """Remove cp_file from external_checkpoints.json if present."""
-        with self._registry_lock:
-            unregister_external_checkpoint(self._external_registry_file, cp_file)
+        unregister_external_checkpoint(self._external_registry_file, cp_file)
 
     def probe_folder(self, folder: Path) -> list[tuple[str, Path]]:
         """Probe a folder with no images for portable checkpoint JSON or .txt exports."""
@@ -897,6 +912,11 @@ class CheckpointStore:
                         backup_sum.updated_at,
                     ):
                         cp = load_checkpoint(cand_backup)
+        else:
+            if work_dir.is_dir():
+                cand_folder = build_folder_checkpoint_path(work_dir)
+                if cand_folder.exists():
+                    backup_file = cand_folder
 
         return OpenedCheckpoint(
             checkpoint=cp,
@@ -1002,11 +1022,10 @@ class CheckpointStore:
 
     def list(self) -> list[CheckpointSummary]:
         """List saved checkpoints across app and external locations, deduplicated newest-first."""
-        with self._registry_lock:
-            return list_saved_checkpoints(
-                self._checkpoints_dir,
-                external_registry_file=self._external_registry_file,
-            )
+        return list_saved_checkpoints(
+            self._checkpoints_dir,
+            external_registry_file=self._external_registry_file,
+        )
 
     def rename(self, checkpoint_path: Path | str, new_name: str) -> CheckpointSummary:
         """Rename a saved checkpoint (and any paired backup copy)."""
@@ -1057,5 +1076,6 @@ class CheckpointStore:
                 removed += 1
             self._invalidate_cache(item.checkpoint_file)
             self.unregister_external(item.checkpoint_file)
-        self._meta_cache.clear()
+        with self._meta_lock:
+            self._meta_cache.clear()
         return removed

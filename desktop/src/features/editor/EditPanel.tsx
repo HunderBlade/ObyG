@@ -15,6 +15,7 @@ import {
   type MultiRowEdit,
   type RowEdit,
 } from "../../lib/rowOps";
+import { useConfirmOpen } from "../layout/ConfirmDialog";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
 import { EditToolbar } from "./EditToolbar";
 
@@ -90,6 +91,7 @@ export function EditPanel({
     commitItems: onItemsChange,
   } = session;
   const items = editPage?.items ?? [];
+  const confirmOpen = useConfirmOpen();
   const canUndo = editPage?.can_undo ?? false;
   const canRedo = editPage?.can_redo ?? false;
 
@@ -140,12 +142,12 @@ export function EditPanel({
     if (!edit) return;
     const nextSel = edit.items.length > 0 ? [edit.selected] : [];
     const nextPrimary = edit.items.length > 0 ? edit.selected : -1;
-    await onItemsChange(edit.items, true, nextPrimary, nextSel);
+    await onItemsChange(edit.items, nextPrimary, nextSel);
   };
 
   const commitMultiRows = async (edit: MultiRowEdit | null) => {
     if (!edit) return;
-    await onItemsChange(edit.items, true, edit.primaryIndex, edit.selectedIndices);
+    await onItemsChange(edit.items, edit.primaryIndex, edit.selectedIndices);
   };
   const commitMultiRowsRef = useRef(commitMultiRows);
   commitMultiRowsRef.current = commitMultiRows;
@@ -169,7 +171,7 @@ export function EditPanel({
 
   // Global EditPanel keyboard shortcuts when focus is outside text inputs (e.g. after Ctrl+Clicking No. or image boxes)
   useEffect(() => {
-    if (shortcutsDisabled) return;
+    if (shortcutsDisabled || confirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const active = document.activeElement;
       if (
@@ -193,7 +195,7 @@ export function EditPanel({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shortcutsDisabled]);
+  }, [shortcutsDisabled, confirmOpen]);
 
   // Pointer drag lifecycle + auto-scroll
   const isDragActive = dragState.kind !== "idle";
