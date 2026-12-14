@@ -15,14 +15,12 @@ from ObyG.editor.export import (
     format_chapter_interleaved_export_text,
     has_any_translation,
 )
-from ObyG.editor.state import EditPageHistory, EditSnapshot, renumber_edit_items
+from ObyG.editor.state import EditPageHistory
 from ObyG.infra.image_utils import (
     build_page_checkpoint_keys,
     collect_image_files,
     common_image_root,
 )
-from ObyG.ocr.furigana import strip_ruby
-from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
     BatchCheckpoint,
     CheckpointSummary,
@@ -46,23 +44,16 @@ class EditService:
         self._state = state
 
     def ensure_page_history(self, index: int) -> EditPageHistory:
-        s = self._state
-        hist = s.edit_histories.get(index)
-        if hist is None:
-            hist = EditPageHistory()
-            items = copy.deepcopy(s.ocr_results.get(index, []))
-            hist.reset(EditSnapshot.from_items(items, selected_row=0 if items else -1, cursor_pos=0))
-            s.edit_histories[index] = hist
-        return hist
+        return self._state.doc.ensure_page_history(index)
 
     def enter_edit_mode(self, index: int | None = None) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            if not s.image_files:
+            if not s.doc.image_files:
                 raise ValueError("Chưa có ảnh để chỉnh sửa.")
-            has_results = bool(s.ocr_results)
-            has_images = any(s.has_page_images)
-            root_dir = common_image_root(s.image_files) if has_images else None
+            has_results = bool(s.doc.ocr_results)
+            has_images = any(s.doc.has_page_images)
+            root_dir = common_image_root(s.doc.image_files) if has_images else None
             can_reopen = bool(root_dir is not None and s._checkpoint_store.can_reopen(root_dir))
 
         if not has_results and can_reopen and root_dir is not None:
@@ -71,15 +62,11 @@ class EditService:
                 return self.open_checkpoint(str(primary))
 
         with s._lock:
-            policy = resolve_translation_policy(s._config.translation_mode, s._config.prompt_mode)
-            s._editor_session.current_page = s.current_img_index
-            s._editor_session.histories = s.edit_histories
-            s.current_img_index = s._editor_session.enter(
-                s.ocr_results,
-                len(s.image_files),
-                index=index,
-                translation_enabled=policy.enabled,
-            )
+            s._workspace.enter_edit()
+            if index is not None and 0 <= index < len(s.doc.image_files):
+                s.doc.current_page = index
+            if s.doc.image_files:
+                s.doc.ensure_page_history(s.doc.current_page)
             s.saved_output_path = None
             s.saved_export_paths.clear()
         snap = s.get_snapshot()
@@ -89,7 +76,7 @@ class EditService:
     def exit_edit_mode(self) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            s._editor_session.exit(clear_histories=False)
+            s._workspace.exit_edit()
             s.saved_output_path = None
             s.saved_export_paths.clear()
         self.persist_checkpoint()
@@ -100,11 +87,11 @@ class EditService:
     def get_edit_page(self, index: int) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            if not (0 <= index < len(s.image_files)):
+            if not (0 <= index < len(s.doc.image_files)):
                 raise IndexError("Page index out of range")
-            s.current_img_index = index
-            items = s._attach_ruby_field(index, s.ocr_results.get(index, []))
-            hist = self.ensure_page_history(index)
+            s.doc.current_page = index
+            items = s.doc.attach_ruby_field(index, s.doc.ocr_results.get(index, []))
+            hist = s.doc.ensure_page_history(index)
             return {
                 "index": index,
                 "items": items,
@@ -122,17 +109,16 @@ class EditService:
     ) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            if not (0 <= index < len(s.image_files)):
-                raise IndexError("Page index out of range")
-            plain_in = [{**it, "text": strip_ruby(str(it.get("text", "")))} for it in items]
-            cleaned = renumber_edit_items(plain_in)
-            s.ocr_results[index] = cleaned
-            hist = self.ensure_page_history(index)
-            if record_history:
-                hist.push(EditSnapshot.from_items(cleaned, selected_row=selected_row, cursor_pos=cursor_pos))
+            cleaned, hist = s.doc.update_page_items(
+                index,
+                items,
+                record_history=record_history,
+                selected_row=selected_row,
+                cursor_pos=cursor_pos,
+            )
             res = {
                 "index": index,
-                "items": s._attach_ruby_field(index, cleaned),
+                "items": s.doc.attach_ruby_field(index, cleaned),
                 "can_undo": hist.can_undo,
                 "can_redo": hist.can_redo,
             }
@@ -142,16 +128,10 @@ class EditService:
     def undo_page(self, index: int) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            hist = self.ensure_page_history(index)
-            snap = hist.undo()
-            if snap is not None:
-                items = snap.to_items()
-                s.ocr_results[index] = items
-            else:
-                items = copy.deepcopy(s.ocr_results.get(index, []))
+            items, snap, hist = s.doc.undo(index)
             return {
                 "index": index,
-                "items": s._attach_ruby_field(index, items),
+                "items": s.doc.attach_ruby_field(index, items),
                 "selected_row": snap.selected_row if snap else 0,
                 "cursor_pos": snap.cursor_pos if snap else 0,
                 "can_undo": hist.can_undo,
@@ -161,16 +141,10 @@ class EditService:
     def redo_page(self, index: int) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            hist = self.ensure_page_history(index)
-            snap = hist.redo()
-            if snap is not None:
-                items = snap.to_items()
-                s.ocr_results[index] = items
-            else:
-                items = copy.deepcopy(s.ocr_results.get(index, []))
+            items, snap, hist = s.doc.redo(index)
             return {
                 "index": index,
-                "items": s._attach_ruby_field(index, items),
+                "items": s.doc.attach_ruby_field(index, items),
                 "selected_row": snap.selected_row if snap else 0,
                 "cursor_pos": snap.cursor_pos if snap else 0,
                 "can_undo": hist.can_undo,
@@ -180,13 +154,10 @@ class EditService:
     def reset_page(self, index: int) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            orig = copy.deepcopy(s.original_ocr_results.get(index, []))
-            s.ocr_results[index] = orig
-            hist = self.ensure_page_history(index)
-            hist.push(EditSnapshot.from_items(orig, selected_row=0 if orig else -1, cursor_pos=0))
+            orig, hist = s.doc.reset_page(index)
             return {
                 "index": index,
-                "items": s._attach_ruby_field(index, orig),
+                "items": s.doc.attach_ruby_field(index, orig),
                 "can_undo": hist.can_undo,
                 "can_redo": hist.can_redo,
             }
@@ -377,17 +348,16 @@ class EditService:
         ]
         default_export = build_default_export_path([work_dir / p.name for p in files]) if not all(has_images) else build_default_export_path(files)
 
+        pages_items: dict[int, list[dict[str, Any]]] = {}
+        for idx, key in enumerate(page_keys):
+            raw_items = cp.pages.get(key) or cp.pages.get(files[idx].name)
+            if raw_items is not None:
+                pages_items[idx] = raw_items
+
         with s._lock:
             s._workspace.open_checkpoint()
-            s.image_files = files
-            s.has_page_images = has_images
-            s.current_img_index = 0
-            s.ocr_results.clear()
-            s.original_ocr_results.clear()
-            s.page_ruby.clear()
-            s.edit_histories.clear()
+            s.doc.load_from_checkpoint(files, has_images, pages_items)
             s._media.clear()
-            s.media_revision += 1
             s.active_checkpoint_file = cp_file
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = resolved_root or work_dir
@@ -400,15 +370,9 @@ class EditService:
             )
             s.saved_output_path = Path(local_exported[0]) if local_exported else None
             s.saved_export_paths = list(local_exported)
-            for idx, key in enumerate(page_keys):
-                raw_items = cp.pages.get(key) or cp.pages.get(files[idx].name)
-                if raw_items is not None:
-                    cleaned = s._take_furigana(idx, copy.deepcopy(raw_items))
-                    s.ocr_results[idx] = cleaned
-                    s.original_ocr_results[idx] = copy.deepcopy(cleaned)
-            s._workspace.has_ocr_results = bool(s.ocr_results)
+            s._workspace.has_ocr_results = bool(s.doc.ocr_results)
             s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s.status_text = status_message.format(count=len(s.ocr_results))
+            s.status_text = status_message.format(count=len(s.doc.ocr_results))
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
@@ -470,86 +434,13 @@ class EditService:
         if not new_images:
             raise ValueError("Không tìm thấy ảnh hợp lệ trong thư mục đã chọn.")
 
-        new_keys = build_page_checkpoint_keys(new_images)
-        new_by_key = {k: (i, p) for i, (k, p) in enumerate(zip(new_keys, new_images))}
-        new_by_name: dict[str, tuple[int, Path]] = {}
-        for i, p in enumerate(new_images):
-            new_by_name.setdefault(p.name, (i, p))
-
         with s._lock:
-            old_files = list(s.image_files)
-            old_keys = build_page_checkpoint_keys(old_files) if old_files else []
-            old_results = copy.deepcopy(s.ocr_results)
-            old_orig = copy.deepcopy(s.original_ocr_results)
-            old_ruby = dict(s.page_ruby)
-            old_hist = dict(s.edit_histories)
-
-            # Check if any page matches by relative key or filename
-            matched_indices: dict[int, int] = {}
-            used_new: set[int] = set()
-            for old_idx, old_k in enumerate(old_keys):
-                hit = new_by_key.get(old_k) or new_by_name.get(old_files[old_idx].name)
-                if hit is not None and hit[0] not in used_new:
-                    matched_indices[old_idx] = hit[0]
-                    used_new.add(hit[0])
-
-            if not matched_indices and len(new_images) == len(old_files):
-                for idx in range(len(old_files)):
-                    matched_indices[idx] = idx
-                    used_new.add(idx)
-
-            final_files: list[Path] = []
-            final_has_img: list[bool] = []
-            final_results: dict[int, list[dict[str, Any]]] = {}
-            final_orig: dict[int, list[dict[str, Any]]] = {}
-            final_ruby: dict[int, Any] = {}
-            final_hist: dict[int, EditPageHistory] = {}
-
-            if len(matched_indices) == len(old_files) and len(new_images) == len(old_files):
-                # 1-to-1 binding in new image order
-                inv_match = {new_idx: old_idx for old_idx, new_idx in matched_indices.items()}
-                for new_idx, img_p in enumerate(new_images):
-                    final_files.append(img_p)
-                    final_has_img.append(True)
-                    old_idx = inv_match[new_idx]
-                    if old_idx in old_results:
-                        final_results[new_idx] = old_results[old_idx]
-                    if old_idx in old_orig:
-                        final_orig[new_idx] = old_orig[old_idx]
-                    if old_idx in old_ruby:
-                        final_ruby[new_idx] = old_ruby[old_idx]
-                    if old_idx in old_hist:
-                        final_hist[new_idx] = old_hist[old_idx]
-            else:
-                # Partial match: bind matched pages to their images, keep unmatched pages text-only
-                for old_idx, old_p in enumerate(old_files):
-                    if old_idx in matched_indices:
-                        final_files.append(new_images[matched_indices[old_idx]])
-                        final_has_img.append(True)
-                    else:
-                        final_files.append(old_p)
-                        final_has_img.append(False)
-                    if old_idx in old_results:
-                        final_results[old_idx] = old_results[old_idx]
-                    if old_idx in old_orig:
-                        final_orig[old_idx] = old_orig[old_idx]
-                    if old_idx in old_ruby:
-                        final_ruby[old_idx] = old_ruby[old_idx]
-                    if old_idx in old_hist:
-                        final_hist[old_idx] = old_hist[old_idx]
-
-            s.image_files = final_files
-            s.has_page_images = final_has_img
-            s.ocr_results = final_results
-            s.original_ocr_results = final_orig
-            s.page_ruby = final_ruby
-            s.edit_histories = final_hist
+            has_img_count, total_count = s.doc.attach_image_folder(new_images)
             s._media.clear()
-            s.media_revision += 1
             s.active_work_dir = folder
             s.output_file = build_default_export_path(new_images)
             s.folder_output_path = folder_export_path([str(folder)], new_images)
-            s.status_text = f"Đã gắn thư mục ảnh ({sum(final_has_img)}/{len(final_files)} trang có ảnh)"
+            s.status_text = f"Đã gắn thư mục ảnh ({has_img_count}/{total_count} trang có ảnh)"
 
         self.persist_checkpoint()
         snap = s.get_snapshot()

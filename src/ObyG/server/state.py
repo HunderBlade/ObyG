@@ -7,12 +7,12 @@ import queue
 import threading
 from typing import Any, Callable
 
+from ObyG.editor.document import ChapterDocument
 from ObyG.editor.export import (
     build_default_export_path,
     folder_export_path,
     has_any_translation,
 )
-from ObyG.editor.session import EditorSession
 from ObyG.editor.state import EditPageHistory
 from ObyG.infra.api_errors import PER_KEY_FATAL_KINDS
 from ObyG.infra.gemini_client import (
@@ -66,14 +66,7 @@ class ServerAppState:
         self._config: AppConfig = load_config(self._config_file)
 
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
-        self.image_files: list[Path] = []
-        self.has_page_images: list[bool] = []
-        self.current_img_index: int = 0
-        self.media_revision: int = 0
-        self.ocr_results: dict[int, list[dict[str, Any]]] = {}
-        self.original_ocr_results: dict[int, list[dict[str, Any]]] = {}
-        self.page_ruby: dict[int, PageRuby] = {}
-        self.edit_histories: dict[int, EditPageHistory] = {}
+        self.doc = ChapterDocument()
 
         self.output_file: Path | None = None
         self.folder_output_path: Path | None = None
@@ -85,7 +78,6 @@ class ServerAppState:
         self._pending_chapter_name: str | None = None
 
         self._workspace = WorkspaceMachine()
-        self._editor_session = EditorSession(self._workspace)
         self._job_meta = JobSnapshot(kind=JobKind.IDLE)
         self._active_key_pool: ApiKeyPool | None = None
         self.progress_ratio: float = 0.0
@@ -114,6 +106,70 @@ class ServerAppState:
         self._translation = TranslationService(self)
         self._edit = EditService(self)
         self._updater = UpdateService(self)
+
+    @property
+    def image_files(self) -> list[Path]:
+        return self.doc.image_files
+
+    @image_files.setter
+    def image_files(self, value: list[Path]) -> None:
+        self.doc.image_files = value
+
+    @property
+    def has_page_images(self) -> list[bool]:
+        return self.doc.has_page_images
+
+    @has_page_images.setter
+    def has_page_images(self, value: list[bool]) -> None:
+        self.doc.has_page_images = value
+
+    @property
+    def current_img_index(self) -> int:
+        return self.doc.current_page
+
+    @current_img_index.setter
+    def current_img_index(self, value: int) -> None:
+        self.doc.current_page = value
+
+    @property
+    def media_revision(self) -> int:
+        return self.doc.media_revision
+
+    @media_revision.setter
+    def media_revision(self, value: int) -> None:
+        self.doc.media_revision = value
+
+    @property
+    def ocr_results(self) -> dict[int, list[dict[str, Any]]]:
+        return self.doc.ocr_results
+
+    @ocr_results.setter
+    def ocr_results(self, value: dict[int, list[dict[str, Any]]]) -> None:
+        self.doc.ocr_results = value
+
+    @property
+    def original_ocr_results(self) -> dict[int, list[dict[str, Any]]]:
+        return self.doc.original_ocr_results
+
+    @original_ocr_results.setter
+    def original_ocr_results(self, value: dict[int, list[dict[str, Any]]]) -> None:
+        self.doc.original_ocr_results = value
+
+    @property
+    def page_ruby(self) -> dict[int, PageRuby]:
+        return self.doc.page_ruby
+
+    @page_ruby.setter
+    def page_ruby(self, value: dict[int, PageRuby]) -> None:
+        self.doc.page_ruby = value
+
+    @property
+    def edit_histories(self) -> dict[int, EditPageHistory]:
+        return self.doc.edit_histories
+
+    @edit_histories.setter
+    def edit_histories(self, value: dict[int, EditPageHistory]) -> None:
+        self.doc.edit_histories = value
 
     # ------------------------------------------------------------------
     # SSE Pub/Sub & Logging
@@ -400,15 +456,9 @@ class ServerAppState:
             raise ValueError("Không tìm thấy ảnh hợp lệ trong đường dẫn đã chọn.")
         with self._lock:
             self._workspace.on_files_loaded(True)
-            self.image_files = extracted
-            self.has_page_images = [True] * len(extracted)
-            self.current_img_index = 0
-            self.ocr_results.clear()
-            self.original_ocr_results.clear()
-            self.page_ruby.clear()
-            self.edit_histories.clear()
-            self.output_file = build_default_export_path(self.image_files)
-            self.folder_output_path = folder_export_path(paths, self.image_files)
+            self.doc.reset_for_images(extracted)
+            self.output_file = build_default_export_path(self.doc.image_files)
+            self.folder_output_path = folder_export_path(paths, self.doc.image_files)
             self.saved_output_path = None
             self.saved_export_paths.clear()
             self.active_checkpoint_file = None
@@ -463,13 +513,13 @@ class ServerAppState:
         return self._ocr.ocr_single_page(image_path, cfg)
 
     def _take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.take_furigana(page_index, items)
+        return self.doc.take_furigana(page_index, items)
 
     def _with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.with_furigana(page_index, items)
+        return self.doc.with_furigana(page_index, items)
 
     def _attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.attach_ruby_field(page_index, plain_items)
+        return self.doc.attach_ruby_field(page_index, plain_items)
 
     def start_batch_ocr(self) -> dict[str, Any]:
         return self._ocr.start_batch_ocr()
@@ -522,7 +572,7 @@ class ServerAppState:
     # Edit Mode, Export & Checkpoints Delegation
     # ------------------------------------------------------------------
     def _ensure_page_history(self, index: int) -> EditPageHistory:
-        return self._edit.ensure_page_history(index)
+        return self.doc.ensure_page_history(index)
 
     def _persist_checkpoint(self) -> None:
         self._edit.persist_checkpoint()

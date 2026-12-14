@@ -155,11 +155,7 @@ class TranslationService:
                     # event): drop its results instead of overwriting the user's data.
                     if s._translate_cancel_event is cancel_ev:
                         for p, vi_lines in res.translations.items():
-                            cur = s.ocr_results.get(p, [])
-                            for i, vi in enumerate(vi_lines):
-                                if i < len(cur):
-                                    cur[i]["vi_text"] = vi
-                            s.edit_histories.pop(p, None)
+                            s.doc.apply_page_translation(p, vi_lines)
                         s.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
             except Exception as exc:
                 s.log(f"❌ Lỗi dịch: {exc}")

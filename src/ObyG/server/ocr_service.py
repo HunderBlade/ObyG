@@ -6,7 +6,6 @@ import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ObyG.editor.state import EditSnapshot, renumber_edit_items
 from ObyG.infra.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -28,7 +27,6 @@ from ObyG.ocr.batch_runner import (
     ProgressSnapshot,
     format_progress_status,
 )
-from ObyG.ocr.furigana import PageRuby, strip_ruby
 from ObyG.ocr.local_ocr_pipeline import (
     build_local_ocr_request,
     build_local_ocr_requests,
@@ -230,29 +228,6 @@ class OcrService:
                 except Exception:
                     pass
 
-    def take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ruby = PageRuby()
-        cleaned = ruby.take(items)
-        self._state.page_ruby[page_index] = ruby
-        return cleaned
-
-    def with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ruby = self._state.page_ruby.get(page_index)
-        return ruby.restore(items) if ruby is not None else items
-
-    def attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        plain_copy = [
-            {**it, "text": strip_ruby(str(it.get("text", "")))}
-            for it in copy.deepcopy(plain_items)
-        ]
-        annotated = self.with_furigana(page_index, copy.deepcopy(plain_copy))
-        out: list[dict[str, Any]] = []
-        for plain_it, ann_it in zip(plain_copy, annotated):
-            entry = dict(plain_it)
-            entry["ruby_text"] = str(ann_it.get("text", plain_it["text"]))
-            out.append(entry)
-        return out
-
     def start_batch_ocr(self) -> dict[str, Any]:
         s = self._state
         with s._lock:
@@ -282,10 +257,7 @@ class OcrService:
             if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
                 s._checkpoint_store.register_external(cp_file)
             s._pending_chapter_name = preserved_chapter_name
-            s.ocr_results.clear()
-            s.original_ocr_results.clear()
-            s.page_ruby.clear()
-            s.edit_histories.clear()
+            s.doc.reset_for_ocr()
             if s._workspace.phase == WorkspacePhase.EDITING:
                 s._workspace.phase = WorkspacePhase.READY
             s.progress_ratio = 0.0
@@ -347,9 +319,7 @@ class OcrService:
                 s._active_key_pool = None
                 for idx, res in results.items():
                     if res.items is not None:
-                        cleaned = self.take_furigana(idx, copy.deepcopy(res.items))
-                        s.ocr_results[idx] = cleaned
-                        s.original_ocr_results[idx] = copy.deepcopy(cleaned)
+                        s.doc.set_page_ocr_result(idx, res.items)
                 s._workspace.has_ocr_results = bool(s.ocr_results)
                 s.progress_ratio = 1.0
                 s._job_meta = JobSnapshot(
@@ -548,26 +518,13 @@ class OcrService:
                     new_items = s._translation.maybe_translate_region_items(index, new_items)
 
                 with s._lock:
-                    existing = list(s.ocr_results.get(index, []))
-                    ruby_obj = s.page_ruby.get(index)
-                    if ruby_obj is None:
-                        ruby_obj = PageRuby()
-                        s.page_ruby[index] = ruby_obj
-                    plain_new = ruby_obj.take(new_items)
-                    merged = renumber_edit_items(existing + plain_new)
-                    s.ocr_results[index] = merged
-                    hist = s._ensure_page_history(index)
-                    hist.push(EditSnapshot.from_items(merged, selected_row=max(0, len(merged) - 1), cursor_pos=0))
-                    res_items = self.attach_ruby_field(index, merged)
+                    merged = s.doc.append_region_items(index, new_items)
+                    res_items = s.doc.attach_ruby_field(index, merged)
             else:
                 full_items = self.ocr_single_page(img_path, cfg)
                 with s._lock:
-                    cleaned = self.take_furigana(index, copy.deepcopy(full_items))
-                    s.ocr_results[index] = cleaned
-                    s.original_ocr_results[index] = copy.deepcopy(cleaned)
-                    hist = s._ensure_page_history(index)
-                    hist.push(EditSnapshot.from_items(cleaned, selected_row=0 if cleaned else -1, cursor_pos=0))
-                    res_items = self.attach_ruby_field(index, cleaned)
+                    cleaned = s.doc.set_page_ocr_result(index, full_items, record_history=True)
+                    res_items = s.doc.attach_ruby_field(index, cleaned)
         finally:
             with s._lock:
                 s._workspace.finish_reocr()
