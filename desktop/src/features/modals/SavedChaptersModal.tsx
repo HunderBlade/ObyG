@@ -18,6 +18,9 @@ import type {
   WorkspaceSnapshot,
 } from "../../api/types";
 
+const CLEAR_ALL_CONFIRM_KEY = "__ALL__";
+const DELETE_CONFIRM_TIMEOUT_MS = 3000;
+
 interface Props {
   open: boolean;
   storageMode: CheckpointStorageMode;
@@ -41,6 +44,8 @@ export function SavedChaptersModal({
   const [editingFile, setEditingFile] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [renaming, setRenaming] = useState(false);
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -50,6 +55,8 @@ export function SavedChaptersModal({
     setEditingFile(null);
     setDraftName("");
     setRenaming(false);
+    setPendingDeleteKey(null);
+    setDeleting(false);
     api
       .listCheckpoints()
       .then((res) => setItems(res.items))
@@ -57,27 +64,36 @@ export function SavedChaptersModal({
       .finally(() => setLoading(false));
   }, [open]);
 
-  // Intercept Escape in capture phase while renaming so global Escape doesn't close the modal
   useEffect(() => {
-    if (!open || !editingFile) return;
+    if (!open || !pendingDeleteKey) return;
+    const timer = window.setTimeout(() => setPendingDeleteKey(null), DELETE_CONFIRM_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, pendingDeleteKey]);
+
+  // Intercept Escape in capture phase while confirming delete or renaming so global Escape doesn't close the modal
+  useEffect(() => {
+    if (!open || (!editingFile && !pendingDeleteKey)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (!renaming) {
+        if (pendingDeleteKey !== null) {
+          setPendingDeleteKey(null);
+        } else if (!renaming) {
           setEditingFile(null);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, editingFile, renaming]);
+  }, [open, editingFile, renaming, pendingDeleteKey]);
 
   if (!open) return null;
 
   const startRename = (item: CheckpointSummary) => {
-    if (renaming) return;
+    if (renaming || deleting) return;
     setError("");
+    setPendingDeleteKey(null);
     setEditingFile(item.checkpoint_file);
     setDraftName(item.chapter_name);
   };
@@ -100,6 +116,7 @@ export function SavedChaptersModal({
   };
 
   const handleOpenCheckpoint = async (cpFile: string) => {
+    setPendingDeleteKey(null);
     try {
       const snap = await api.openCheckpoint(cpFile);
       onOpenedSnapshot(snap);
@@ -110,6 +127,7 @@ export function SavedChaptersModal({
   };
 
   const handleReopenTxt = async () => {
+    setPendingDeleteKey(null);
     const txtPath = await window.pywebview?.api?.pick_open_txt();
     if (!txtPath) return;
     try {
@@ -122,17 +140,13 @@ export function SavedChaptersModal({
   };
 
   const handleDeleteOne = async (item: CheckpointSummary) => {
-    if (item.storage_kind && item.storage_kind !== "app") {
-      const ok = await confirm({
-        title: "Xóa checkpoint ở thư mục OCR?",
-        message:
-          "Thao tác này sẽ xóa file obyg_checkpoint.json trong thư mục OCR và bản sao dự phòng trong ứng dụng (không xóa ảnh gốc hoặc file .txt).",
-        confirmText: "Xóa checkpoint",
-        cancelText: "Hủy",
-        variant: "danger",
-      });
-      if (!ok) return;
+    if (deleting) return;
+    if (pendingDeleteKey !== item.checkpoint_file) {
+      setPendingDeleteKey(item.checkpoint_file);
+      return;
     }
+    setPendingDeleteKey(null);
+    setDeleting(true);
     try {
       const res = await api.deleteCheckpoint(item.checkpoint_file);
       if (res.deleted) {
@@ -143,22 +157,36 @@ export function SavedChaptersModal({
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleClearAll = async () => {
-    if (!items.length) return;
+    if (!items.length || deleting) return;
+    if (pendingDeleteKey !== CLEAR_ALL_CONFIRM_KEY) {
+      setPendingDeleteKey(CLEAR_ALL_CONFIRM_KEY);
+      return;
+    }
+    setPendingDeleteKey(null);
     const ok = await confirm({
-      title: "Xóa toàn bộ checkpoint?",
-      message: "Bạn có chắc muốn xóa toàn bộ checkpoint local đã lưu?",
+      title: `Xóa toàn bộ ${items.length} chương đã lưu?`,
+      message: `Bạn có chắc muốn xóa toàn bộ ${items.length} chương đã lưu? (Không xóa ảnh gốc hoặc file .txt)`,
       confirmText: "Xóa toàn bộ",
       cancelText: "Hủy",
       variant: "danger",
     });
     if (!ok) return;
-    await api.clearAllCheckpoints();
-    setItems([]);
-    setEditingFile(null);
+    setDeleting(true);
+    try {
+      await api.clearAllCheckpoints();
+      setItems([]);
+      setEditingFile(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -427,13 +455,30 @@ export function SavedChaptersModal({
                     )}
                     <button
                       type="button"
-                      disabled={renaming}
+                      disabled={renaming || deleting}
                       onClick={() => handleDeleteOne(s)}
-                      className="p-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
-                      style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-                      title="Xóa checkpoint này"
+                      className={
+                        pendingDeleteKey === s.checkpoint_file
+                          ? "px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40 flex items-center gap-1"
+                          : "p-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
+                      }
+                      style={
+                        pendingDeleteKey === s.checkpoint_file
+                          ? {
+                              background: "var(--danger)",
+                              borderColor: "var(--danger)",
+                              color: "#fff",
+                            }
+                          : { borderColor: "var(--border)", color: "var(--text-muted)" }
+                      }
+                      title={
+                        s.storage_kind && s.storage_kind !== "app"
+                          ? "Bấm lần nữa để xóa obyg_checkpoint.json ở thư mục OCR và bản sao dự phòng (không xóa ảnh gốc hoặc file .txt)"
+                          : "Bấm lần nữa để xóa chương đã lưu này"
+                      }
                     >
                       <Trash2 className="w-3.5 h-3.5" />
+                      {pendingDeleteKey === s.checkpoint_file && <span>Xác nhận?</span>}
                     </button>
                     <button
                       type="button"
@@ -463,11 +508,23 @@ export function SavedChaptersModal({
           <button
             type="button"
             onClick={handleClearAll}
-            disabled={items.length === 0 || renaming}
-            className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
-            style={{ borderColor: "var(--border)", color: "var(--danger)" }}
+            disabled={items.length === 0 || renaming || deleting}
+            className={
+              pendingDeleteKey === CLEAR_ALL_CONFIRM_KEY
+                ? "px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-40"
+                : "px-3 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
+            }
+            style={
+              pendingDeleteKey === CLEAR_ALL_CONFIRM_KEY
+                ? {
+                    background: "var(--danger)",
+                    borderColor: "var(--danger)",
+                    color: "#fff",
+                  }
+                : { borderColor: "var(--border)", color: "var(--danger)" }
+            }
           >
-            Xóa tất cả
+            {pendingDeleteKey === CLEAR_ALL_CONFIRM_KEY ? "Xác nhận xóa tất cả?" : "Xóa tất cả"}
           </button>
           <button
             type="button"
