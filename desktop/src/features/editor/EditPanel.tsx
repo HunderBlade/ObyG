@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  BilingualLineItem,
-  EditSyncStatus,
   SourceLanguage,
   TranslationViewMode,
 } from "../../api/types";
+import type { EditSession } from "../../hooks/useEditSession";
 import { renderRubySegments } from "../../lib/ruby";
 import {
   deleteRows,
@@ -21,12 +20,8 @@ import { EditToolbar } from "./EditToolbar";
 
 interface Props {
   pageIndex: number;
-  items: BilingualLineItem[];
-  selectedRowIndex: number;
-  selectedRowIndices: number[];
+  session: EditSession;
   shortcutsDisabled?: boolean;
-  canUndo: boolean;
-  canRedo: boolean;
   isBusy: boolean;
   canReocr?: boolean;
   hasAnyTranslation: boolean;
@@ -34,33 +29,11 @@ interface Props {
   sourceLanguage?: SourceLanguage;
   fontPx: number;
   viewMode: TranslationViewMode;
-  showViInToggle: boolean;
-  rubyVisible: boolean;
-  editSync: EditSyncStatus;
-  onEditSyncChange: (status: EditSyncStatus) => void;
-  flushRef: React.MutableRefObject<(() => Promise<void>) | null>;
-  onSelectRow: (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
-  onClearMultiSelect: () => void;
-  onItemsChange: (
-    items: BilingualLineItem[],
-    recordHistory?: boolean,
-    selectedRow?: number,
-    selectedIndices?: number[]
-  ) => void | Promise<void>;
-  onUndo: () => void;
-  onRedo: () => void;
-  onResetPage: () => void;
-  onReocrPage: () => void;
   onOpenTranslateModal: () => void;
   isTranslating?: boolean;
   onCancelTranslate?: () => void;
-  onToggleRuby: () => void;
   onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
-  onToggleLanguage: () => void;
-  onSaveDraft: () => void;
-  onSaveAndClose: () => void;
-  onCancelEdit: () => void;
   onOpenExportSettings: () => void;
 }
 
@@ -90,12 +63,8 @@ const AUTO_SCROLL_MAX_STEP = 10;
 
 export function EditPanel({
   pageIndex,
-  items,
-  selectedRowIndex,
-  selectedRowIndices,
+  session,
   shortcutsDisabled = false,
-  canUndo,
-  canRedo,
   isBusy,
   canReocr = true,
   hasAnyTranslation,
@@ -103,40 +72,30 @@ export function EditPanel({
   sourceLanguage = "jp",
   fontPx,
   viewMode,
-  showViInToggle,
-  rubyVisible,
-  editSync,
-  onEditSyncChange,
-  flushRef,
-  onSelectRow,
-  onClearMultiSelect,
-  onItemsChange,
-  onUndo,
-  onRedo,
-  onResetPage,
-  onReocrPage,
   onOpenTranslateModal,
   isTranslating = false,
   onCancelTranslate,
-  onToggleRuby,
   onChangeFontPx,
   onChangeViewMode,
-  onToggleLanguage,
-  onSaveDraft,
-  onSaveAndClose,
-  onCancelEdit,
   onOpenExportSettings,
 }: Props) {
+  const {
+    editPage,
+    selectedRowIndex,
+    selectedRowIndices,
+    showViInToggle,
+    rubyVisible,
+    selectRow: onSelectRow,
+    scheduleTypingCommit,
+    commitItems: onItemsChange,
+  } = session;
+  const items = editPage?.items ?? [];
+  const canUndo = editPage?.can_undo ?? false;
+  const canRedo = editPage?.can_redo ?? false;
+
   const [dragState, setDragState] = useState<DragState>({ kind: "idle" });
   const [focusField, setFocusField] = useState<"text" | "vi_text">("text");
   const [editingJpRow, setEditingJpRow] = useState<number | null>(null);
-  const typingTimerRef = useRef<number | null>(null);
-  const pendingEditRef = useRef<{
-    pageIndex: number;
-    items: BilingualLineItem[];
-    selectedRow: number;
-    selectedIndices: number[];
-  } | null>(null);
   const cellRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const listRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -161,35 +120,8 @@ export function EditPanel({
   onSelectRowRef.current = onSelectRow;
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
-  const flushPendingTyping = async () => {
-    if (typingTimerRef.current !== null) {
-      window.clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = null;
-    }
-    const pending = pendingEditRef.current;
-    pendingEditRef.current = null;
-    if (pending && pending.pageIndex === pageIndex) {
-      await onItemsChange(pending.items, true, pending.selectedRow, pending.selectedIndices);
-      onEditSyncChange("dirty");
-    }
-  };
-
-  useEffect(() => {
-    flushRef.current = flushPendingTyping;
-    return () => {
-      flushRef.current = null;
-    };
-  });
-
   useEffect(() => {
     setDragState({ kind: "idle" });
-    return () => {
-      if (typingTimerRef.current !== null) {
-        window.clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = null;
-      }
-      pendingEditRef.current = null;
-    };
   }, [pageIndex]);
 
   useEffect(() => {
@@ -206,18 +138,14 @@ export function EditPanel({
 
   const commitRows = async (edit: RowEdit | null) => {
     if (!edit) return;
-    await flushPendingTyping();
     const nextSel = edit.items.length > 0 ? [edit.selected] : [];
     const nextPrimary = edit.items.length > 0 ? edit.selected : -1;
     await onItemsChange(edit.items, true, nextPrimary, nextSel);
-    onEditSyncChange("dirty");
   };
 
   const commitMultiRows = async (edit: MultiRowEdit | null) => {
     if (!edit) return;
-    await flushPendingTyping();
     await onItemsChange(edit.items, true, edit.primaryIndex, edit.selectedIndices);
-    onEditSyncChange("dirty");
   };
   const commitMultiRowsRef = useRef(commitMultiRows);
   commitMultiRowsRef.current = commitMultiRows;
@@ -418,22 +346,7 @@ export function EditPanel({
           }
         : it
     );
-    onEditSyncChange("typing");
-    pendingEditRef.current = { pageIndex, items: copy, selectedRow: idx, selectedIndices: [idx] };
-    onItemsChange(copy, false, idx, [idx]);
-    if (typingTimerRef.current !== null) {
-      window.clearTimeout(typingTimerRef.current);
-    }
-    typingTimerRef.current = window.setTimeout(async () => {
-      typingTimerRef.current = null;
-      const pending = pendingEditRef.current;
-      pendingEditRef.current = null;
-      if (pending && pending.pageIndex === pageIndex) {
-        onEditSyncChange("saving");
-        await onItemsChange(pending.items, true, pending.selectedRow, pending.selectedIndices);
-        onEditSyncChange("dirty");
-      }
-    }, 450);
+    scheduleTypingCommit(pageIndex, copy, idx);
   };
 
   const handleCellKeyDown = (
@@ -485,7 +398,7 @@ export function EditPanel({
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "t") {
       e.preventDefault();
-      onToggleLanguage();
+      session.toggleLanguage();
     }
   };
 
@@ -497,8 +410,8 @@ export function EditPanel({
   return (
     <div className={`flex-1 min-h-0 flex flex-col ${dragging ? "select-none" : ""}`}>
       <EditToolbar
+        session={session}
         itemCount={items.length}
-        selectedRowIndex={selectedRowIndex}
         selectedRowIndices={activeSelection}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -509,28 +422,14 @@ export function EditPanel({
         sourceLanguage={sourceLanguage}
         fontPx={fontPx}
         viewMode={viewMode}
-        showViInToggle={showViInToggle}
-        rubyVisible={rubyVisible}
-        editSync={editSync}
         isTranslating={isTranslating}
-        flushPendingTyping={flushPendingTyping}
         onMove={handleMove}
         onAddRow={handleAddRow}
         onDeleteRow={handleDeleteRow}
-        onClearMultiSelect={onClearMultiSelect}
-        onUndo={onUndo}
-        onRedo={onRedo}
-        onResetPage={onResetPage}
-        onReocrPage={onReocrPage}
         onOpenTranslateModal={onOpenTranslateModal}
         onCancelTranslate={onCancelTranslate}
-        onToggleRuby={onToggleRuby}
         onChangeFontPx={onChangeFontPx}
         onChangeViewMode={onChangeViewMode}
-        onToggleLanguage={onToggleLanguage}
-        onSaveDraft={onSaveDraft}
-        onSaveAndClose={onSaveAndClose}
-        onCancelEdit={onCancelEdit}
         onOpenExportSettings={onOpenExportSettings}
       />
 

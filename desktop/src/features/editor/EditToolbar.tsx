@@ -15,7 +15,8 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { EditSyncStatus, SourceLanguage, TranslationViewMode } from "../../api/types";
+import type { SourceLanguage, TranslationViewMode } from "../../api/types";
+import type { EditSession } from "../../hooks/useEditSession";
 import { canStepMoveRows } from "../../lib/rowOps";
 import { useConfirm } from "../layout/ConfirmDialog";
 
@@ -29,8 +30,8 @@ export function clampFontPx(val: number): number {
 }
 
 interface EditToolbarProps {
+  session: EditSession;
   itemCount: number;
-  selectedRowIndex: number;
   selectedRowIndices: number[];
   canUndo: boolean;
   canRedo: boolean;
@@ -41,34 +42,20 @@ interface EditToolbarProps {
   sourceLanguage?: SourceLanguage;
   fontPx: number;
   viewMode: TranslationViewMode;
-  showViInToggle: boolean;
-  rubyVisible: boolean;
-  editSync: EditSyncStatus;
   isTranslating: boolean;
-  flushPendingTyping: () => Promise<void>;
   onMove: (delta: -1 | 1) => void;
   onAddRow: () => void;
   onDeleteRow: () => void;
-  onClearMultiSelect: () => void;
-  onUndo: () => void;
-  onRedo: () => void;
-  onResetPage: () => void;
-  onReocrPage: () => void;
   onOpenTranslateModal: () => void;
   onCancelTranslate?: () => void;
-  onToggleRuby: () => void;
   onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
-  onToggleLanguage: () => void;
-  onSaveDraft: () => void;
-  onSaveAndClose: () => void;
-  onCancelEdit: () => void;
   onOpenExportSettings: () => void;
 }
 
 export function EditToolbar({
+  session,
   itemCount,
-  selectedRowIndex,
   selectedRowIndices,
   canUndo,
   canRedo,
@@ -79,30 +66,32 @@ export function EditToolbar({
   sourceLanguage = "jp",
   fontPx,
   viewMode,
-  showViInToggle,
-  rubyVisible,
-  editSync,
   isTranslating,
-  flushPendingTyping,
   onMove,
   onAddRow,
   onDeleteRow,
-  onClearMultiSelect,
-  onUndo,
-  onRedo,
-  onResetPage,
-  onReocrPage,
   onOpenTranslateModal,
   onCancelTranslate,
-  onToggleRuby,
   onChangeFontPx,
   onChangeViewMode,
-  onToggleLanguage,
-  onSaveDraft,
-  onSaveAndClose,
-  onCancelEdit,
   onOpenExportSettings,
 }: EditToolbarProps) {
+  const {
+    selectedRowIndex,
+    showViInToggle,
+    rubyVisible,
+    editSync,
+    clearMultiSelect,
+    undo,
+    redo,
+    resetPage,
+    reocrPage,
+    toggleRuby,
+    toggleLanguage,
+    saveDraft,
+    saveAndClose,
+    cancelEdit,
+  } = session;
   const confirm = useConfirm();
   const [fontDraft, setFontDraft] = useState<string>(String(fontPx));
 
@@ -153,10 +142,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={async () => {
-              await flushPendingTyping();
-              onUndo();
-            }}
+            onClick={() => void undo()}
             disabled={!canUndo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -166,10 +152,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={async () => {
-              await flushPendingTyping();
-              onRedo();
-            }}
+            onClick={() => void redo()}
             disabled={!canRedo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -213,7 +196,7 @@ export function EditToolbar({
               <span>Đã chọn {multiCount} dòng thoại</span>
               <button
                 type="button"
-                onClick={onClearMultiSelect}
+                onClick={clearMultiSelect}
                 className="hover:opacity-75 cursor-pointer leading-none"
                 title="Thu gọn chọn 1 dòng thoại (Esc)"
               >
@@ -223,7 +206,7 @@ export function EditToolbar({
           )}
           <button
             type="button"
-            onClick={onResetPage}
+            onClick={() => void resetPage()}
             disabled={isBusy}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -232,7 +215,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={onReocrPage}
+            onClick={() => void reocrPage()}
             disabled={isBusy || !canReocr}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -264,7 +247,7 @@ export function EditToolbar({
           {sourceLanguage === "jp" && (
             <button
               type="button"
-              onClick={onToggleRuby}
+              onClick={toggleRuby}
               className="px-2 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
               style={{
                 borderColor: rubyVisible ? "var(--accent)" : "var(--border)",
@@ -307,10 +290,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={async () => {
-              await flushPendingTyping();
-              onSaveDraft();
-            }}
+            onClick={() => void saveDraft()}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
@@ -320,10 +300,7 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={async () => {
-              await flushPendingTyping();
-              onSaveAndClose();
-            }}
+            onClick={() => void saveAndClose()}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
@@ -333,7 +310,6 @@ export function EditToolbar({
           <button
             type="button"
             onClick={async () => {
-              await flushPendingTyping();
               if (editSync === "dirty" || editSync === "typing") {
                 const ok = await confirm({
                   title: "Thoát Edit Mode?",
@@ -347,7 +323,7 @@ export function EditToolbar({
                   return;
                 }
               }
-              onCancelEdit();
+              await cancelEdit();
             }}
             disabled={isBusy}
             className="px-2 py-1 rounded-md border text-[11px] disabled:opacity-40 cursor-pointer flex items-center gap-1"
@@ -445,7 +421,7 @@ export function EditToolbar({
               {viewMode === "toggle" && (
                 <button
                   type="button"
-                  onClick={onToggleLanguage}
+                  onClick={toggleLanguage}
                   className="px-2 py-0.5 rounded-md border font-semibold cursor-pointer"
                   style={{
                     borderColor: "var(--accent)",

@@ -1,40 +1,35 @@
-import { useEffect, type MutableRefObject } from "react";
-import { api } from "../api/api";
-import type {
-  EditPagePayload,
-  EditSyncStatus,
-  WorkspaceSnapshot,
-} from "../api/types";
+import { useEffect } from "react";
+import type { WorkspaceSnapshot } from "../api/types";
+import type { EditSession } from "./useEditSession";
 
 interface UseGlobalShortcutsOptions {
   snapshot: WorkspaceSnapshot | null;
   modalOpen: boolean;
-  hasMultiSelection?: boolean;
-  flushEditRef: MutableRefObject<(() => Promise<void>) | null>;
+  edit: Pick<
+    EditSession,
+    | "selectedRowIndices"
+    | "clearMultiSelect"
+    | "goToPage"
+    | "saveDraft"
+    | "exportFinal"
+    | "undo"
+    | "redo"
+  >;
   onCloseModal: () => void;
-  onClearMultiSelect?: () => void;
   onOpenPagePicker: () => void;
   onOpenHelp?: () => void;
-  onGoToPage: (idx: number) => Promise<void>;
-  onSetEditPage: (page: EditPagePayload | null) => void;
-  onSetSelectedRowIndex: (index: number) => void;
-  onSetEditSync: (status: EditSyncStatus) => void;
 }
 
 export function useGlobalShortcuts({
   snapshot,
   modalOpen,
-  hasMultiSelection = false,
-  flushEditRef,
+  edit,
   onCloseModal,
-  onClearMultiSelect,
   onOpenPagePicker,
   onOpenHelp,
-  onGoToPage,
-  onSetEditPage,
-  onSetSelectedRowIndex,
-  onSetEditSync,
 }: UseGlobalShortcutsOptions) {
+  const hasMultiSelection = edit.selectedRowIndices.length > 1;
+
   useEffect(() => {
     const onKeyDown = async (e: KeyboardEvent) => {
       if (e.key === "F1") {
@@ -50,9 +45,9 @@ export function useGlobalShortcuts({
           onCloseModal();
           return;
         }
-        if (hasMultiSelection && onClearMultiSelect) {
+        if (hasMultiSelection) {
           e.preventDefault();
-          onClearMultiSelect();
+          edit.clearMultiSelect();
           return;
         }
       }
@@ -65,38 +60,23 @@ export function useGlobalShortcuts({
         const k = e.key.toLowerCase();
         if (k === "s" && !e.shiftKey) {
           e.preventDefault();
-          await flushEditRef.current?.();
-          await api.saveDraft();
-          onSetEditSync("clean");
+          await edit.saveDraft();
         } else if (k === "s" && e.shiftKey) {
           e.preventDefault();
-          await flushEditRef.current?.();
-          const dest = await window.pywebview?.api?.pick_save_txt();
-          if (dest) {
-            await api.exportFinal(dest);
-            onSetEditSync("clean");
-          }
+          await edit.exportFinal();
         } else if (k === "z" && !e.shiftKey) {
           e.preventDefault();
-          await flushEditRef.current?.();
-          const p = await api.undoPage(snapshot.current_img_index);
-          onSetEditPage(p);
-          onSetSelectedRowIndex(p.items.length ? (p.selected_row ?? 0) : -1);
-          onSetEditSync("dirty");
+          await edit.undo();
         } else if (k === "y" || (k === "z" && e.shiftKey)) {
           e.preventDefault();
-          await flushEditRef.current?.();
-          const p = await api.redoPage(snapshot.current_img_index);
-          onSetEditPage(p);
-          onSetSelectedRowIndex(p.items.length ? (p.selected_row ?? 0) : -1);
-          onSetEditSync("dirty");
+          await edit.redo();
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
-          if (snapshot.current_img_index > 0) await onGoToPage(snapshot.current_img_index - 1);
+          if (snapshot.current_img_index > 0) await edit.goToPage(snapshot.current_img_index - 1);
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
           if (snapshot.current_img_index < snapshot.files.length - 1)
-            await onGoToPage(snapshot.current_img_index + 1);
+            await edit.goToPage(snapshot.current_img_index + 1);
         }
       }
     };
@@ -106,14 +86,9 @@ export function useGlobalShortcuts({
     snapshot,
     modalOpen,
     hasMultiSelection,
-    flushEditRef,
+    edit,
     onCloseModal,
-    onClearMultiSelect,
     onOpenPagePicker,
     onOpenHelp,
-    onGoToPage,
-    onSetEditPage,
-    onSetSelectedRowIndex,
-    onSetEditSync,
   ]);
 }
