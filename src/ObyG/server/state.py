@@ -32,19 +32,10 @@ from ObyG.server.ocr_service import OcrService
 from ObyG.server.translation_service import TranslationService
 from ObyG.server.update_service import UpdateService
 from ObyG.translation.policy import resolve_translation_policy
-from ObyG.workspace.checkpoints import (
-    build_checkpoint_path,
-    build_folder_checkpoint_path,
-    load_checkpoint_summary,
-    register_external_checkpoint,
-    resolve_chapter_checkpoint,
-    unregister_external_checkpoint,
-)
+from ObyG.workspace.checkpoints import CheckpointStore
 from ObyG.workspace.config import (
     CHECKPOINTS_DIR,
-    CHECKPOINT_STORAGE_OCR_FOLDER,
     CONFIG_FILE,
-    FOLDER_CHECKPOINT_FILENAME,
     MAX_LOG_LINES,
     THINKING_OPTIONS,
     AppConfig,
@@ -71,6 +62,7 @@ class ServerAppState:
         self._config_file = Path(config_file)
         self._checkpoints_dir = Path(checkpoints_dir)
         self._external_registry_file = self._checkpoints_dir.parent / "external_checkpoints.json"
+        self._checkpoint_store = CheckpointStore(self._checkpoints_dir, self._external_registry_file)
         self._config: AppConfig = load_config(self._config_file)
 
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
@@ -267,37 +259,14 @@ class ServerAppState:
             for m in self.model_options.values()
         ]
 
-    def _compute_storage_paths(self, chapter_dir: Path) -> tuple[Path, Path | None]:
-        if self._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-            return (
-                build_folder_checkpoint_path(chapter_dir),
-                build_checkpoint_path(self._checkpoints_dir, chapter_dir),
-            )
-        return (build_checkpoint_path(self._checkpoints_dir, chapter_dir), None)
-
-    def _resolve_existing_checkpoint(self, chapter_dir: Path) -> tuple[Path | None, Path | None]:
-        return resolve_chapter_checkpoint(self._checkpoints_dir, chapter_dir)
-
-    def _register_external_checkpoint(self, cp_file: Path) -> None:
-        try:
-            if not cp_file.resolve().is_relative_to(self._checkpoints_dir.resolve()):
-                register_external_checkpoint(self._external_registry_file, cp_file)
-        except OSError:
-            pass
-
-    def _unregister_external_checkpoint(self, cp_file: Path) -> None:
-        unregister_external_checkpoint(self._external_registry_file, cp_file)
-
-    def _can_reopen_checkpoint(self) -> bool:
-        if not self.image_files or not any(self.has_page_images):
-            return False
-        primary, _ = self._resolve_existing_checkpoint(common_image_root(self.image_files))
-        return primary is not None
-
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
             pages_summary = {str(idx): len(items) for idx, items in self.ocr_results.items()}
-            can_reopen = self._can_reopen_checkpoint()
+            can_reopen = (
+                bool(self.image_files)
+                and any(self.has_page_images)
+                and self._checkpoint_store.can_reopen(common_image_root(self.image_files))
+            )
             self._job_meta.kind = self._workspace.job
             self._job_meta.progress_ratio = self.progress_ratio
             key_pool_status = (
@@ -419,16 +388,11 @@ class ServerAppState:
 
         extracted = collect_image_files(paths)
         if not extracted and len(paths) == 1 and Path(paths[0]).is_dir():
-            folder = Path(paths[0])
-            preferred_cp = folder / FOLDER_CHECKPOINT_FILENAME
-            if load_checkpoint_summary(preferred_cp) is not None:
-                return self.open_checkpoint(str(preferred_cp))
-            for cand_json in sorted(folder.glob("*.json")):
-                if load_checkpoint_summary(cand_json) is not None:
-                    return self.open_checkpoint(str(cand_json))
-            for cand_txt in sorted(folder.glob("*.txt")):
+            for kind, cand in self._checkpoint_store.probe_folder(Path(paths[0])):
+                if kind == "json":
+                    return self.open_checkpoint(str(cand))
                 try:
-                    return self.reopen_exported_txt(str(cand_txt))
+                    return self.reopen_exported_txt(str(cand))
                 except ValueError:
                     continue
 

@@ -267,8 +267,10 @@ class OcrService:
             s._active_key_pool = key_pool
             files = list(s.image_files)
             root_dir = common_image_root(files)
-            cp_file, backup_file = s._compute_storage_paths(root_dir)
-            prev_primary, _ = s._resolve_existing_checkpoint(root_dir)
+            cp_file, backup_file = s._checkpoint_store.storage_paths(
+                root_dir, s._config.checkpoint_storage_mode
+            )
+            prev_primary, _ = s._checkpoint_store.resolve_existing(root_dir)
             prev_summary = load_checkpoint_summary(prev_primary) if prev_primary is not None else None
             preserved_chapter_name = prev_summary.chapter_name if prev_summary is not None else None
             clear_checkpoint(cp_file)
@@ -278,7 +280,7 @@ class OcrService:
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = root_dir
             if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-                s._register_external_checkpoint(cp_file)
+                s._checkpoint_store.register_external(cp_file)
             s._pending_chapter_name = preserved_chapter_name
             s.ocr_results.clear()
             s.original_ocr_results.clear()

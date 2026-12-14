@@ -363,3 +363,44 @@ def test_handle_dropped_paths_routes_by_workspace_state(tmp_path: Path) -> None:
     state._workspace.job = JobKind.OCR_RUNNING
     assert handle_dropped_paths(state, [str(other_dir)]) == "busy"
 
+
+def test_checkpoint_store_roundtrip_probe_rename_and_delete(tmp_path: Path) -> None:
+    import os
+    from ObyG.workspace.checkpoints import CheckpointStore
+
+    cp_dir = tmp_path / "app" / "checkpoints"
+    store = CheckpointStore(cp_dir)
+
+    chapter_dir = tmp_path / "ch_store"
+    chapter_dir.mkdir()
+    primary, backup = store.storage_paths(chapter_dir, "ocr_folder")
+    assert primary == chapter_dir / FOLDER_CHECKPOINT_FILENAME
+    assert backup is not None
+
+    pages = {"001.png": [{"id": 1, "text": "元の文", "vi_text": "bản gốc"}]}
+    assert store.save(primary, pages, backup_file=backup, source_dir=str(chapter_dir), chapter_name="ChStore")
+    assert store.can_reopen(chapter_dir)
+
+    probed = store.probe_folder(chapter_dir)
+    assert probed == [("json", primary)]
+
+    listed = store.list()
+    assert len(listed) == 1
+    assert listed[0].storage_kind == "ocr_folder_with_backup"
+
+    renamed = store.rename(primary, "New Name")
+    assert renamed.chapter_name == "New Name"
+
+    txt_file = chapter_dir / "ch_store.txt"
+    txt_file.write_text("/001.png\nJP: 元の文\nVI: đã sửa trên txt\n", encoding="utf-8")
+    os.utime(txt_file, (primary.stat().st_mtime + 10, primary.stat().st_mtime + 10))
+    opened = store.open_txt(txt_file, storage_mode="ocr_folder")
+    assert opened.reconstructed is False
+    assert opened.checkpoint.pages["001.png"][0]["vi_text"] == "đã sửa trên txt"
+
+    assert store.delete(primary) is True
+    assert not primary.exists()
+    assert not backup.exists()
+    assert store.list() == []
+
+

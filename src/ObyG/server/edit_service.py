@@ -16,11 +16,6 @@ from ObyG.editor.export import (
     has_any_translation,
 )
 from ObyG.editor.state import EditPageHistory, EditSnapshot, renumber_edit_items
-from ObyG.editor.txt_import import (
-    _find_bilingual_pair_files,
-    parse_exported_txt,
-    sync_checkpoint_with_txt,
-)
 from ObyG.infra.image_utils import (
     build_page_checkpoint_keys,
     collect_image_files,
@@ -32,15 +27,6 @@ from ObyG.workspace.checkpoints import (
     BatchCheckpoint,
     CheckpointSummary,
     build_checkpoint_path,
-    clear_all_checkpoints,
-    clear_checkpoint,
-    find_portable_checkpoint_for_txt,
-    is_app_copy_newer,
-    list_saved_checkpoints,
-    load_checkpoint,
-    load_checkpoint_summary,
-    rename_checkpoint,
-    save_checkpoint_with_backup,
 )
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
@@ -75,11 +61,12 @@ class EditService:
             if not s.image_files:
                 raise ValueError("Chưa có ảnh để chỉnh sửa.")
             has_results = bool(s.ocr_results)
-            can_reopen = s._can_reopen_checkpoint()
-            root_dir = common_image_root(s.image_files) if any(s.has_page_images) else None
+            has_images = any(s.has_page_images)
+            root_dir = common_image_root(s.image_files) if has_images else None
+            can_reopen = bool(root_dir is not None and s._checkpoint_store.can_reopen(root_dir))
 
         if not has_results and can_reopen and root_dir is not None:
-            primary, _ = s._resolve_existing_checkpoint(root_dir)
+            primary, _ = s._checkpoint_store.resolve_existing(root_dir)
             if primary is not None:
                 return self.open_checkpoint(str(primary))
 
@@ -220,7 +207,9 @@ class EditService:
                         backup_file = cand_backup
                         s.active_backup_checkpoint_file = backup_file
             else:
-                cp_file, backup_file = s._compute_storage_paths(work_dir)
+                cp_file, backup_file = s._checkpoint_store.storage_paths(
+                    work_dir, s._config.checkpoint_storage_mode
+                )
                 s.active_checkpoint_file = cp_file
                 s.active_backup_checkpoint_file = backup_file
 
@@ -238,7 +227,7 @@ class EditService:
                 if s.saved_export_paths
                 else ([str(s.saved_output_path)] if s.saved_output_path else None)
             )
-        if save_checkpoint_with_backup(
+        if s._checkpoint_store.save(
             cp_file,
             pages_payload,
             backup_file=backup_file,
@@ -246,7 +235,6 @@ class EditService:
             chapter_name=pending_chapter_name,
             exported_paths=exported,
         ):
-            s._register_external_checkpoint(cp_file)
             with s._lock:
                 if s._pending_chapter_name == pending_chapter_name:
                     s._pending_chapter_name = None
@@ -338,32 +326,13 @@ class EditService:
     def list_checkpoints(self) -> list[dict[str, Any]]:
         return [
             self._serialize_checkpoint_summary(item)
-            for item in list_saved_checkpoints(
-                self._state._checkpoints_dir,
-                external_registry_file=self._state._external_registry_file,
-            )
+            for item in self._state._checkpoint_store.list()
         ]
 
     def rename_checkpoint(self, checkpoint_path: str, new_name: str) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            cp_file = Path(checkpoint_path).resolve()
-            is_in_app = cp_file.is_relative_to(s._checkpoints_dir.resolve())
-            summaries = list_saved_checkpoints(
-                s._checkpoints_dir,
-                external_registry_file=s._external_registry_file,
-            )
-            matched = next(
-                (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
-                None,
-            )
-            if not is_in_app and matched is None:
-                raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-            updated = rename_checkpoint(
-                cp_file,
-                new_name,
-                backup_file=matched.backup_file if matched is not None else None,
-            )
+            updated = s._checkpoint_store.rename(checkpoint_path, new_name)
             return self._serialize_checkpoint_summary(updated)
 
     def _load_checkpoint_into_state(
@@ -446,126 +415,50 @@ class EditService:
 
     def open_checkpoint(self, checkpoint_path: str) -> dict[str, Any]:
         s = self._state
-        cp_file = Path(checkpoint_path).resolve()
-        if cp_file.suffix.lower() != ".json" or not cp_file.is_file():
-            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-        cp = load_checkpoint(cp_file)
-        if not cp.pages:
-            raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
-
-        is_external = not cp_file.is_relative_to(s._checkpoints_dir.resolve())
-        work_dir = cp_file.parent if is_external else (Path(cp.source_dir) if cp.source_dir else cp_file.parent)
-        backup_file: Path | None = None
-        if is_external:
-            s._register_external_checkpoint(cp_file)
-            cand_backup = build_checkpoint_path(s._checkpoints_dir, work_dir)
-            if cand_backup.exists() or s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-                backup_file = cand_backup
-            # If paired app copy is newer (by updated_at or mtime), load the newer copy
-            if cand_backup.exists():
-                backup_sum = load_checkpoint_summary(cand_backup)
-                primary_sum = load_checkpoint_summary(cp_file)
-                if backup_sum is not None and primary_sum is not None:
-                    if is_app_copy_newer(
-                        cp_file,
-                        primary_sum.updated_at,
-                        cand_backup,
-                        backup_sum.updated_at,
-                    ):
-                        cp = load_checkpoint(cand_backup)
-
+        opened = s._checkpoint_store.open_checkpoint(
+            checkpoint_path,
+            storage_mode=s._config.checkpoint_storage_mode,
+        )
         return self._load_checkpoint_into_state(
-            cp,
-            work_dir=work_dir,
-            cp_file=cp_file,
-            backup_file=backup_file,
+            opened.checkpoint,
+            work_dir=opened.work_dir,
+            cp_file=opened.primary_file,
+            backup_file=opened.backup_file,
             status_message="Đã mở lại Edit Mode ({count} trang)",
         )
 
-    def _parse_txt_with_config(self, target: Path):
-        cfg = self._state._config
-        return parse_exported_txt(
-            target,
+    def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
+        s = self._state
+        cfg = s._config
+        opened = s._checkpoint_store.open_txt(
+            txt_path,
+            storage_mode=cfg.checkpoint_storage_mode,
             jp_prefix=cfg.export_jp_prefix,
             vi_prefix=cfg.export_vi_prefix,
             pair_separator=cfg.export_pair_separator,
             include_line_numbers=bool(cfg.export_include_line_numbers),
         )
-
-    def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
-        s = self._state
-        target = Path(txt_path)
-        if target.suffix.lower() == ".json":
-            return self.open_checkpoint(str(target))
-        if not target.is_file():
-            raise ValueError("Không tìm thấy file .txt đã chọn.")
-
-        cp_file = find_portable_checkpoint_for_txt(s._checkpoints_dir, target)
-        if cp_file is not None and cp_file.is_file():
-            cp = load_checkpoint(cp_file)
-            if cp.pages:
-                is_external = not cp_file.resolve().is_relative_to(s._checkpoints_dir.resolve())
-                work_dir = target.parent if target.parent.is_dir() else cp_file.parent
-                backup_file = build_checkpoint_path(s._checkpoints_dir, work_dir) if is_external else None
-                pair = _find_bilingual_pair_files(target)
-                txt_candidates = list(pair) if pair is not None else [target]
-                try:
-                    max_txt_mtime = max(p.stat().st_mtime for p in txt_candidates if p.exists())
-                    txt_newer = max_txt_mtime > cp_file.stat().st_mtime + 1.0
-                except OSError:
-                    txt_newer = False
-                warnings: list[str] = []
-                if txt_newer:
-                    try:
-                        parsed = self._parse_txt_with_config(target)
-                        merged_pages, warnings = sync_checkpoint_with_txt(cp, parsed)
-                        cp = BatchCheckpoint(
-                            version=cp.version,
-                            pages=merged_pages,
-                            source_dir=cp.source_dir,
-                            chapter_name=cp.chapter_name,
-                            exported_paths=cp.exported_paths,
-                            updated_at=cp.updated_at,
-                            has_translation=cp.has_translation or parsed.has_translation,
-                        )
-                    except ValueError as exc:
-                        warnings.append(str(exc))
-                if is_external:
-                    s._register_external_checkpoint(cp_file)
-                snap = self._load_checkpoint_into_state(
-                    cp,
-                    work_dir=work_dir,
-                    cp_file=cp_file,
-                    backup_file=backup_file,
-                    status_message="Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)",
-                )
-                if warnings:
-                    for w in warnings:
-                        s.log(f"⚠️ {w}")
-                    with s._lock:
-                        s.status_text = f"Đã mở lại ({len(s.ocr_results)} trang) — {warnings[0]}"
-                    snap = s.get_snapshot()
-                    s.publish("state", snap)
-                return snap
-
-        # No checkpoint found: reconstruct directly from .txt and persist
-        parsed = self._parse_txt_with_config(target)
-        new_cp = BatchCheckpoint(
-            pages=parsed.pages,
-            source_dir=str(target.parent),
-            chapter_name=target.parent.name or target.stem,
-            exported_paths=tuple(str(p) for p in parsed.source_txt_paths),
-            has_translation=parsed.has_translation,
+        status_message = (
+            "Đã dựng Chương đã lưu từ file .txt ({count} trang)"
+            if opened.reconstructed
+            else "Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)"
         )
-        new_cp_file, new_backup = s._compute_storage_paths(target.parent)
         snap = self._load_checkpoint_into_state(
-            new_cp,
-            work_dir=target.parent,
-            cp_file=new_cp_file,
-            backup_file=new_backup,
-            status_message="Đã dựng Chương đã lưu từ file .txt ({count} trang)",
+            opened.checkpoint,
+            work_dir=opened.work_dir,
+            cp_file=opened.primary_file,
+            backup_file=opened.backup_file,
+            status_message=status_message,
         )
-        self.persist_checkpoint()
+        if opened.reconstructed:
+            self.persist_checkpoint()
+        elif opened.warnings:
+            for w in opened.warnings:
+                s.log(f"⚠️ {w}")
+            with s._lock:
+                s.status_text = f"Đã mở lại ({len(s.ocr_results)} trang) — {opened.warnings[0]}"
+            snap = s.get_snapshot()
+            s.publish("state", snap)
         return snap
 
     def attach_image_folder(self, folder_path: str) -> dict[str, Any]:
@@ -664,38 +557,7 @@ class EditService:
         return snap
 
     def delete_checkpoint(self, checkpoint_path: str) -> bool:
-        s = self._state
-        cp_dir = s._checkpoints_dir.resolve()
-        cp_file = Path(checkpoint_path).resolve()
-        if cp_file.suffix.lower() != ".json":
-            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-        is_in_app = cp_file.is_relative_to(cp_dir)
-        summaries = list_saved_checkpoints(
-            s._checkpoints_dir,
-            external_registry_file=s._external_registry_file,
-        )
-        matched_summary = next(
-            (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
-            None,
-        )
-        if not is_in_app and matched_summary is None:
-            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
-
-        ok = clear_checkpoint(cp_file)
-        if matched_summary is not None and matched_summary.backup_file is not None:
-            clear_checkpoint(matched_summary.backup_file)
-            s._unregister_external_checkpoint(matched_summary.backup_file)
-        s._unregister_external_checkpoint(cp_file)
-        return ok
+        return self._state._checkpoint_store.delete(checkpoint_path)
 
     def clear_all_checkpoints(self) -> int:
-        s = self._state
-        removed = clear_all_checkpoints(s._checkpoints_dir)
-        for item in list_saved_checkpoints(
-            s._checkpoints_dir,
-            external_registry_file=s._external_registry_file,
-        ):
-            if clear_checkpoint(item.checkpoint_file):
-                removed += 1
-            s._unregister_external_checkpoint(item.checkpoint_file)
-        return removed
+        return self._state._checkpoint_store.clear_all()

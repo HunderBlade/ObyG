@@ -159,7 +159,7 @@ def _looks_interleaved(
     return False
 
 
-def _find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
+def find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
     stem = txt_file.stem
     lower_stem = stem.lower()
     suffix = txt_file.suffix or ".txt"
@@ -183,6 +183,9 @@ def _find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
     return None
 
 
+_find_bilingual_pair_files = find_bilingual_pair_files
+
+
 def parse_exported_txt(
     txt_path: str | Path,
     *,
@@ -196,7 +199,7 @@ def parse_exported_txt(
     if not target.is_file():
         raise FileNotFoundError(f"Không tìm thấy file .txt: {target}")
 
-    pair = _find_bilingual_pair_files(target)
+    pair = find_bilingual_pair_files(target)
     if pair is not None:
         jp_file, vi_file = pair
         jp_blocks = _split_page_blocks(jp_file.read_text(encoding="utf-8"))
