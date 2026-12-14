@@ -1,5 +1,4 @@
 export type ThemeMode = "light" | "dark";
-export type EditorTextSize = "small" | "medium" | "large";
 export type TranslationViewMode = "toggle" | "split3" | "interleaved";
 export type BilingualExportMode = "separate" | "interleaved" | "all";
 export type SourceLanguage = "jp" | "en" | "zh" | "ko" | "vi" | "auto";
@@ -74,7 +73,6 @@ export interface AppConfig {
   translation_context_enabled: boolean;
   translation_context_text: string;
   translation_view_mode: TranslationViewMode;
-  editor_text_size: EditorTextSize;
   editor_font_px: number;
   export_furigana?: boolean;
   bilingual_export_mode?: BilingualExportMode;

@@ -198,22 +198,6 @@ class WorkspaceMachine:
         self.has_ocr_results = False
         self._notify()
 
-    def start_ocr_preflight(self) -> None:
-        if self.job != JobKind.IDLE:
-            self._raise_conflict("start_ocr", "Đang có tác vụ xử lý khác đang chạy.")
-        if self.phase == WorkspacePhase.EMPTY:
-            self._raise_conflict("start_ocr", "Chưa chọn ảnh để OCR.")
-        self.job = JobKind.OCR_PREFLIGHT
-        self._notify()
-
-    def ocr_preflight_ready(self) -> None:
-        if self.job == JobKind.OCR_RUNNING:
-            return
-        if self.job != JobKind.OCR_PREFLIGHT:
-            self._raise_conflict("ocr_preflight_ready", "Không ở trạng thái kiểm tra key OCR.")
-        self.job = JobKind.OCR_RUNNING
-        self._notify()
-
     def start_ocr(self) -> None:
         if self.job != JobKind.IDLE:
             self._raise_conflict("start_ocr", "Đang có tác vụ xử lý khác đang chạy.")

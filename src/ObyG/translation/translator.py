@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
-from pathlib import Path
 import re
 import threading
 import time
@@ -35,22 +34,6 @@ from ObyG.ocr.prompts import dedupe_sfx_prefix, format_sfx_text
 
 TRANSLATION_CHUNK_MAX_PAGES = 40
 TRANSLATION_CONTEXT_TAIL_LINES = 15
-
-MANGA_TRANSLATION_PROMPT = r"""Bạn là dịch giả manga chuyên nghiệp, dịch từ tiếng Nhật sang tiếng Việt tự nhiên, giàu cảm xúc và đúng ngữ cảnh truyện tranh.
-
-QUY TẮC BẮT BUỘC:
-1. ĐỌC HIỂU TOÀN BỘ TRƯỚC KHI DỊCH: Đọc lướt toàn bộ các trang/dòng được cung cấp (cùng tài liệu tham chiếu/ngữ cảnh nếu có) từ đầu đến cuối để nắm rõ cốt truyện, mối quan hệ nhân vật, cách xưng hô và giọng điệu trước khi bắt đầu dịch bất kỳ dòng nào.
-2. Giữ nguyên mạch truyện, cách xưng hô (tôi/tao/cậu/anh/em/ngài/hắn...) và giọng điệu nhân vật xuyên suốt các trang.
-3. Ánh xạ CHÍNH XÁC 1-1 theo từng trang và từng dòng:
-   - Mỗi trang trong đầu vào có `page_index` và danh sách `lines` gồm N dòng.
-   - Đầu ra PHẢI trả về đúng `page_index` đó và danh sách `lines` có ĐÚNG N chuỗi tiếng Việt tương ứng 1-1 theo đúng thứ tự.
-   - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.
-4. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).
-5. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại manga.
-6. DẤU CUỐI CÂU: Mọi câu lời thoại hoặc tường thuật kết thúc câu bình thường PHẢI kết thúc bằng dấu chấm `.` nếu chưa có dấu kết câu. Giữ nguyên các câu đã kết thúc bằng `?`, `!`, `...`, `…` (hoặc `?!`, `!?`). KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...` hoặc tên riêng, biển hiệu, tiêu đề ngắn.
-7. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng (ví dụ: `[SFX] ドゴォォン` -> `[SFX] RẦM`). Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.
-8. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.
-"""
 
 GLOBAL_CONTEXT_SUMMARY_PROMPT = r"""Bạn là biên tập viên manga chuyên nghiệp. Hãy đọc toàn bộ nội dung tiếng Nhật của tập/chương dưới đây và tóm tắt ngắn gọn bằng tiếng Việt (tối đa ~400 từ) để làm kim chỉ nam cho người dịch:
 1. Bối cảnh & mạch truyện chính từ đầu đến cuối.
@@ -148,24 +131,6 @@ def build_translation_system_prompt(
             + cleaned_brief
         )
     return "\n\n".join(parts)
-
-
-def load_context_text_file(path: Path) -> str:
-    """Load custom translation context from a UTF-8 .txt or .md file."""
-    target = Path(path)
-    try:
-        raw = target.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            raw = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ValueError(f"Không thể đọc file context '{target.name}': {exc}") from exc
-    except OSError as exc:
-        raise ValueError(f"Không thể mở file context '{target.name}': {exc}") from exc
-    cleaned = raw.strip()
-    if not cleaned:
-        raise ValueError(f"File '{target.name}' đang rỗng.")
-    return cleaned
 
 
 _LAZY_TRANSLATOR_LOCK = threading.Lock()

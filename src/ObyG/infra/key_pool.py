@@ -15,11 +15,9 @@ from ObyG.workspace.config import (
     DEFAULT_API_MODE,
     DEFAULT_RATE_PAUSE_SEC,
     RATE_WINDOW_SEC,
-    build_ocr_key_pool,
     clean_rpm_overrides,
     mask_api_key,
     normalize_api_mode,
-    normalize_ocr_api_keys,
 )
 from ObyG.infra.rate_limiter import resolve_effective_rpm
 
@@ -96,38 +94,6 @@ def check_api_keys_health(
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [executor.submit(_probe_one, idx, key) for idx, key in enumerate(cleaned, start=1)]
         return [fut.result() for fut in futures]
-
-
-def promote_healthy_primary(
-    primary_key: str,
-    extra_keys: Iterable[str],
-    failed_key: str,
-    replacement_key: str | None = None,
-) -> tuple[str, tuple[str, ...]]:
-    """Promote a healthy key to primary when primary_key is empty or matches failed_key.
-
-    The failed primary key (if non-empty) is moved to the end of extra_keys rather than deleted.
-    """
-    primary = primary_key.strip() if isinstance(primary_key, str) else ""
-    failed = failed_key.strip() if isinstance(failed_key, str) else ""
-    pool = build_ocr_key_pool(primary, extra_keys)
-
-    if primary and primary != failed:
-        return primary, normalize_ocr_api_keys(list(extra_keys), primary_key=primary)
-
-    rep = replacement_key.strip() if isinstance(replacement_key, str) else ""
-    candidates = [k for k in pool if k != failed]
-    if rep and rep != failed and rep in candidates:
-        new_primary = rep
-    elif candidates:
-        new_primary = candidates[0]
-    else:
-        return primary, normalize_ocr_api_keys(list(extra_keys), primary_key=primary)
-
-    remaining_extras = [k for k in candidates if k != new_primary]
-    if failed:
-        remaining_extras.append(failed)
-    return new_primary, tuple(remaining_extras)
 
 
 @dataclass

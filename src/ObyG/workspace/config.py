@@ -318,11 +318,6 @@ def normalize_prompt_mode(value: Any) -> str:
     return DEFAULT_PROMPT_MODE
 
 
-def is_sfx_prompt_mode(value: Any) -> bool:
-    """Return True when value resolves to the Manga (JP + SFX) prompt mode."""
-    return normalize_prompt_mode(value) == PROMPT_MODE_MANGA_JP_SFX
-
-
 _SOURCE_LANG_ALIASES: dict[str, str] = {
     "jp": SOURCE_LANG_JP,
     "ja": SOURCE_LANG_JP,

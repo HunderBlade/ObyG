@@ -4,7 +4,7 @@ base is not simply the preceding run of kanji."""
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from typing import Iterable
 
 _KANJI = r"[\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]"
 _RUBY = re.compile(rf"[｜|]([^《》｜|]+)《([^《》]+)》|({_KANJI}+)《([^《》]+)》")
@@ -89,16 +89,3 @@ class PageRuby:
                 if (base, reading) in spare:
                     spare.remove((base, reading))
         return [{**item, "text": self.lines.get(text) or annotate(text, spare)} for item, text in zip(items, texts)]
-
-
-def clean_pairs(raw: Iterable[Any]) -> list[tuple[str, str]]:
-    """Validate the model's ruby entries."""
-    pairs = []
-    for entry in raw or []:
-        if not isinstance(entry, dict):
-            continue
-        base, reading = str(entry.get("base", "")).strip(), str(entry.get("reading", "")).strip()
-        printed = re.search(rf"{_KANJI}|[\u3040-\u309f\u30a0-\u30ff]|[0-9０-９A-Za-z]", base)
-        if base and reading and printed and not re.search(r"[《》｜|]", base + reading):
-            pairs.append((base, reading))
-    return pairs

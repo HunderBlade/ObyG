@@ -119,14 +119,6 @@ export function deleteRow(items: BilingualLineItem[], index: number): RowEdit | 
   return finish(next, Math.min(index, next.length - 1));
 }
 
-export function moveRow(items: BilingualLineItem[], from: number, to: number): RowEdit | null {
-  if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return null;
-  const next = [...items];
-  const [moved] = next.splice(from, 1);
-  next.splice(to, 0, moved);
-  return finish(next, to);
-}
-
 /**
  * Gather all selected rows in ascending page order and insert them as a contiguous block
  * at `insertSlot` (0..items.length, meaning before original row `insertSlot`).

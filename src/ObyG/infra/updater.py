@@ -246,18 +246,6 @@ def compute_file_sha256(file_path: Path) -> str:
     return hasher.hexdigest().lower()
 
 
-def ensure_directory_writable(target_dir: Path) -> None:
-    """Verify target_dir permits creating and deleting files before downloading."""
-    probe = Path(target_dir) / f".obyg_write_test_{os.getpid()}.tmp"
-    try:
-        probe.write_bytes(b"ok")
-        probe.unlink()
-    except OSError as exc:
-        raise UpdateError(
-            f"Không có quyền ghi vào thư mục ứng dụng ({target_dir}): {exc}"
-        ) from exc
-
-
 def _cleanup_file(path: Path) -> None:
     try:
         if path.exists():
