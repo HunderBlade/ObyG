@@ -17,6 +17,7 @@ interface PendingConfirm {
 }
 
 const ConfirmContext = createContext<ConfirmFn | null>(null);
+const ConfirmOpenContext = createContext<boolean>(false);
 
 export function useConfirm(): ConfirmFn {
   const ctx = useContext(ConfirmContext);
@@ -24,6 +25,10 @@ export function useConfirm(): ConfirmFn {
     throw new Error("useConfirm must be used within ConfirmProvider");
   }
   return ctx;
+}
+
+export function useConfirmOpen(): boolean {
+  return useContext(ConfirmOpenContext);
 }
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
@@ -54,14 +59,16 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         settle(false);
       } else if (e.key === "Enter") {
         e.preventDefault();
+        e.stopPropagation();
         settle(true);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [pending, settle]);
 
   useEffect(() => {
@@ -78,7 +85,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 
   return (
     <ConfirmContext.Provider value={confirm}>
-      {children}
+      <ConfirmOpenContext.Provider value={Boolean(pending)}>
+        {children}
       {pending && (
         <div
           className="fixed inset-0 z-[60] bg-black/55 flex items-center justify-center p-4"
@@ -157,6 +165,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           </div>
         </div>
       )}
+      </ConfirmOpenContext.Provider>
     </ConfirmContext.Provider>
   );
 }

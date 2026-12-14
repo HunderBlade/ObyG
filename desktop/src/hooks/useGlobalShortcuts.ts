@@ -1,10 +1,12 @@
 import { useEffect } from "react";
 import type { WorkspaceSnapshot } from "../api/types";
+import { useConfirmOpen } from "../features/layout/ConfirmDialog";
 import type { EditSession } from "./useEditSession";
 
 interface UseGlobalShortcutsOptions {
   snapshot: WorkspaceSnapshot | null;
   modalOpen: boolean;
+  isBusy?: boolean;
   edit: Pick<
     EditSession,
     | "selectedRowIndices"
@@ -23,15 +25,18 @@ interface UseGlobalShortcutsOptions {
 export function useGlobalShortcuts({
   snapshot,
   modalOpen,
+  isBusy = false,
   edit,
   onCloseModal,
   onOpenPagePicker,
   onOpenHelp,
 }: UseGlobalShortcutsOptions) {
+  const confirmOpen = useConfirmOpen();
   const hasMultiSelection = edit.selectedRowIndices.length > 1;
 
   useEffect(() => {
-    const onKeyDown = async (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (confirmOpen) return;
       if (e.key === "F1") {
         e.preventDefault();
         if (!modalOpen) {
@@ -56,27 +61,27 @@ export function useGlobalShortcuts({
           e.preventDefault();
           onOpenPagePicker();
         }
-      } else if (!modalOpen && snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
+      } else if (!modalOpen && !isBusy && snapshot?.is_edit_mode && (e.ctrlKey || e.metaKey)) {
         const k = e.key.toLowerCase();
         if (k === "s" && !e.shiftKey) {
           e.preventDefault();
-          await edit.saveDraft();
+          void edit.saveDraft().catch(() => {});
         } else if (k === "s" && e.shiftKey) {
           e.preventDefault();
-          await edit.exportFinal();
+          void edit.exportFinal().catch(() => {});
         } else if (k === "z" && !e.shiftKey) {
           e.preventDefault();
-          await edit.undo();
+          void edit.undo().catch(() => {});
         } else if (k === "y" || (k === "z" && e.shiftKey)) {
           e.preventDefault();
-          await edit.redo();
+          void edit.redo().catch(() => {});
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
-          if (snapshot.current_img_index > 0) await edit.goToPage(snapshot.current_img_index - 1);
+          if (snapshot.current_img_index > 0) void edit.goToPage(snapshot.current_img_index - 1).catch(() => {});
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
           if (snapshot.current_img_index < snapshot.files.length - 1)
-            await edit.goToPage(snapshot.current_img_index + 1);
+            void edit.goToPage(snapshot.current_img_index + 1).catch(() => {});
         }
       }
     };
@@ -85,6 +90,8 @@ export function useGlobalShortcuts({
   }, [
     snapshot,
     modalOpen,
+    confirmOpen,
+    isBusy,
     hasMultiSelection,
     edit,
     onCloseModal,

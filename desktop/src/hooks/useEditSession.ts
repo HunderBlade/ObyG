@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/api";
 import type {
   BilingualLineItem,
@@ -170,6 +170,8 @@ export function useEditSession({
   }
 
   const currentPageIdx = snapshot?.current_img_index ?? 0;
+  const currentPageIdxRef = useRef(currentPageIdx);
+  currentPageIdxRef.current = currentPageIdx;
 
   useEffect(() => {
     const ctrl = controllerRef.current;
@@ -206,20 +208,28 @@ export function useEditSession({
       nextSelected = selectedRowIndex,
       nextSelectedIndices?: number[],
     ) => {
+      controllerRef.current?.cancelTyping();
       setEditPage((prev) => (prev ? { ...prev, items } : prev));
       syncSelectionAfterEdit(items.length, nextSelected, nextSelectedIndices);
       if (!recordHistory) return;
-      const updated = await transport.updateEditPage(
-        currentPageIdx,
-        items,
-        true,
-        nextSelected,
-        0,
-      );
-      setEditPage(updated);
-      setEditSync("dirty");
+      const targetPage = currentPageIdxRef.current;
+      try {
+        const updated = await transport.updateEditPage(
+          targetPage,
+          items,
+          true,
+          nextSelected,
+          0,
+        );
+        if (currentPageIdxRef.current === targetPage) {
+          setEditPage(updated);
+        }
+        setEditSync("dirty");
+      } catch {
+        setEditSync("dirty");
+      }
     },
-    [currentPageIdx, selectedRowIndex, syncSelectionAfterEdit, transport],
+    [selectedRowIndex, syncSelectionAfterEdit, transport],
   );
 
   const flushTyping = useCallback(async () => {
@@ -238,15 +248,20 @@ export function useEditSession({
         { pageIndex, items, selectedRow: rowIndex, selectedIndices: [rowIndex] },
         async (entry) => {
           setEditSync("saving");
-          const updated = await transport.updateEditPage(
-            entry.pageIndex,
-            entry.items,
-            true,
-            entry.selectedRow,
-            0,
-          );
-          setEditPage(updated);
-          setEditSync("dirty");
+          try {
+            const updated = await transport.updateEditPage(
+              entry.pageIndex,
+              entry.items,
+              true,
+              entry.selectedRow,
+              0,
+            );
+            if (currentPageIdxRef.current === entry.pageIndex) {
+              setEditPage(updated);
+            }
+          } finally {
+            setEditSync("dirty");
+          }
         },
       );
     },
@@ -405,33 +420,63 @@ export function useEditSession({
   const toggleRuby = useCallback(() => setRubyVisible((v) => !v), []);
   const toggleLanguage = useCallback(() => setShowViInToggle((v) => !v), []);
 
-  return {
-    editPage,
-    selectedRowIndex,
-    selectedRowIndices,
-    showBoxOverlay,
-    rubyVisible,
-    showViInToggle,
-    editSync,
-    setEditSync,
-    loadEditPage,
-    goToPage,
-    selectRow,
-    clearMultiSelect,
-    scheduleTypingCommit,
-    commitItems,
-    deleteRowAt,
-    undo,
-    redo,
-    resetPage,
-    reocrPage,
-    reocrRegions,
-    saveDraft,
-    exportFinal,
-    saveAndClose,
-    cancelEdit,
-    toggleBoxOverlay,
-    toggleRuby,
-    toggleLanguage,
-  };
+  return useMemo(
+    () => ({
+      editPage,
+      selectedRowIndex,
+      selectedRowIndices,
+      showBoxOverlay,
+      rubyVisible,
+      showViInToggle,
+      editSync,
+      setEditSync,
+      loadEditPage,
+      goToPage,
+      selectRow,
+      clearMultiSelect,
+      scheduleTypingCommit,
+      commitItems,
+      deleteRowAt,
+      undo,
+      redo,
+      resetPage,
+      reocrPage,
+      reocrRegions,
+      saveDraft,
+      exportFinal,
+      saveAndClose,
+      cancelEdit,
+      toggleBoxOverlay,
+      toggleRuby,
+      toggleLanguage,
+    }),
+    [
+      editPage,
+      selectedRowIndex,
+      selectedRowIndices,
+      showBoxOverlay,
+      rubyVisible,
+      showViInToggle,
+      editSync,
+      loadEditPage,
+      goToPage,
+      selectRow,
+      clearMultiSelect,
+      scheduleTypingCommit,
+      commitItems,
+      deleteRowAt,
+      undo,
+      redo,
+      resetPage,
+      reocrPage,
+      reocrRegions,
+      saveDraft,
+      exportFinal,
+      saveAndClose,
+      cancelEdit,
+      toggleBoxOverlay,
+      toggleRuby,
+      toggleLanguage,
+    ],
+  );
 }

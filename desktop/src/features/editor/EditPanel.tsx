@@ -376,7 +376,7 @@ export function EditPanel({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void commitRows(splitRow(items, idx, field, e.currentTarget.selectionStart ?? 0));
+      if (!isBusy) void commitRows(splitRow(items, idx, field, e.currentTarget.selectionStart ?? 0));
       return;
     }
     if ((e.ctrlKey || e.metaKey) && (e.key === "Delete" || e.key === "Backspace")) {
@@ -393,7 +393,7 @@ export function EditPanel({
       idx > 0
     ) {
       e.preventDefault();
-      void commitRows(mergeWithPrevious(items, idx));
+      if (!isBusy) void commitRows(mergeWithPrevious(items, idx));
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "t") {
@@ -502,7 +502,7 @@ export function EditPanel({
 
             return (
               <div
-                key={`${idx}-${item.id}`}
+                key={idx}
                 ref={(el) => {
                   rowRefs.current[idx] = el;
                 }}

@@ -43,9 +43,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const resp = await fetch(`${apiBase}${path}`, { ...init, headers });
   const text = await resp.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = { error: text };
+    }
+  }
   if (!resp.ok) {
-    throw new Error(data.error || `HTTP ${resp.status}`);
+    throw new Error(typeof data.error === "string" ? data.error : `HTTP ${resp.status}`);
   }
   return data as T;
 }

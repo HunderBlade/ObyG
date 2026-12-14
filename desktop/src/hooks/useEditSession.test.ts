@@ -50,4 +50,27 @@ describe("EditSessionController", () => {
     expect(committed).toEqual([]);
     ctrl.cancelTyping();
   });
+
+  it("cancels pending debounce timer when structural edit cancels typing", async () => {
+    vi.useFakeTimers();
+    const ctrl = new EditSessionController(450);
+    let fired = false;
+
+    ctrl.scheduleTyping(
+      {
+        pageIndex: 0,
+        items: [{ id: 1, text: "before-split" }],
+        selectedRow: 0,
+        selectedIndices: [0],
+      },
+      async () => {
+        fired = true;
+      },
+    );
+
+    ctrl.cancelTyping();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fired).toBe(false);
+    vi.useRealTimers();
+  });
 });

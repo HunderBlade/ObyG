@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Copy,
   Edit3,
@@ -140,6 +140,17 @@ export function SetupPanel({
     }
   };
 
+  const [apiKeyDraft, setApiKeyDraft] = useState(config.api_key);
+  useEffect(() => {
+    setApiKeyDraft(config.api_key);
+  }, [config.api_key]);
+
+  const commitApiKey = () => {
+    if (apiKeyDraft !== config.api_key) {
+      void onUpdateConfig({ api_key: apiKeyDraft });
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-y-auto">
       {/* Input Picker Row */}
@@ -179,8 +190,14 @@ export function SetupPanel({
           <input
             type="password"
             disabled={is_running}
-            value={config.api_key}
-            onChange={(e) => onUpdateConfig({ api_key: e.target.value })}
+            value={apiKeyDraft}
+            onChange={(e) => setApiKeyDraft(e.target.value)}
+            onBlur={commitApiKey}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                commitApiKey();
+              }
+            }}
             placeholder="AIza..."
             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border outline-none selectable"
             style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}

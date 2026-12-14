@@ -47,7 +47,7 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
   const autoCheckedRef = useRef(false);
-  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync"> | null>(null);
+  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "editSync"> | null>(null);
 
   const handleStreamLoadEditPage = useCallback(
     (idx: number) => editSessionRef.current?.loadEditPage(idx) ?? Promise.resolve(),
@@ -57,11 +57,16 @@ export default function App() {
     (status: EditSyncStatus) => editSessionRef.current?.setEditSync(status),
     [],
   );
+  const handleShouldPreserveEditPage = useCallback(() => {
+    const sync = editSessionRef.current?.editSync;
+    return sync === "typing" || sync === "saving";
+  }, []);
 
   const { snapshot, setSnapshot, connState, updateState, setUpdateState } =
     useWorkspaceStream({
       loadEditPage: handleStreamLoadEditPage,
       onEditSyncChange: handleStreamEditSync,
+      shouldPreserveEditPage: handleShouldPreserveEditPage,
     });
 
   const isBusy = Boolean(snapshot?.is_running || snapshot?.is_translating || snapshot?.is_reocr_running);
@@ -139,6 +144,7 @@ export default function App() {
   useGlobalShortcuts({
     snapshot,
     modalOpen: activeModal.kind !== "none",
+    isBusy,
     edit,
     onCloseModal: handleCloseModal,
     onOpenPagePicker: handleOpenPagePicker,

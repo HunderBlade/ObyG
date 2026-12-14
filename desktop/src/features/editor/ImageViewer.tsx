@@ -154,12 +154,18 @@ export function ImageViewer({
     return [ny, nx];
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const factor = Math.pow(1.14, -e.deltaY / 120);
-    setZoomMode("manual");
-    setZoom((z) => Math.max(0.1, Math.min(5.0, z * factor)));
-  };
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = Math.pow(1.14, -e.deltaY / 120);
+      setZoomMode("manual");
+      setZoom((z) => Math.max(0.1, Math.min(5.0, z * factor)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!files.length) return;
@@ -365,7 +371,6 @@ export function ImageViewer({
       {/* Canvas Viewport */}
       <div
         ref={viewportRef}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
