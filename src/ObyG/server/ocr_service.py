@@ -47,7 +47,6 @@ from ObyG.ocr.prompts import (
 from ObyG.ocr.text_boxes import refine_boxes_with_ink
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
-    build_checkpoint_path,
     clear_checkpoint,
     load_checkpoint_summary,
 )

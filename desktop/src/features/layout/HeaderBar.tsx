@@ -11,6 +11,8 @@ interface Props {
   disabled: boolean;
   hasUpdateAvailable: boolean;
   isCheckingUpdate: boolean;
+  appVersion: string;
+  buildSha?: string;
   onToggleTheme: () => void;
   onToggleSound: () => void;
   onOpenSavedChapters: () => void;
@@ -28,6 +30,8 @@ export function HeaderBar({
   disabled,
   hasUpdateAvailable,
   isCheckingUpdate,
+  appVersion,
+  buildSha,
   onToggleTheme,
   onToggleSound,
   onOpenSavedChapters,
@@ -48,6 +52,8 @@ export function HeaderBar({
     : connState === "reconnecting" || connState === "bootstrapping"
     ? "var(--warning)"
     : "var(--danger)";
+  const cleanVersion = (appVersion || "").replace(/^v/i, "").trim() || "0.5.3";
+  const shortSha = (buildSha || "").trim().slice(0, 7) || "dev";
   return (
     <header
       className="h-12 shrink-0 px-4 flex items-center justify-between border-b"
@@ -61,6 +67,20 @@ export function HeaderBar({
         />
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-semibold text-sm tracking-tight">ObyG</span>
+          <button
+            type="button"
+            onClick={onOpenUpdate}
+            disabled={!isConnected}
+            title={`Phiên bản v${cleanVersion} (${shortSha}) — bấm để kiểm tra cập nhật`}
+            className="text-[11px] font-mono font-medium px-1.5 py-0.5 rounded-md border transition-colors cursor-pointer disabled:cursor-default disabled:opacity-75 hover:opacity-90"
+            style={{
+              background: "var(--bg-input)",
+              borderColor: "var(--border)",
+              color: "var(--text-muted)",
+            }}
+          >
+            v{cleanVersion}
+          </button>
           <span
             className="text-[11px] font-medium px-2 py-0.5 rounded-full"
             style={{

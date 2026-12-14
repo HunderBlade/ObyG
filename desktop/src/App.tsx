@@ -37,7 +37,7 @@ import { DROP_CONFIRM_EVENT, hasDraggedFiles, setLeftDropActive } from "./lib/dr
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.2", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.3", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -339,6 +339,8 @@ export default function App() {
         isCheckingUpdate={
           updateState?.status === "checking" || updateState?.status === "downloading"
         }
+        appVersion={updateState?.local_build.version ?? DEFAULT_UPDATE_STATE.local_build.version}
+        buildSha={updateState?.local_build.build_sha ?? DEFAULT_UPDATE_STATE.local_build.build_sha}
         onToggleTheme={() =>
           updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
         }
