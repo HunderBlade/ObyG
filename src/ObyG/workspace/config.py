@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import math
 import os
@@ -634,6 +638,113 @@ def resolve_request_delay_sec(api_mode: str, override: Any = None) -> float:
     return default_request_delay_for_api_mode(api_mode)
 
 
+def _secret_fallback_key_bytes() -> bytes:
+    seed = f"{os.name}:{sys.platform}:{os.environ.get('USER', os.environ.get('USERNAME', 'obyg'))}"
+    return hashlib.sha256(seed.encode("utf-8")).digest()
+
+
+def _xor_keystream(payload: bytes, salt: bytes, root_key: bytes) -> bytes:
+    out = bytearray(len(payload))
+    counter = 0
+    offset = 0
+    while offset < len(payload):
+        block = hashlib.sha256(root_key + salt + counter.to_bytes(4, "big")).digest()
+        take = min(len(block), len(payload) - offset)
+        for i in range(take):
+            out[offset + i] = payload[offset + i] ^ block[i]
+        offset += take
+        counter += 1
+    return bytes(out)
+
+
+def _dpapi_protect(raw: bytes) -> bytes | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = (ctypes.c_byte * len(raw)).from_buffer_copy(raw)
+        in_blob = _DATA_BLOB(len(raw), buf)
+        out_blob = _DATA_BLOB()
+        # CRYPTPROTECT_UI_FORBIDDEN = 0x01
+        if not crypt32.CryptProtectData(ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            if out_blob.pbData:
+                kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _dpapi_unprotect(cipher: bytes) -> bytes | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = (ctypes.c_byte * len(cipher)).from_buffer_copy(cipher)
+        in_blob = _DATA_BLOB(len(cipher), buf)
+        out_blob = _DATA_BLOB()
+        if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            if out_blob.pbData:
+                kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _encrypt_secret(secret: str) -> str:
+    """Encrypt an API key for local persistence (DPAPI on Windows, salted stream cipher fallback)."""
+    cleaned = secret.strip() if isinstance(secret, str) else ""
+    if not cleaned:
+        return ""
+    raw = cleaned.encode("utf-8")
+    protected = _dpapi_protect(raw)
+    if protected is not None:
+        return "dpapi:" + base64.b64encode(protected).decode("ascii")
+    salt = os.urandom(16)
+    masked = _xor_keystream(raw, salt, _secret_fallback_key_bytes())
+    return "enc1:" + base64.b64encode(salt + masked).decode("ascii")
+
+
+def _decrypt_secret(stored: str) -> str:
+    """Decrypt a persisted API key; accepts legacy unprefixed plaintext for backward compatibility."""
+    if not isinstance(stored, str):
+        return ""
+    val = stored.strip()
+    if not val:
+        return ""
+    if val.startswith("dpapi:"):
+        try:
+            cipher = base64.b64decode(val[6:].encode("ascii"), validate=True)
+            plain = _dpapi_unprotect(cipher)
+            return plain.decode("utf-8").strip() if plain is not None else ""
+        except Exception:
+            return ""
+    if val.startswith("enc1:"):
+        try:
+            blob = base64.b64decode(val[5:].encode("ascii"), validate=True)
+            if len(blob) < 16:
+                return ""
+            salt, masked = blob[:16], blob[16:]
+            plain = _xor_keystream(masked, salt, _secret_fallback_key_bytes())
+            return plain.decode("utf-8").strip()
+        except Exception:
+            return ""
+    return val
+
+
 def load_config(
     config_file: Path,
     on_error: Callable[[str], None] | None = None,
@@ -654,7 +765,7 @@ def load_config(
         return AppConfig()
 
     raw_key = data.get("api_key", "")
-    api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    api_key = _decrypt_secret(raw_key) if isinstance(raw_key, str) else ""
     thinking_level = normalize_thinking_level(data.get("thinking_level"))
     num_threads = normalize_num_threads(data.get("num_threads"))
     raw_model = data.get("model", "")
@@ -704,7 +815,15 @@ def load_config(
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
         request_delay_sec=normalize_request_delay_sec(data.get("request_delay_sec")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
-        ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
+        ocr_api_keys=normalize_ocr_api_keys(
+            [
+                _decrypt_secret(k) if isinstance(k, str) else k
+                for k in (data.get("ocr_api_keys") or [])
+            ]
+            if isinstance(data.get("ocr_api_keys"), list)
+            else data.get("ocr_api_keys"),
+            primary_key=api_key,
+        ),
         editor_text_size=(legacy_size := normalize_editor_text_size(data.get("editor_text_size"))),
         editor_font_px=normalize_editor_font_px(
             data.get("editor_font_px"),
@@ -856,7 +975,7 @@ def save_config(
     eff_reading_dir = normalize_reading_direction(config.reading_direction, fallback_lang=eff_source_lang)
     eff_include_sfx = bool(config.include_sfx)
     payload = {
-        "api_key": config.api_key.strip(),
+        "api_key": _encrypt_secret(config.api_key),
         "api_mode": normalize_api_mode(config.api_mode),
         "prompt_mode": derive_legacy_prompt_mode(eff_source_lang, eff_include_sfx),
         "source_language": eff_source_lang,
@@ -877,7 +996,10 @@ def save_config(
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
         "request_delay_sec": normalize_request_delay_sec(config.request_delay_sec),
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
-        "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
+        "ocr_api_keys": [
+            _encrypt_secret(k)
+            for k in normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)
+        ],
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
         "editor_font_px": normalize_editor_font_px(config.editor_font_px),
         "bilingual_export_mode": normalize_bilingual_export_mode(config.bilingual_export_mode),
