@@ -352,6 +352,7 @@ export default function App() {
         <TranslateModal
           open
           currentPageIndex={snapshot.current_img_index}
+          defaultScope={snapshot.has_any_translation ? "page" : "chapter"}
           sourceLanguage={snapshot.config.source_language ?? "jp"}
           honorificsMode={snapshot.config.honorifics_mode}
           models={snapshot.models}

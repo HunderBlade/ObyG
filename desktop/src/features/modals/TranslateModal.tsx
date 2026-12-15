@@ -5,6 +5,7 @@ import type { ModelOption, SourceLanguage } from "../../api/types";
 interface Props {
   open: boolean;
   currentPageIndex: number;
+  defaultScope?: "chapter" | "page";
   sourceLanguage?: SourceLanguage;
   honorificsMode: string;
   defaultContext: string;
@@ -37,6 +38,7 @@ const THINKING_FALLBACK = ["minimal", "low", "medium", "high", "xhigh"];
 export function TranslateModal({
   open,
   currentPageIndex,
+  defaultScope = "chapter",
   sourceLanguage = "jp",
   honorificsMode,
   defaultContext,
@@ -46,7 +48,7 @@ export function TranslateModal({
   onClose,
   onStart,
 }: Props) {
-  const [scope, setScope] = useState<"chapter" | "page">("chapter");
+  const [scope, setScope] = useState<"chapter" | "page">(defaultScope);
   const [honorifics, setHonorifics] = useState(honorificsMode || "drop");
   const [model, setModel] = useState(defaultModel);
   const [thinking, setThinking] = useState(defaultThinking);

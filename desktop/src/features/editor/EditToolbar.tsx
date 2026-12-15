@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  Check,
+  FileOutput,
   Languages,
   Minus,
   Plus,
@@ -89,7 +89,7 @@ export function EditToolbar({
     toggleRuby,
     toggleLanguage,
     saveDraft,
-    saveAndClose,
+    exportFinal,
     cancelEdit,
   } = session;
   const confirm = useConfirm();
@@ -300,12 +300,13 @@ export function EditToolbar({
           </button>
           <button
             type="button"
-            onClick={() => void saveAndClose().catch(() => {})}
+            onClick={() => void exportFinal().catch(() => {})}
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+            title="Xuất ra vị trí khác (Ctrl+Shift+S)"
           >
-            <Check className="w-3 h-3" /> Lưu &amp; Đóng
+            <FileOutput className="w-3 h-3" /> Xuất ra...
           </button>
           <button
             type="button"
@@ -329,7 +330,7 @@ export function EditToolbar({
             className="px-2 py-1 rounded-md border text-[11px] disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
           >
-            <X className="w-3 h-3" /> Hủy
+            <X className="w-3 h-3" /> Đóng
           </button>
         </div>
       </div>
