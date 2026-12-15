@@ -17,7 +17,6 @@ from ObyG.workspace.config import (
 from ObyG.ocr.local_ocr_pipeline import (
     LocalOcrRequest,
     _place_label_rect,
-    build_local_ocr_request,
     build_local_ocr_requests,
     local_detector_supported,
     partition_boxes_into_webtoon_bands,
@@ -42,8 +41,8 @@ def test_build_local_ocr_request_returns_none_when_no_boxes(tmp_path: Path) -> N
     Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=[]):
-        req = build_local_ocr_request(img_path, target_size=900)
-    assert req is None
+        reqs = build_local_ocr_requests(img_path, target_size=900)
+    assert reqs == []
 
 
 def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp_path: Path) -> None:
@@ -56,7 +55,8 @@ def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp
     ]
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
-        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=True)
+        reqs = build_local_ocr_requests(img_path, target_size=900, furigana=True, include_sfx=True)
+    req = reqs[0]
 
     assert isinstance(req, LocalOcrRequest)
     assert len(req.boxes) == 2
@@ -66,7 +66,7 @@ def test_build_local_ocr_request_sends_two_images_and_preserves_gemini_order(tmp
     assert req.contents[1].inline_data.mime_type == "image/jpeg"
     assert req.contents[3].inline_data.mime_type == "image/jpeg"
     with Image.open(io.BytesIO(req.contents[3].inline_data.data)) as marked_img:
-        assert max(marked_img.size) <= 768
+        assert max(marked_img.size) <= 1024
 
     # Gemini returns box #2 before box #1 (and repeats #2) -> parser preserves #2 then #1 and deduplicates
     raw_response = json.dumps(
@@ -96,7 +96,8 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
     ]
 
     with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
-        req = build_local_ocr_request(img_path, target_size=900, furigana=True, include_sfx=False)
+        reqs = build_local_ocr_requests(img_path, target_size=900, furigana=True, include_sfx=False)
+    req = reqs[0] if reqs else None
 
     assert req is not None
     assert "SFX EXCLUSION" in req.contents[-1]
@@ -114,7 +115,7 @@ def test_parse_skips_free_sfx_and_keeps_bubble_text_when_include_sfx_false(tmp_p
 
 
 def test_box_2d_to_pixel_crop_converts_ymin_xmin_ymax_xmax() -> None:
-    from ObyG.server.ocr_service import _box_2d_to_pixel_crop
+    from ObyG.ocr.page_ocr import box_2d_to_pixel_crop as _box_2d_to_pixel_crop
 
     assert _box_2d_to_pixel_crop([400, 750, 700, 950], 651, 923) == (488, 369, 618, 646)
 
@@ -300,3 +301,36 @@ def test_parse_crop_response_orders_rescued_sfx_by_reading_direction() -> None:
     )
     ltr_items, _ = _parse_crop_response(ltr_raw, boxes, 1000, 1000, False, True, reading_direction="ltr")
     assert [it["text"] for it in ltr_items] == ["Left", "[SFX] BAM", "Right"]
+
+
+def test_place_label_rect_avoids_overlapping_adjacent_boxes() -> None:
+    box_above = (40, 20, 260, 80)
+    badge = _place_label_rect(40, 82, 160, 280, 24, 18, 500, 700, [], other_boxes=[box_above])
+    ix = max(0, min(badge[2], box_above[2]) - max(badge[0], box_above[0]))
+    iy = max(0, min(badge[3], box_above[3]) - max(badge[1], box_above[1]))
+    assert ix * iy == 0
+
+
+def test_draw_numbered_boxes_uses_distinct_colors_for_adjacent_boxes() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _draw_numbered_boxes
+    from ObyG.ocr.onnx_detector import DetectedBox
+
+    canvas = Image.new("RGB", (400, 400), (255, 255, 255))
+    boxes = [
+        DetectedBox(40.0, 40.0, 160.0, 140.0, 0.9, "text_bubble", bubble_box=(30.0, 30.0, 170.0, 150.0)),
+        DetectedBox(40.0, 180.0, 160.0, 280.0, 0.9, "text_bubble", bubble_box=(30.0, 170.0, 170.0, 290.0)),
+    ]
+    drawn = _draw_numbered_boxes(canvas, boxes, max_side=400, pad_furigana=False)
+    # Bottom-right border pixel of each box (away from badge) should have distinct non-white RGB colors
+    c1 = drawn.getpixel((160, 140))
+    c2 = drawn.getpixel((160, 280))
+    assert c1 != (255, 255, 255)
+    assert c2 != (255, 255, 255)
+    assert c1 != c2
+
+
+def test_crop_ocr_prompt_enforces_strict_box_boundary() -> None:
+    from ObyG.ocr.prompts import build_crop_ocr_prompt
+
+    assert "STRICT BOX BOUNDARY" in build_crop_ocr_prompt("jp", "rtl")
+    assert "STRICT BOX BOUNDARY" in build_crop_ocr_prompt("en", "ltr")

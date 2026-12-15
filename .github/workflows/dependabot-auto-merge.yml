@@ -64,7 +64,7 @@ jobs:
                       pairs.append((parse_ver(old_s), parse_ver(new_s)))
               if not pairs:
                   return "unknown"
-              if any(new[0] > old[0] for old, new in pairs):
+              if any(new[0] > old[0] or (old[0] == 0 and new[1] > old[1]) for old, new in pairs):
                   return "major"
               if any(new[1] > old[1] for old, new in pairs):
                   return "minor"

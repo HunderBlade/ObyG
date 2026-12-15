@@ -52,6 +52,18 @@ class CheckpointSummary:
     backup_file: Path | None = None
 
 
+@dataclass(frozen=True)
+class OpenedCheckpoint:
+    """Resolved checkpoint payload and storage pairing returned by CheckpointStore."""
+
+    checkpoint: BatchCheckpoint
+    work_dir: Path
+    primary_file: Path
+    backup_file: Path | None = None
+    warnings: tuple[str, ...] = ()
+    reconstructed: bool = False
+
+
 def load_checkpoint(
     checkpoint_file: Path,
     on_error: Callable[[str], None] | None = None,
@@ -725,3 +737,345 @@ def build_checkpoint_path(checkpoints_dir: Path, chapter_dir: Path) -> Path:
     if not slug:
         slug = "root"
     return Path(checkpoints_dir) / f"{slug}_{hash8}.json"
+
+
+class CheckpointStore:
+    """Deep module owning Chương đã lưu storage, dual-backup pairing, probing, and .txt sync."""
+
+    def __init__(
+        self,
+        checkpoints_dir: Path,
+        external_registry_file: Path | None = None,
+    ) -> None:
+        self._checkpoints_dir = Path(checkpoints_dir)
+        self._external_registry_file = (
+            Path(external_registry_file)
+            if external_registry_file is not None
+            else self._checkpoints_dir.parent / "external_checkpoints.json"
+        )
+        self._meta_cache: dict[Path, tuple[int, int, CheckpointSummary | None]] = {}
+        self._meta_lock = threading.Lock()
+
+    @property
+    def checkpoints_dir(self) -> Path:
+        return self._checkpoints_dir
+
+    @property
+    def external_registry_file(self) -> Path:
+        return self._external_registry_file
+
+    def _is_in_app_dir(self, cp_file: Path) -> bool:
+        try:
+            return cp_file.resolve().is_relative_to(self._checkpoints_dir.resolve())
+        except OSError:
+            return False
+
+    def _invalidate_cache(self, cp_file: Path) -> None:
+        resolved = cp_file.resolve()
+        with self._meta_lock:
+            self._meta_cache.pop(resolved, None)
+        _invalidate_checkpoint_meta(cp_file)
+
+    def _load_summary(self, cp_file: Path) -> CheckpointSummary | None:
+        if not cp_file.exists():
+            self._invalidate_cache(cp_file)
+            return None
+        resolved = cp_file.resolve()
+        try:
+            st = cp_file.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._invalidate_cache(cp_file)
+            return None
+        with self._meta_lock:
+            cached = self._meta_cache.get(resolved)
+        if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2]
+        summary = load_checkpoint_summary(cp_file)
+        with self._meta_lock:
+            self._meta_cache[resolved] = (sig[0], sig[1], summary)
+        return summary
+
+    def storage_paths(self, chapter_dir: Path, storage_mode: str) -> tuple[Path, Path | None]:
+        """Compute (primary_path, optional_backup_path) for chapter_dir under storage_mode."""
+        if storage_mode == "ocr_folder":
+            return (
+                build_folder_checkpoint_path(chapter_dir),
+                build_checkpoint_path(self._checkpoints_dir, chapter_dir),
+            )
+        return (build_checkpoint_path(self._checkpoints_dir, chapter_dir), None)
+
+    def resolve_existing(self, chapter_dir: Path) -> tuple[Path | None, Path | None]:
+        """Return (primary, backup) existing checkpoints for chapter_dir, preferring the newer copy."""
+        folder_cp = build_folder_checkpoint_path(chapter_dir)
+        app_cp = build_checkpoint_path(self._checkpoints_dir, chapter_dir)
+        folder_sum = self._load_summary(folder_cp)
+        app_sum = self._load_summary(app_cp)
+
+        if folder_sum is not None and app_sum is not None:
+            if is_app_copy_newer(folder_cp, folder_sum.updated_at, app_cp, app_sum.updated_at):
+                return app_cp, folder_cp
+            return folder_cp, app_cp
+        if folder_sum is not None:
+            return folder_cp, None
+        if app_sum is not None:
+            return app_cp, None
+        return None, None
+
+    def can_reopen(self, chapter_dir: Path) -> bool:
+        """Return True if chapter_dir has a reopenable checkpoint in folder or app storage."""
+        primary, _ = self.resolve_existing(chapter_dir)
+        return primary is not None
+
+    def register_external(self, cp_file: Path) -> None:
+        """Register cp_file in external_checkpoints.json if stored outside checkpoints_dir."""
+        if self._is_in_app_dir(cp_file):
+            return
+        register_external_checkpoint(self._external_registry_file, cp_file)
+
+    def unregister_external(self, cp_file: Path) -> None:
+        """Remove cp_file from external_checkpoints.json if present."""
+        unregister_external_checkpoint(self._external_registry_file, cp_file)
+
+    def probe_folder(self, folder: Path) -> list[tuple[str, Path]]:
+        """Probe a folder with no images for portable checkpoint JSON or .txt exports."""
+        preferred_cp = folder / FOLDER_CHECKPOINT_FILENAME
+        if self._load_summary(preferred_cp) is not None:
+            return [("json", preferred_cp)]
+        for cand_json in sorted(folder.glob("*.json")):
+            if self._load_summary(cand_json) is not None:
+                return [("json", cand_json)]
+        return [("txt", cand_txt) for cand_txt in sorted(folder.glob("*.txt")) if cand_txt.is_file()]
+
+    def save(
+        self,
+        cp_file: Path,
+        pages: dict[str, list[dict[str, Any]]],
+        *,
+        backup_file: Path | None = None,
+        source_dir: str = "",
+        chapter_name: str | None = None,
+        exported_paths: list[str] | None = None,
+        on_error: Callable[[str], None] | None = None,
+    ) -> bool:
+        """Persist checkpoint (and optional backup) and register external locations."""
+        ok = save_checkpoint_with_backup(
+            cp_file,
+            pages,
+            backup_file=backup_file,
+            source_dir=source_dir,
+            chapter_name=chapter_name,
+            exported_paths=exported_paths,
+            on_error=on_error,
+        )
+        self._invalidate_cache(cp_file)
+        if backup_file is not None:
+            self._invalidate_cache(backup_file)
+        if ok:
+            self.register_external(cp_file)
+        return ok
+
+    def open_checkpoint(
+        self,
+        checkpoint_path: Path | str,
+        *,
+        storage_mode: str = "app",
+    ) -> OpenedCheckpoint:
+        """Load a .json checkpoint, preferring any newer paired app backup."""
+        cp_file = Path(checkpoint_path).resolve()
+        if cp_file.suffix.lower() != ".json" or not cp_file.is_file():
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        cp = load_checkpoint(cp_file)
+        if not cp.pages:
+            raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+
+        is_external = not self._is_in_app_dir(cp_file)
+        work_dir = (
+            cp_file.parent
+            if is_external
+            else (Path(cp.source_dir) if cp.source_dir else cp_file.parent)
+        )
+        backup_file: Path | None = None
+        if is_external:
+            self.register_external(cp_file)
+            cand_backup = build_checkpoint_path(self._checkpoints_dir, work_dir)
+            if cand_backup.exists() or storage_mode == "ocr_folder":
+                backup_file = cand_backup
+            if cand_backup.exists():
+                backup_sum = self._load_summary(cand_backup)
+                primary_sum = self._load_summary(cp_file)
+                if backup_sum is not None and primary_sum is not None:
+                    if is_app_copy_newer(
+                        cp_file,
+                        primary_sum.updated_at,
+                        cand_backup,
+                        backup_sum.updated_at,
+                    ):
+                        cp = load_checkpoint(cand_backup)
+        else:
+            if work_dir.is_dir():
+                cand_folder = build_folder_checkpoint_path(work_dir)
+                if cand_folder.exists():
+                    backup_file = cand_folder
+
+        return OpenedCheckpoint(
+            checkpoint=cp,
+            work_dir=work_dir,
+            primary_file=cp_file,
+            backup_file=backup_file,
+        )
+
+    def open_txt(
+        self,
+        txt_path: Path | str,
+        *,
+        storage_mode: str = "app",
+        jp_prefix: str = "JP:",
+        vi_prefix: str = "VI:",
+        pair_separator: str = "---",
+        include_line_numbers: bool = False,
+    ) -> OpenedCheckpoint:
+        """Open an exported .txt file via its portable checkpoint (syncing if newer) or reconstruct one."""
+        from ObyG.editor.txt_import import (
+            find_bilingual_pair_files,
+            parse_exported_txt,
+            sync_checkpoint_with_txt,
+        )
+
+        target = Path(txt_path)
+        if target.suffix.lower() == ".json":
+            return self.open_checkpoint(target, storage_mode=storage_mode)
+        if not target.is_file():
+            raise ValueError("Không tìm thấy file .txt đã chọn.")
+
+        cp_file = find_portable_checkpoint_for_txt(self._checkpoints_dir, target)
+        if cp_file is not None and cp_file.is_file():
+            cp = load_checkpoint(cp_file)
+            if cp.pages:
+                is_external = not self._is_in_app_dir(cp_file)
+                work_dir = target.parent if target.parent.is_dir() else cp_file.parent
+                backup_file = (
+                    build_checkpoint_path(self._checkpoints_dir, work_dir) if is_external else None
+                )
+                pair = find_bilingual_pair_files(target)
+                txt_candidates = list(pair) if pair is not None else [target]
+                try:
+                    max_txt_mtime = max(p.stat().st_mtime for p in txt_candidates if p.exists())
+                    txt_newer = max_txt_mtime > cp_file.stat().st_mtime + 1.0
+                except OSError:
+                    txt_newer = False
+                warnings: list[str] = []
+                if txt_newer:
+                    try:
+                        parsed = parse_exported_txt(
+                            target,
+                            jp_prefix=jp_prefix,
+                            vi_prefix=vi_prefix,
+                            pair_separator=pair_separator,
+                            include_line_numbers=include_line_numbers,
+                        )
+                        merged_pages, warnings = sync_checkpoint_with_txt(cp, parsed)
+                        cp = BatchCheckpoint(
+                            version=cp.version,
+                            pages=merged_pages,
+                            source_dir=cp.source_dir,
+                            chapter_name=cp.chapter_name,
+                            exported_paths=cp.exported_paths,
+                            updated_at=cp.updated_at,
+                            has_translation=cp.has_translation or parsed.has_translation,
+                        )
+                    except ValueError as exc:
+                        warnings.append(str(exc))
+                if is_external:
+                    self.register_external(cp_file)
+                return OpenedCheckpoint(
+                    checkpoint=cp,
+                    work_dir=work_dir,
+                    primary_file=cp_file,
+                    backup_file=backup_file,
+                    warnings=tuple(warnings),
+                    reconstructed=False,
+                )
+
+        parsed = parse_exported_txt(
+            target,
+            jp_prefix=jp_prefix,
+            vi_prefix=vi_prefix,
+            pair_separator=pair_separator,
+            include_line_numbers=include_line_numbers,
+        )
+        new_cp = BatchCheckpoint(
+            pages=parsed.pages,
+            source_dir=str(target.parent),
+            chapter_name=target.parent.name or target.stem,
+            exported_paths=tuple(str(p) for p in parsed.source_txt_paths),
+            has_translation=parsed.has_translation,
+        )
+        new_cp_file, new_backup = self.storage_paths(target.parent, storage_mode)
+        return OpenedCheckpoint(
+            checkpoint=new_cp,
+            work_dir=target.parent,
+            primary_file=new_cp_file,
+            backup_file=new_backup,
+            reconstructed=True,
+        )
+
+    def list(self) -> list[CheckpointSummary]:
+        """List saved checkpoints across app and external locations, deduplicated newest-first."""
+        return list_saved_checkpoints(
+            self._checkpoints_dir,
+            external_registry_file=self._external_registry_file,
+        )
+
+    def rename(self, checkpoint_path: Path | str, new_name: str) -> CheckpointSummary:
+        """Rename a saved checkpoint (and any paired backup copy)."""
+        cp_file = Path(checkpoint_path).resolve()
+        is_in_app = self._is_in_app_dir(cp_file)
+        summaries = self.list()
+        matched = next(
+            (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
+            None,
+        )
+        if not is_in_app and matched is None:
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        backup_file = matched.backup_file if matched is not None else None
+        updated = rename_checkpoint(cp_file, new_name, backup_file=backup_file)
+        self._invalidate_cache(cp_file)
+        if backup_file is not None:
+            self._invalidate_cache(backup_file)
+        return updated
+
+    def delete(self, checkpoint_path: Path | str) -> bool:
+        """Delete a saved checkpoint, any paired backup copy, and unregister external entries."""
+        cp_file = Path(checkpoint_path).resolve()
+        if cp_file.suffix.lower() != ".json":
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        is_in_app = self._is_in_app_dir(cp_file)
+        summaries = self.list()
+        matched = next(
+            (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
+            None,
+        )
+        if not is_in_app and matched is None:
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+
+        ok = clear_checkpoint(cp_file)
+        self._invalidate_cache(cp_file)
+        if matched is not None and matched.backup_file is not None:
+            clear_checkpoint(matched.backup_file)
+            self._invalidate_cache(matched.backup_file)
+            self.unregister_external(matched.backup_file)
+        self.unregister_external(cp_file)
+        return ok
+
+    def clear_all(self) -> int:
+        """Delete all checkpoints in app storage and all registered external checkpoints."""
+        removed = clear_all_checkpoints(self._checkpoints_dir)
+        for item in self.list():
+            if clear_checkpoint(item.checkpoint_file):
+                removed += 1
+            self._invalidate_cache(item.checkpoint_file)
+            self.unregister_external(item.checkpoint_file)
+        with self._meta_lock:
+            self._meta_cache.clear()
+        return removed

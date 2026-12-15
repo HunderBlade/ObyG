@@ -62,14 +62,14 @@ class MediaCacheService:
             if not (0 <= index < len(s.image_files)):
                 raise IndexError("Page index out of range")
             path = s.image_files[index]
-            items = copy.deepcopy(s.ocr_results.get(index)) if show_overlay else None
+            raw_items = s.ocr_results.get(index) if show_overlay else None
             try:
                 mtime_ns = path.stat().st_mtime_ns
             except OSError:
                 mtime_ns = 0
             sig = tuple(
                 (it.get("id", i + 1), tuple(it["box_2d"]))
-                for i, it in enumerate(items or [])
+                for i, it in enumerate(raw_items or [])
                 if isinstance(it, dict) and it.get("box_2d") is not None
             )
             key = (path, mtime_ns, bool(show_overlay), sig)
@@ -77,6 +77,7 @@ class MediaCacheService:
             if hit is not None:
                 self.thumb_cache.move_to_end(key)
                 return hit, "image/jpeg"
+            items = copy.deepcopy(raw_items) if raw_items else None
 
         with Image.open(path) as raw:
             raw.draft("RGB", (THUMB_SIZE[0] * 2, THUMB_SIZE[1] * 2))

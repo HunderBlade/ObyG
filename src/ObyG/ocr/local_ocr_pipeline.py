@@ -8,7 +8,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Sequence
 
 from PIL import Image, ImageDraw
 
@@ -42,9 +42,18 @@ from ObyG.ocr.prompts import (
 
 CLEAN_IMAGE_MIN_SIDE = 1024
 CLEAN_JPEG_QUALITY = 88
-MARKED_IMAGE_MAX_SIDE = 768
+MARKED_IMAGE_MAX_SIDE = 1024
 MARKED_JPEG_QUALITY = 80
 WEBTOON_GEMINI_BAND_HEIGHT_RATIO = 2.2
+
+_BOX_COLOR_PALETTE: tuple[tuple[int, int, int], ...] = (
+    (22, 163, 74),   # emerald
+    (37, 99, 235),   # blue
+    (220, 38, 38),   # red
+    (217, 119, 6),   # amber
+    (147, 51, 234),  # purple
+    (8, 145, 178),   # cyan
+)
 
 
 @dataclass(frozen=True)
@@ -93,8 +102,9 @@ def _place_label_rect(
     img_w: int,
     img_h: int,
     placed: list[tuple[int, int, int, int]],
+    other_boxes: Sequence[tuple[int, int, int, int]] = (),
 ) -> tuple[int, int, int, int]:
-    """Pick a non-overlapping badge rect around (x1, y1, x2, y2), clamping to image bounds."""
+    """Pick a non-overlapping badge rect around (x1, y1, x2, y2), avoiding placed badges and adjacent boxes."""
     max_x = max(0, img_w - 1)
     max_y = max(0, img_h - 1)
     raw_candidates = [
@@ -102,7 +112,10 @@ def _place_label_rect(
         (x2 - badge_w, y1 - badge_h),        # top-right outside
         (x1, y2),                            # bottom-left outside
         (x2 - badge_w, y2),                  # bottom-right outside
+        (x1 - badge_w, y1),                  # left-top outside
+        (x2, y1),                            # right-top outside
         (x1, y1),                            # top-left inside
+        (x2 - badge_w, y1),                  # top-right inside
     ]
     candidates: list[tuple[int, int, int, int]] = []
     for cx, cy in raw_candidates:
@@ -112,10 +125,11 @@ def _place_label_rect(
         by2 = min(max_y, by1 + badge_h)
         candidates.append((bx1, by1, bx2, by2))
 
+    obstacles = tuple(placed) + tuple(other_boxes)
     best = candidates[0]
     best_overlap: int | None = None
     for cand in candidates:
-        overlap = sum(_rect_intersection_area(cand, p) for p in placed)
+        overlap = sum(_rect_intersection_area(cand, p) for p in obstacles)
         if overlap == 0:
             return cand
         if best_overlap is None or overlap < best_overlap:
@@ -149,14 +163,18 @@ def _draw_numbered_boxes(
     stroke_w = max(2, round(min(w, h) * 0.003))
     placed_badges: list[tuple[int, int, int, int]] = []
 
-    for idx, det in enumerate(boxes, start=1):
+    scaled_rects: list[tuple[int, int, int, int]] = []
+    for det in boxes:
         if pad_furigana:
             px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
         else:
             px1, py1, px2, py2 = det.rect
         x1, y1 = max(0, int(round(px1 * scale))), max(0, int(round(py1 * scale)))
         x2, y2 = min(w - 1, int(round(px2 * scale))), min(h - 1, int(round(py2 * scale)))
-        color = (22, 163, 74) if det.bubble_box is not None else (37, 99, 235)
+        scaled_rects.append((x1, y1, x2, y2))
+
+    for idx, (x1, y1, x2, y2) in enumerate(scaled_rects, start=1):
+        color = _BOX_COLOR_PALETTE[(idx - 1) % len(_BOX_COLOR_PALETTE)]
         draw.rectangle((x1, y1, x2, y2), outline=color, width=stroke_w)
 
         label = str(idx)
@@ -165,7 +183,19 @@ def _draw_numbered_boxes(
         pad_x, pad_y = 3, 2
         badge_w = tw + pad_x * 2
         badge_h = th + pad_y * 2
-        bx1, by1, bx2, by2 = _place_label_rect(x1, y1, x2, y2, badge_w, badge_h, w, h, placed_badges)
+        other_boxes = [r for j, r in enumerate(scaled_rects) if j != (idx - 1)]
+        bx1, by1, bx2, by2 = _place_label_rect(
+            x1,
+            y1,
+            x2,
+            y2,
+            badge_w,
+            badge_h,
+            w,
+            h,
+            placed_badges,
+            other_boxes=other_boxes,
+        )
         placed_badges.append((bx1, by1, bx2, by2))
         draw.rectangle((bx1, by1, bx2, by2), fill=color)
         draw.text((bx1 + pad_x - tb[0], by1 + pad_y - tb[1]), label, fill=(255, 255, 255), font=font)
@@ -512,24 +542,3 @@ def build_local_ocr_requests(
             )
         )
     return requests
-
-
-def build_local_ocr_request(
-    image_path: Path,
-    target_size: int,
-    *,
-    furigana: bool | None = None,
-    include_sfx: bool = False,
-    source_language: str = SOURCE_LANG_JP,
-    reading_direction: str = DEFAULT_READING_DIRECTION,
-) -> LocalOcrRequest | None:
-    """Compatibility wrapper returning the first LocalOcrRequest (or None when no boxes found)."""
-    reqs = build_local_ocr_requests(
-        image_path,
-        target_size,
-        source_language=source_language,
-        reading_direction=reading_direction,
-        include_sfx=include_sfx,
-        furigana=furigana,
-    )
-    return reqs[0] if reqs else None

@@ -198,6 +198,52 @@ class ConfigPatchTests(unittest.TestCase):
             cleared = apply_config_patch(loaded, {"request_delay_sec": None})
             self.assertIsNone(cleared.request_delay_sec)
 
+    def test_api_keys_are_encrypted_on_disk_and_legacy_plaintext_still_loads(self) -> None:
+        import json
+        from pathlib import Path
+        import sys
+        import tempfile
+
+        primary = "AIzaSyTestPrimarySecret1234567890"
+        secondary = "AIzaSyTestSecondarySecret09876543"
+        cfg = AppConfig(api_key=primary, ocr_api_keys=(primary, secondary))
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            self.assertTrue(save_config(cfg_path, cfg))
+
+            raw_text = cfg_path.read_text(encoding="utf-8")
+            self.assertNotIn(primary, raw_text)
+            self.assertNotIn(secondary, raw_text)
+            raw_json = json.loads(raw_text)
+            expected_prefix = "dpapi:" if sys.platform == "win32" else "enc1:"
+            self.assertTrue(raw_json["api_key"].startswith(expected_prefix))
+            self.assertTrue(all(v.startswith(expected_prefix) for v in raw_json["ocr_api_keys"]))
+
+            loaded = load_config(cfg_path)
+            self.assertEqual(loaded.api_key, primary)
+            self.assertEqual(loaded.ocr_api_keys, (secondary,))
+
+            # Backward compatibility with legacy v0.5.3 plaintext config.json
+            legacy_path = Path(tmp) / "legacy.json"
+            legacy_path.write_text(
+                json.dumps({"api_key": primary, "ocr_api_keys": [primary, secondary]}),
+                encoding="utf-8",
+            )
+            legacy_loaded = load_config(legacy_path)
+            self.assertEqual(legacy_loaded.api_key, primary)
+            self.assertEqual(legacy_loaded.ocr_api_keys, (secondary,))
+
+    def test_enc1_fallback_round_trip(self) -> None:
+        from unittest.mock import patch
+        from ObyG.workspace.config import _decrypt_secret, _encrypt_secret
+
+        secret = "AIzaSyFallbackSecret1234567890"
+        with patch("ObyG.workspace.config._dpapi_protect", return_value=None):
+            token = _encrypt_secret(secret)
+        self.assertTrue(token.startswith("enc1:"))
+        self.assertNotIn(secret, token)
+        self.assertEqual(_decrypt_secret(token), secret)
+
 
 if __name__ == "__main__":
     unittest.main()

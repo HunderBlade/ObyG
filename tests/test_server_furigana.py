@@ -22,7 +22,7 @@ class TestServerFuriganaSeparation:
         state = ServerAppState(config_file=tmp_path / "cfg.json", checkpoints_dir=tmp_path / "cps")
         state.load_paths([str(img)])
 
-        cleaned = state._take_furigana(0, [{"id": 1, "text": "第《だい》33話《わ》"}])
+        cleaned = state.doc.take_furigana(0, [{"id": 1, "text": "第《だい》33話《わ》"}])
         state.ocr_results[0] = cleaned
         state.original_ocr_results[0] = list(cleaned)
         state.enter_edit_mode(0)
@@ -41,7 +41,7 @@ class TestServerFuriganaSeparation:
         state = ServerAppState(config_file=tmp_path / "cfg.json", checkpoints_dir=tmp_path / "cps")
         state.load_paths([str(img)])
 
-        cleaned = state._take_furigana(0, [{"id": 1, "text": "第《だい》33話《わ》"}])
+        cleaned = state.doc.take_furigana(0, [{"id": 1, "text": "第《だい》33話《わ》"}])
         state.ocr_results[0] = cleaned
         state.original_ocr_results[0] = list(cleaned)
 
@@ -58,7 +58,7 @@ class TestServerFuriganaSeparation:
 
         # Checkpoint always keeps furigana even when export_furigana is False
         state.update_config({"export_furigana": False})
-        state._persist_checkpoint()
+        state._edit.persist_checkpoint()
         assert state.active_checkpoint_file is not None
         cp = load_checkpoint(state.active_checkpoint_file)
         first_page_items = next(iter(cp.pages.values()))
@@ -69,7 +69,7 @@ class TestServerFuriganaSeparation:
         state = ServerAppState(config_file=tmp_path / "cfg.json", checkpoints_dir=tmp_path / "cps")
         state.load_paths([str(img)])
 
-        cleaned = state._take_furigana(
+        cleaned = state.doc.take_furigana(
             0,
             [{"id": 1, "text": "第《だい》33話《わ》", "vi_text": "Chương 33"}],
         )

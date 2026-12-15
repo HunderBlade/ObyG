@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import sys
-from typing import Any, Callable, Iterable
+import threading
+from typing import Any, Callable, Iterable, Mapping
+import uuid
 
 MIN_THREADS = 1
 MAX_THREADS = 16
@@ -169,12 +175,6 @@ LOG_BACKUP_COUNT = 3
 MIN_EDIT_SPLIT_RATIO = 0.25
 MAX_EDIT_SPLIT_RATIO = 0.75
 DEFAULT_EDIT_SPLIT_RATIO = 0.54
-MIN_EDIT_PANE_WIDTH_PX = 320
-SETUP_LEFT_WEIGHT = 54
-SETUP_RIGHT_WEIGHT = 46
-SETUP_MIN_PANE_WIDTH_PX = 520
-SPLIT_WEIGHT_SCALE = 1000
-SPLIT_DIVIDER_WIDTH_PX = 16
 
 DATA_DIR_ENV_VAR = "OBYG_DATA_DIR"
 
@@ -316,11 +316,6 @@ def normalize_prompt_mode(value: Any) -> str:
     return DEFAULT_PROMPT_MODE
 
 
-def is_sfx_prompt_mode(value: Any) -> bool:
-    """Return True when value resolves to the Manga (JP + SFX) prompt mode."""
-    return normalize_prompt_mode(value) == PROMPT_MODE_MANGA_JP_SFX
-
-
 _SOURCE_LANG_ALIASES: dict[str, str] = {
     "jp": SOURCE_LANG_JP,
     "ja": SOURCE_LANG_JP,
@@ -441,68 +436,78 @@ def normalize_editor_font_px(value: Any, fallback_text_size: str | None = None) 
     return DEFAULT_EDITOR_FONT_PX
 
 
+def _normalize_choice(
+    value: Any,
+    valid: Iterable[str],
+    default: str,
+    aliases: Mapping[str, str] | None = None,
+) -> str:
+    """Normalize a string config enum by exact key/alias then case-insensitive match."""
+    if not isinstance(value, str):
+        return default
+    candidate = value.strip()
+    valid_set = set(valid)
+    if candidate in valid_set:
+        return candidate
+    if aliases and candidate in aliases:
+        return aliases[candidate]
+    lowered = candidate.lower()
+    if lowered in valid_set:
+        return lowered
+    if aliases:
+        for k, v in aliases.items():
+            if k.lower() == lowered:
+                return v
+    return default
+
+
 def normalize_translation_view_mode(value: Any) -> str:
     """Return a valid translation view mode key from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in TRANSLATION_VIEW_MODES:
-            return candidate
-        if candidate in TRANSLATION_VIEW_BY_LABEL:
-            return TRANSLATION_VIEW_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in TRANSLATION_VIEW_MODES:
-            return lowered
-    return DEFAULT_TRANSLATION_VIEW_MODE
+    return _normalize_choice(
+        value,
+        TRANSLATION_VIEW_MODES,
+        DEFAULT_TRANSLATION_VIEW_MODE,
+        TRANSLATION_VIEW_BY_LABEL,
+    )
 
 
 def normalize_bilingual_export_mode(value: Any) -> str:
     """Return a valid bilingual export mode ('separate', 'interleaved', 'all')."""
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in EXPORT_BILINGUAL_MODES:
-            return lowered
-    return DEFAULT_BILINGUAL_EXPORT_MODE
+    return _normalize_choice(value, EXPORT_BILINGUAL_MODES, DEFAULT_BILINGUAL_EXPORT_MODE)
 
 
 def normalize_translation_mode(value: Any) -> str:
     """Return a valid translation mode key ('after', 'before') from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in TRANSLATION_MODES:
-            return candidate
-        if candidate in TRANSLATION_MODE_BY_LABEL:
-            return TRANSLATION_MODE_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in TRANSLATION_MODES:
-            return lowered
-    return DEFAULT_TRANSLATION_MODE
+    return _normalize_choice(
+        value,
+        TRANSLATION_MODES,
+        DEFAULT_TRANSLATION_MODE,
+        TRANSLATION_MODE_BY_LABEL,
+    )
+
+
+_HONORIFICS_ALIASES: dict[str, str] = {
+    **HONORIFICS_BY_LABEL,
+    "giữ hậu tố": HONORIFICS_KEEP,
+    "giữ hậu tố (-san, -kun...)": HONORIFICS_KEEP,
+    "bỏ hậu tố": HONORIFICS_DROP,
+    "bỏ hậu tố (việt hóa)": HONORIFICS_DROP,
+}
 
 
 def normalize_honorifics_mode(value: Any) -> str:
     """Return a valid honorifics mode ('drop' or 'keep') from a key or display label."""
-    if isinstance(value, str):
-        candidate = value.strip()
-        if candidate in HONORIFICS_MODES:
-            return candidate
-        if candidate in HONORIFICS_BY_LABEL:
-            return HONORIFICS_BY_LABEL[candidate]
-        lowered = candidate.lower()
-        if lowered in HONORIFICS_MODES:
-            return lowered
-        if lowered in ("giữ hậu tố", "giữ hậu tố (-san, -kun...)"):
-            return HONORIFICS_KEEP
-        if lowered in ("bỏ hậu tố", "bỏ hậu tố (việt hóa)"):
-            return HONORIFICS_DROP
-    return DEFAULT_HONORIFICS_MODE
+    return _normalize_choice(
+        value,
+        HONORIFICS_MODES,
+        DEFAULT_HONORIFICS_MODE,
+        _HONORIFICS_ALIASES,
+    )
 
 
 def normalize_checkpoint_storage_mode(value: Any) -> str:
     """Return 'app' or 'ocr_folder', falling back to DEFAULT_CHECKPOINT_STORAGE_MODE."""
-    if isinstance(value, str):
-        cleaned = value.strip().lower()
-        if cleaned in CHECKPOINT_STORAGE_MODES:
-            return cleaned
-    return DEFAULT_CHECKPOINT_STORAGE_MODE
+    return _normalize_choice(value, CHECKPOINT_STORAGE_MODES, DEFAULT_CHECKPOINT_STORAGE_MODE)
 
 
 def normalize_num_threads(value: Any) -> int:
@@ -633,6 +638,102 @@ def resolve_request_delay_sec(api_mode: str, override: Any = None) -> float:
     return default_request_delay_for_api_mode(api_mode)
 
 
+def _xor_keystream(payload: bytes, salt: bytes) -> bytes:
+    if not payload:
+        return b""
+    seed = f"{os.name}:{sys.platform}:{os.environ.get('USER', os.environ.get('USERNAME', 'obyg'))}"
+    mask = hashlib.pbkdf2_hmac("sha256", seed.encode("utf-8"), salt, 100_000, dklen=len(payload))
+    return bytes(a ^ b for a, b in zip(payload, mask))
+
+
+def _dpapi_protect(raw: bytes) -> bytes | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = (ctypes.c_byte * len(raw)).from_buffer_copy(raw)
+        in_blob = _DATA_BLOB(len(raw), buf)
+        out_blob = _DATA_BLOB()
+        # CRYPTPROTECT_UI_FORBIDDEN = 0x01
+        if not crypt32.CryptProtectData(ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            if out_blob.pbData:
+                kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _dpapi_unprotect(cipher: bytes) -> bytes | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = (ctypes.c_byte * len(cipher)).from_buffer_copy(cipher)
+        in_blob = _DATA_BLOB(len(cipher), buf)
+        out_blob = _DATA_BLOB()
+        if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            if out_blob.pbData:
+                kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _encrypt_secret(secret: str) -> str:
+    """Encrypt an API key for local persistence (DPAPI on Windows, salted stream cipher fallback)."""
+    cleaned = secret.strip() if isinstance(secret, str) else ""
+    if not cleaned:
+        return ""
+    raw = cleaned.encode("utf-8")
+    protected = _dpapi_protect(raw)
+    if protected is not None:
+        return "dpapi:" + base64.b64encode(protected).decode("ascii")
+    salt = os.urandom(16)
+    masked = _xor_keystream(raw, salt)
+    return "enc1:" + base64.b64encode(salt + masked).decode("ascii")
+
+
+def _decrypt_secret(stored: str) -> str:
+    """Decrypt a persisted API key; accepts legacy unprefixed plaintext for backward compatibility."""
+    if not isinstance(stored, str):
+        return ""
+    val = stored.strip()
+    if not val:
+        return ""
+    if val.startswith("dpapi:"):
+        try:
+            cipher = base64.b64decode(val[6:].encode("ascii"), validate=True)
+            plain = _dpapi_unprotect(cipher)
+            return plain.decode("utf-8").strip() if plain is not None else ""
+        except Exception:
+            return ""
+    if val.startswith("enc1:"):
+        try:
+            blob = base64.b64decode(val[5:].encode("ascii"), validate=True)
+            if len(blob) < 16:
+                return ""
+            salt, masked = blob[:16], blob[16:]
+            plain = _xor_keystream(masked, salt)
+            return plain.decode("utf-8").strip()
+        except Exception:
+            return ""
+    return val
+
+
 def load_config(
     config_file: Path,
     on_error: Callable[[str], None] | None = None,
@@ -653,7 +754,7 @@ def load_config(
         return AppConfig()
 
     raw_key = data.get("api_key", "")
-    api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+    api_key = _decrypt_secret(raw_key) if isinstance(raw_key, str) else ""
     thinking_level = normalize_thinking_level(data.get("thinking_level"))
     num_threads = normalize_num_threads(data.get("num_threads"))
     raw_model = data.get("model", "")
@@ -703,7 +804,15 @@ def load_config(
         rpm_overrides=clean_rpm_overrides(data.get("rpm_overrides")),
         request_delay_sec=normalize_request_delay_sec(data.get("request_delay_sec")),
         edit_split_ratio=normalize_edit_split_ratio(data.get("edit_split_ratio")),
-        ocr_api_keys=normalize_ocr_api_keys(data.get("ocr_api_keys"), primary_key=api_key),
+        ocr_api_keys=normalize_ocr_api_keys(
+            [
+                _decrypt_secret(k) if isinstance(k, str) else k
+                for k in (data.get("ocr_api_keys") or [])
+            ]
+            if isinstance(data.get("ocr_api_keys"), list)
+            else data.get("ocr_api_keys"),
+            primary_key=api_key,
+        ),
         editor_text_size=(legacy_size := normalize_editor_text_size(data.get("editor_text_size"))),
         editor_font_px=normalize_editor_font_px(
             data.get("editor_font_px"),
@@ -822,20 +931,26 @@ def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
     return replace(config, **changes)
 
 
+_ATOMIC_WRITE_LOCK = threading.Lock()
+
+
 def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
-    """Atomically write text to path via a sibling .tmp file and os.replace."""
+    """Atomically write text to path via a unique per-write .tmp file and serialized os.replace."""
     target = Path(path)
-    tmp_file = target.with_name(f"{target.name}.tmp")
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file.write_text(text, encoding=encoding)
-        os.replace(tmp_file, target)
-    except OSError:
+    tmp_file = target.with_name(
+        f"{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp"
+    )
+    with _ATOMIC_WRITE_LOCK:
         try:
-            tmp_file.unlink(missing_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file.write_text(text, encoding=encoding)
+            os.replace(tmp_file, target)
         except OSError:
-            pass
-        raise
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
 
 def save_config(
@@ -849,7 +964,7 @@ def save_config(
     eff_reading_dir = normalize_reading_direction(config.reading_direction, fallback_lang=eff_source_lang)
     eff_include_sfx = bool(config.include_sfx)
     payload = {
-        "api_key": config.api_key.strip(),
+        "api_key": _encrypt_secret(config.api_key),
         "api_mode": normalize_api_mode(config.api_mode),
         "prompt_mode": derive_legacy_prompt_mode(eff_source_lang, eff_include_sfx),
         "source_language": eff_source_lang,
@@ -870,7 +985,10 @@ def save_config(
         "rpm_overrides": clean_rpm_overrides(config.rpm_overrides),
         "request_delay_sec": normalize_request_delay_sec(config.request_delay_sec),
         "edit_split_ratio": normalize_edit_split_ratio(config.edit_split_ratio),
-        "ocr_api_keys": list(normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)),
+        "ocr_api_keys": [
+            _encrypt_secret(k)
+            for k in normalize_ocr_api_keys(config.ocr_api_keys, primary_key=config.api_key)
+        ],
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
         "editor_font_px": normalize_editor_font_px(config.editor_font_px),
         "bilingual_export_mode": normalize_bilingual_export_mode(config.bilingual_export_mode),

@@ -6,7 +6,6 @@ import {
   deleteRows,
   insertRowAfter,
   mergeWithPrevious,
-  moveRow,
   moveRowsToSlot,
   normalizeSelection,
   renumberRows,
@@ -61,19 +60,6 @@ describe("rowOps", () => {
   it("deleteRow ignores out-of-range indexes", () => {
     expect(deleteRow(rows("a"), -1)).toBeNull();
     expect(deleteRow(rows("a"), 1)).toBeNull();
-  });
-
-  it("moveRow reorders and follows the moved row", () => {
-    const edit = moveRow(rows("a", "b", "c"), 0, 2)!;
-    expect(texts(edit.items)).toEqual(["b", "c", "a"]);
-    expect(edit.selected).toBe(2);
-    expect(ids(edit.items)).toEqual([1, 2, 3]);
-  });
-
-  it("moveRow rejects no-op and invalid moves", () => {
-    expect(moveRow(rows("a", "b"), 0, 0)).toBeNull();
-    expect(moveRow(rows("a", "b"), 0, 2)).toBeNull();
-    expect(moveRow(rows("a", "b"), -1, 1)).toBeNull();
   });
 
   it("insertRowAfter inserts below selection or at the end", () => {

@@ -214,7 +214,7 @@ def test_server_state_ocr_folder_mode_saves_dual_and_deletes_both(tmp_path: Path
     state.update_config({"checkpoint_storage_mode": "ocr_folder"})
     state.load_paths([str(img_dir)])
     state.ocr_results[0] = [{"id": 1, "text": "hello", "box_2d": [1, 1, 10, 10]}]
-    state._persist_checkpoint()
+    state._edit.persist_checkpoint()
 
     folder_cp = img_dir / FOLDER_CHECKPOINT_FILENAME
     app_backup = build_checkpoint_path(cp_dir, img_dir)
@@ -362,4 +362,95 @@ def test_handle_dropped_paths_routes_by_workspace_state(tmp_path: Path) -> None:
     # 4. Active job -> busy
     state._workspace.job = JobKind.OCR_RUNNING
     assert handle_dropped_paths(state, [str(other_dir)]) == "busy"
+
+
+def test_checkpoint_store_roundtrip_probe_rename_and_delete(tmp_path: Path) -> None:
+    import os
+    from ObyG.workspace.checkpoints import CheckpointStore
+
+    cp_dir = tmp_path / "app" / "checkpoints"
+    store = CheckpointStore(cp_dir)
+
+    chapter_dir = tmp_path / "ch_store"
+    chapter_dir.mkdir()
+    primary, backup = store.storage_paths(chapter_dir, "ocr_folder")
+    assert primary == chapter_dir / FOLDER_CHECKPOINT_FILENAME
+    assert backup is not None
+
+    pages = {"001.png": [{"id": 1, "text": "元の文", "vi_text": "bản gốc"}]}
+    assert store.save(primary, pages, backup_file=backup, source_dir=str(chapter_dir), chapter_name="ChStore")
+    assert store.can_reopen(chapter_dir)
+
+    probed = store.probe_folder(chapter_dir)
+    assert probed == [("json", primary)]
+
+    listed = store.list()
+    assert len(listed) == 1
+    assert listed[0].storage_kind == "ocr_folder_with_backup"
+
+    renamed = store.rename(primary, "New Name")
+    assert renamed.chapter_name == "New Name"
+
+    txt_file = chapter_dir / "ch_store.txt"
+    txt_file.write_text("/001.png\nJP: 元の文\nVI: đã sửa trên txt\n", encoding="utf-8")
+    os.utime(txt_file, (primary.stat().st_mtime + 10, primary.stat().st_mtime + 10))
+    opened = store.open_txt(txt_file, storage_mode="ocr_folder")
+    assert opened.reconstructed is False
+    assert opened.checkpoint.pages["001.png"][0]["vi_text"] == "đã sửa trên txt"
+
+    assert store.delete(primary) is True
+    assert not primary.exists()
+    assert not backup.exists()
+    assert store.list() == []
+
+
+def test_checkpoint_store_open_checkpoint_pairing_and_cache(tmp_path: Path) -> None:
+    import os
+    from unittest.mock import patch
+    from ObyG.workspace.checkpoints import CheckpointStore, load_checkpoint_summary
+
+    cp_dir = tmp_path / "app" / "checkpoints"
+    store = CheckpointStore(cp_dir)
+    chapter_dir = tmp_path / "ch_pair"
+    chapter_dir.mkdir()
+    folder_cp, app_cp = store.storage_paths(chapter_dir, "ocr_folder")
+    assert app_cp is not None
+
+    store.save(
+        folder_cp,
+        {"001.png": [{"id": 1, "text": "older"}]},
+        backup_file=app_cp,
+        source_dir=str(chapter_dir),
+        chapter_name="Pair",
+    )
+    # Make app copy newer than folder copy
+    store.save(
+        app_cp,
+        {"001.png": [{"id": 1, "text": "newer_in_app"}]},
+        source_dir=str(chapter_dir),
+        chapter_name="Pair",
+    )
+    os.utime(app_cp, (folder_cp.stat().st_mtime + 20, folder_cp.stat().st_mtime + 20))
+
+    # 1) Opening external folder copy still prefers newer app backup and keeps backup_file
+    opened_ext = store.open_checkpoint(folder_cp, storage_mode="ocr_folder")
+    assert opened_ext.checkpoint.pages["001.png"][0]["text"] == "newer_in_app"
+    assert opened_ext.backup_file == app_cp
+
+    # 2) Opening app primary when folder copy exists preserves folder copy as backup_file
+    opened_app = store.open_checkpoint(app_cp, storage_mode="ocr_folder")
+    assert opened_app.primary_file == app_cp.resolve()
+    assert opened_app.backup_file == folder_cp
+
+    # 3) resolve_existing uses CheckpointStore._meta_cache instead of re-parsing unchanged files
+    first = store.resolve_existing(chapter_dir)
+    assert first == (app_cp, folder_cp)
+    with patch(
+        "ObyG.workspace.checkpoints.load_checkpoint_summary",
+        side_effect=AssertionError("should hit _meta_cache"),
+    ):
+        second = store.resolve_existing(chapter_dir)
+        assert second == (app_cp, folder_cp)
+    assert load_checkpoint_summary(app_cp) is not None
+
 

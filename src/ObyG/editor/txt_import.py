@@ -18,7 +18,9 @@ from ObyG.workspace.config import (
 
 _PAGE_HEADER_RE = re.compile(r"^/([^\s/].*)$")
 _LINE_NUMBER_RE = re.compile(r"^(\d+)\.\s+(.*)$")
-_SOURCE_LANG_SUFFIXES = tuple(dict.fromkeys([*EXPORT_SOURCE_SUFFIX_BY_LANG.values(), "_src"]))
+_SOURCE_LANG_SUFFIXES = tuple(
+    dict.fromkeys([*(s for s in EXPORT_SOURCE_SUFFIX_BY_LANG.values() if s != "_vi"), "_src"])
+)
 
 
 @dataclass(frozen=True)
@@ -159,7 +161,7 @@ def _looks_interleaved(
     return False
 
 
-def _find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
+def find_bilingual_pair_files(txt_file: Path) -> tuple[Path, Path] | None:
     stem = txt_file.stem
     lower_stem = stem.lower()
     suffix = txt_file.suffix or ".txt"
@@ -196,7 +198,7 @@ def parse_exported_txt(
     if not target.is_file():
         raise FileNotFoundError(f"Không tìm thấy file .txt: {target}")
 
-    pair = _find_bilingual_pair_files(target)
+    pair = find_bilingual_pair_files(target)
     if pair is not None:
         jp_file, vi_file = pair
         jp_blocks = _split_page_blocks(jp_file.read_text(encoding="utf-8"))

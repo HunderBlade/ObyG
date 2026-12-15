@@ -50,15 +50,6 @@ def strip_sfx_prefix(text: str) -> str:
     return _SFX_PREFIX_RE.sub("", text).strip()
 
 
-RUBY_PROMPT = r"""
-FURIGANA: (this overrides the rule about excluding furigana for the "ruby" field) for every item also return "ruby": a list of {"base", "reading"} for each place where small furigana is printed beside characters of this block, in reading order. Inspect every kanji carefully and do not skip even a single small printed furigana.
-- Add an entry only when small characters are actually printed next to the base (to the right in vertical text, above in horizontal text). Nothing printed there means no entry: never supply a reading from your own knowledge of the word, and never turn katakana into hiragana to fill one in.
-- The base may be kanji, kana or Latin letters, and the printed reading may say anything (authors play with words): copy it exactly as printed, even if it differs from the normal reading.
-- "base" is exactly the characters of "text" that the small characters stand beside, no more. When separate small readings sit beside separate characters, return one entry per character; a single reading spread across a whole word stays one entry.
-Keep "text" and "columns" free of furigana. Use [] if the block has none.
-"""
-
-
 PROMPT = r"""
 Task: Extract 100% of readable story text from this manga page in strict Japanese manga reading order.
 
@@ -158,6 +149,7 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 CROP_OCR_PROMPT = r"""
 Task: Read the Japanese manga text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original page) to read every character and furigana clearly.
 - IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.
+- STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.
 - Reorder the output JSON array in true Japanese manga reading flow: identify panels first (Right-to-Left, Top-to-Bottom); finish all boxes inside a panel (Right-to-Left, Top-to-Bottom) before moving to the next panel.
 - Return one JSON object per numbered box: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
 - Read vertical Japanese columns right-to-left, top-to-bottom within each box; join wrapped lines into a single string with no internal newlines.
@@ -295,6 +287,7 @@ def build_crop_ocr_prompt(
     base = (
         f"Task: Read the {lang_label} text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original image) to read every character clearly.\n"
         "- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.\n"
+        "- STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.\n"
         f"- Reorder the output JSON array in true {flow_desc} comic reading flow: identify panels first ({flow_desc}); finish all boxes inside a panel ({flow_desc}) before moving to the next panel.\n"
         '- Return one JSON object per numbered box: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
         f"- {text_rule}\n"

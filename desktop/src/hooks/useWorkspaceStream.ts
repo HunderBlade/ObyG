@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, eventsUrl } from "../api/api";
 import type {
   ConnectionState,
@@ -8,16 +8,33 @@ import type {
 } from "../api/types";
 import { playNotificationSound } from "../lib/sound";
 
+function safeParseJson<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function sameChapterFiles(prev: WorkspaceSnapshot | null, next: WorkspaceSnapshot): boolean {
+  if (!prev || prev.files.length !== next.files.length) return false;
+  return prev.files.every((f, i) => f.path === next.files[i]?.path);
+}
+
 interface UseWorkspaceStreamOptions {
   loadEditPage: (idx: number) => Promise<void>;
   onEditSyncChange: (status: EditSyncStatus) => void;
+  shouldPreserveEditPage?: () => boolean;
 }
 
 export function useWorkspaceStream({
   loadEditPage,
   onEditSyncChange,
+  shouldPreserveEditPage,
 }: UseWorkspaceStreamOptions) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const snapshotRef = useRef<WorkspaceSnapshot | null>(null);
+  snapshotRef.current = snapshot;
   const [connState, setConnState] = useState<ConnectionState>("bootstrapping");
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
 
@@ -36,7 +53,7 @@ export function useWorkspaceStream({
             if (!receivedSseState) {
               setSnapshot(snap);
               setConnState("connected");
-              if (snap.is_edit_mode) {
+              if (snap.is_edit_mode && !shouldPreserveEditPage?.()) {
                 void loadEditPage(snap.current_img_index);
               }
             }
@@ -46,48 +63,64 @@ export function useWorkspaceStream({
     }, 800);
 
     es.addEventListener("state", (ev) => {
+      const snap = safeParseJson<WorkspaceSnapshot>((ev as MessageEvent).data);
+      if (!snap) return;
       receivedSseState = true;
       setConnState("connected");
-      const snap = JSON.parse((ev as MessageEvent).data) as WorkspaceSnapshot;
-      setSnapshot(snap);
-      if (snap.is_edit_mode) {
-        void loadEditPage(snap.current_img_index);
+      const prevSnap = snapshotRef.current;
+      const shouldPreserveIndex =
+        Boolean(prevSnap?.is_edit_mode && snap.is_edit_mode && sameChapterFiles(prevSnap, snap));
+      const preservedIndex = shouldPreserveIndex && prevSnap
+        ? prevSnap.current_img_index
+        : snap.current_img_index;
+      const nextSnap = shouldPreserveIndex
+        ? { ...snap, current_img_index: preservedIndex }
+        : snap;
+      snapshotRef.current = nextSnap;
+      setSnapshot(nextSnap);
+      if (snap.is_edit_mode && !shouldPreserveEditPage?.()) {
+        void loadEditPage(preservedIndex);
       }
     });
 
     es.addEventListener("progress", (ev) => {
-      const p = JSON.parse((ev as MessageEvent).data);
+      const p = safeParseJson<Record<string, unknown>>((ev as MessageEvent).data);
+      if (!p) return;
       setSnapshot((prev) =>
         prev
           ? {
               ...prev,
-              progress_ratio: p.ratio ?? prev.progress_ratio,
-              status_text: p.status_text ?? prev.status_text,
-              job: p.job ?? prev.job,
-              key_pool: p.key_pool ?? prev.key_pool,
+              progress_ratio: (p.ratio as number | undefined) ?? prev.progress_ratio,
+              status_text: (p.status_text as string | undefined) ?? prev.status_text,
+              job: (p.job as WorkspaceSnapshot["job"] | undefined) ?? prev.job,
+              key_pool: (p.key_pool as WorkspaceSnapshot["key_pool"] | undefined) ?? prev.key_pool,
             }
           : prev
       );
     });
 
     es.addEventListener("page_started", (ev) => {
-      const { index } = JSON.parse((ev as MessageEvent).data);
+      const data = safeParseJson<{ index: number }>((ev as MessageEvent).data);
+      if (!data) return;
       setSnapshot((prev) =>
-        prev && prev.is_running && !prev.is_paused ? { ...prev, current_img_index: index } : prev
+        prev && prev.is_running && !prev.is_paused ? { ...prev, current_img_index: data.index } : prev
       );
     });
 
     es.addEventListener("log", (ev) => {
-      const { message, clear } = JSON.parse((ev as MessageEvent).data);
+      const data = safeParseJson<{ message: string; clear?: boolean }>((ev as MessageEvent).data);
+      if (!data) return;
       setSnapshot((prev) => {
         if (!prev) return prev;
-        const nextLogs = clear ? (message ? [message] : []) : [...prev.logs, message];
+        const nextLogs = data.clear ? (data.message ? [data.message] : []) : [...prev.logs, data.message];
         return { ...prev, logs: nextLogs.slice(-500) };
       });
     });
 
     es.addEventListener("job_done", (ev) => {
-      const { kind, snapshot: snap } = JSON.parse((ev as MessageEvent).data);
+      const data = safeParseJson<{ kind: string; snapshot: WorkspaceSnapshot }>((ev as MessageEvent).data);
+      if (!data) return;
+      const { kind, snapshot: snap } = data;
       setSnapshot(snap);
       if (snap.is_edit_mode) {
         onEditSyncChange("clean");
@@ -101,7 +134,8 @@ export function useWorkspaceStream({
     });
 
     es.addEventListener("update_state", (ev) => {
-      const next = JSON.parse((ev as MessageEvent).data) as UpdateState;
+      const next = safeParseJson<UpdateState>((ev as MessageEvent).data);
+      if (!next) return;
       setUpdateState(next);
     });
 
@@ -109,7 +143,7 @@ export function useWorkspaceStream({
       window.clearTimeout(fallbackTimer);
       es.close();
     };
-  }, [loadEditPage, onEditSyncChange]);
+  }, [loadEditPage, onEditSyncChange, shouldPreserveEditPage]);
 
   return {
     snapshot,

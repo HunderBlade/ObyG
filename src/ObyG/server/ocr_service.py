@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-import copy
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
-from ObyG.editor.state import EditSnapshot, renumber_edit_items
+from ObyG.infra.api_errors import (
+    ApiErrorKind,
+    PER_KEY_FATAL_KINDS,
+    classify_api_error,
+)
+
 from ObyG.infra.gemini_client import (
     FatalOcrError,
     _sanitize_error_message,
@@ -15,12 +21,8 @@ from ObyG.infra.gemini_client import (
     is_fatal_api_error,
 )
 from ObyG.infra.image_utils import (
-    OCR_TARGET_SIZE,
     build_page_checkpoint_keys,
     common_image_root,
-    enlarge_small_crop,
-    prepare_cropped_image_bytes,
-    prepare_image_bytes,
 )
 from ObyG.ocr.batch_runner import (
     OcrBatchRunner,
@@ -28,23 +30,7 @@ from ObyG.ocr.batch_runner import (
     ProgressSnapshot,
     format_progress_status,
 )
-from ObyG.ocr.furigana import PageRuby, strip_ruby
-from ObyG.ocr.local_ocr_pipeline import (
-    build_local_ocr_request,
-    build_local_ocr_requests,
-    local_detector_supported,
-    save_raw_response,
-)
-from ObyG.ocr.prompts import (
-    REGION_RUBY_PROMPT,
-    build_multi_region_crop_prompt,
-    build_plain_ocr_prompt,
-    parse_multi_region_response,
-    parse_ocr_response_items,
-    parse_ocr_response_texts,
-    strip_sfx_prefix,
-)
-from ObyG.ocr.text_boxes import refine_boxes_with_ink
+from ObyG.ocr.page_ocr import ocr_page, ocr_regions
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.workspace.checkpoints import (
     clear_checkpoint,
@@ -52,8 +38,8 @@ from ObyG.workspace.checkpoints import (
 )
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
-    SOURCE_LANG_JP,
     RuntimeBatchConfig,
+    build_ocr_key_pool,
     resolve_request_delay_sec,
 )
 from ObyG.workspace.state import JobKind, JobSnapshot, WorkspacePhase
@@ -62,18 +48,12 @@ if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
 
 
-def _box_2d_to_pixel_crop(box_2d: list[int], orig_w: int, orig_h: int) -> tuple[int, int, int, int]:
-    """Convert normalized [ymin, xmin, ymax, xmax] (0..1000) into pixel (left, top, right, bottom)."""
-    ymin, xmin, ymax, xmax = box_2d
-    left = max(0, min(orig_w - 1, round(xmin / 1000.0 * orig_w)))
-    top = max(0, min(orig_h - 1, round(ymin / 1000.0 * orig_h)))
-    right = max(left + 1, min(orig_w, round(xmax / 1000.0 * orig_w)))
-    bottom = max(top + 1, min(orig_h, round(ymax / 1000.0 * orig_h)))
-    return (left, top, right, bottom)
+REOCR_MAX_ROUNDS = 3
+REOCR_ROUND_BACKOFF_SECS = (1.0, 2.0)
 
 
 class OcrService:
-    """Orchestrates batch OCR, Re-OCR, Gemini request building, and furigana stripping/restoring."""
+    """Orchestrates batch OCR, Re-OCR, and Gemini client lifecycle."""
 
     def __init__(self, state: ServerAppState) -> None:
         self._state = state
@@ -89,8 +69,9 @@ class OcrService:
         opt = s.model_options.get(model_name)
         supports_thinking = opt.supports_thinking if opt else True
         thinking = thinking_override or cfg.thinking_level
+        eff_key = cfg.api_key.strip() or (cfg.ocr_api_keys[0].strip() if cfg.ocr_api_keys else "")
         return RuntimeBatchConfig(
-            api_key=cfg.api_key,
+            api_key=eff_key,
             ocr_api_keys=tuple(cfg.ocr_api_keys),
             api_mode=cfg.api_mode,
             model=model_name,
@@ -102,19 +83,6 @@ class OcrService:
             reading_direction=cfg.reading_direction,
             include_sfx=cfg.include_sfx,
         )
-
-    def build_edit_items_from_parsed(
-        self, parsed_items: list[dict], image_path: Path | None = None
-    ) -> list[dict]:
-        if image_path is not None and parsed_items:
-            parsed_items = refine_boxes_with_ink(image_path, parsed_items)
-        out: list[dict] = []
-        for idx, item in enumerate(parsed_items, start=1):
-            entry: dict[str, Any] = {"id": idx, "text": str(item.get("text", ""))}
-            if item.get("box_2d") is not None:
-                entry["box_2d"] = list(item["box_2d"])
-            out.append(entry)
-        return out
 
     def call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
         from google.genai import types
@@ -144,114 +112,94 @@ class OcrService:
             raise ValueError("Empty response from Gemini")
         return raw_text
 
-    def prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
-        from google.genai import types
-        from ObyG.ocr.prompts import OcrBoxItem
-
-        s = self._state
-        if local_detector_supported(cfg.prompt_mode, cfg.source_language):
-            request = build_local_ocr_request(
-                image_path,
-                OCR_TARGET_SIZE,
-                source_language=cfg.source_language,
-                reading_direction=cfg.reading_direction,
-                include_sfx=cfg.include_sfx,
-                furigana=(cfg.source_language == SOURCE_LANG_JP),
-            )
-            if request is not None:
-                def _parse_local(text: str):
-                    save_raw_response(s._checkpoints_dir.parent / "debug", image_path, text)
-                    items, has_invalid = request.parse(text)
-                    return self.build_edit_items_from_parsed(items), has_invalid
-
-                return request.contents, request.schema, _parse_local
-
-        img_bytes, mime_type = prepare_image_bytes(image_path, OCR_TARGET_SIZE)
-        image_part = types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
-
-        def _parse_plain(text: str):
-            items, has_invalid = parse_ocr_response_items(text)
-            return self.build_edit_items_from_parsed(items, image_path), has_invalid
-
-        plain_prompt = build_plain_ocr_prompt(
-            cfg.source_language,
-            cfg.reading_direction,
-            cfg.include_sfx,
-            is_region=False,
-        )
-        if cfg.source_language == SOURCE_LANG_JP:
-            plain_prompt += REGION_RUBY_PROMPT
-        return [image_part, plain_prompt], list[OcrBoxItem], _parse_plain
-
-    def ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
+    def _call_gemini_with_key_rotation(
+        self,
+        cfg: RuntimeBatchConfig,
+        keys: list[str],
+        contents: Any,
+        schema: Any,
+    ) -> str:
         from google import genai
 
         s = self._state
+        active_keys = list(keys)
+        last_exc: Exception | None = None
+
+        for round_idx in range(REOCR_MAX_ROUNDS):
+            if not active_keys:
+                break
+            if round_idx > 0:
+                delay = REOCR_ROUND_BACKOFF_SECS[min(round_idx - 1, len(REOCR_ROUND_BACKOFF_SECS) - 1)]
+                time.sleep(delay)
+
+            for key in list(active_keys):
+                attempt_cfg = replace(cfg, api_key=key)
+                client = create_genai_client(key, api_mode=cfg.api_mode, genai_module=genai)
+                try:
+                    return self.call_gemini(client, attempt_cfg, contents, schema)
+                except Exception as exc:
+                    last_exc = exc
+                    root_exc = exc.__cause__ or exc
+                    classified = classify_api_error(root_exc)
+                    if classified.kind == ApiErrorKind.MODEL_NOT_FOUND:
+                        raise
+                    if classified.kind in PER_KEY_FATAL_KINDS:
+                        if key in active_keys:
+                            active_keys.remove(key)
+                        s.log(
+                            f"⚠️ Re-OCR: loại API Key (...{key[-4:]}) ở vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} "
+                            f"do {classified.message_vi}"
+                        )
+                    else:
+                        s.log(
+                            f"⚠️ Re-OCR vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
+                            f"thất bại: {classified.message_vi}"
+                        )
+                finally:
+                    if hasattr(client, "close"):
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+
+        assert last_exc is not None
+        raise last_exc
+
+    def ocr_single_page(
+        self,
+        image_path: Path,
+        cfg: RuntimeBatchConfig,
+        *,
+        generate_fn: Callable[[Any, Any], str] | None = None,
+    ) -> list[dict[str, Any]]:
+        s = self._state
+        debug_dir = s._checkpoints_dir.parent / "debug"
+        if generate_fn is not None:
+            return ocr_page(
+                image_path,
+                cfg,
+                generate_fn,
+                debug_dir=debug_dir,
+                log=s.log,
+            )
+
+        from google import genai
+
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
-            if local_detector_supported(cfg.prompt_mode, cfg.source_language):
-                requests = build_local_ocr_requests(
-                    image_path,
-                    OCR_TARGET_SIZE,
-                    source_language=cfg.source_language,
-                    reading_direction=cfg.reading_direction,
-                    include_sfx=cfg.include_sfx,
-                    furigana=(cfg.source_language == SOURCE_LANG_JP),
-                )
-                if requests:
-                    all_items: list[dict[str, Any]] = []
-                    for req in requests:
-                        band_items: list[dict[str, Any]] = []
-                        for box_attempt in range(2):
-                            raw_text = self.call_gemini(client, cfg, req.contents, req.schema)
-                            save_raw_response(s._checkpoints_dir.parent / "debug", image_path, raw_text)
-                            band_items, has_invalid = req.parse(raw_text)
-                            if not band_items or not has_invalid:
-                                break
-                            if box_attempt == 0:
-                                s.log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
-                        all_items.extend(band_items)
-                    return self.build_edit_items_from_parsed(all_items)
-
-            contents, schema, parse = self.prepare_page_request(image_path, cfg)
-            items: list[dict] = []
-            for box_attempt in range(2):
-                raw_text = self.call_gemini(client, cfg, contents, schema)
-                items, has_invalid = parse(raw_text)
-                if not items or not has_invalid:
-                    break
-                if box_attempt == 0:
-                    s.log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
-            return items
+            return ocr_page(
+                image_path,
+                cfg,
+                lambda contents, schema: self.call_gemini(client, cfg, contents, schema),
+                debug_dir=debug_dir,
+                log=s.log,
+            )
         finally:
             if hasattr(client, "close"):
                 try:
                     client.close()
                 except Exception:
                     pass
-
-    def take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ruby = PageRuby()
-        cleaned = ruby.take(items)
-        self._state.page_ruby[page_index] = ruby
-        return cleaned
-
-    def with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        ruby = self._state.page_ruby.get(page_index)
-        return ruby.restore(items) if ruby is not None else items
-
-    def attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        plain_copy = [
-            {**it, "text": strip_ruby(str(it.get("text", "")))}
-            for it in copy.deepcopy(plain_items)
-        ]
-        annotated = self.with_furigana(page_index, copy.deepcopy(plain_copy))
-        out: list[dict[str, Any]] = []
-        for plain_it, ann_it in zip(plain_copy, annotated):
-            entry = dict(plain_it)
-            entry["ruby_text"] = str(ann_it.get("text", plain_it["text"]))
-            out.append(entry)
-        return out
 
     def start_batch_ocr(self) -> dict[str, Any]:
         s = self._state
@@ -267,8 +215,10 @@ class OcrService:
             s._active_key_pool = key_pool
             files = list(s.image_files)
             root_dir = common_image_root(files)
-            cp_file, backup_file = s._compute_storage_paths(root_dir)
-            prev_primary, _ = s._resolve_existing_checkpoint(root_dir)
+            cp_file, backup_file = s._checkpoint_store.storage_paths(
+                root_dir, s._config.checkpoint_storage_mode
+            )
+            prev_primary, _ = s._checkpoint_store.resolve_existing(root_dir)
             prev_summary = load_checkpoint_summary(prev_primary) if prev_primary is not None else None
             preserved_chapter_name = prev_summary.chapter_name if prev_summary is not None else None
             clear_checkpoint(cp_file)
@@ -278,12 +228,9 @@ class OcrService:
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = root_dir
             if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-                s._register_external_checkpoint(cp_file)
+                s._checkpoint_store.register_external(cp_file)
             s._pending_chapter_name = preserved_chapter_name
-            s.ocr_results.clear()
-            s.original_ocr_results.clear()
-            s.page_ruby.clear()
-            s.edit_histories.clear()
+            s.doc.reset_for_ocr()
             if s._workspace.phase == WorkspacePhase.EDITING:
                 s._workspace.phase = WorkspacePhase.READY
             s.progress_ratio = 0.0
@@ -292,10 +239,17 @@ class OcrService:
 
         s.publish("state", s.get_snapshot())
 
+        runner_box: list[OcrBatchRunner] = []
+
+        def _is_active_runner() -> bool:
+            return bool(runner_box) and s._runner is runner_box[0]
+
         def _on_progress(snap: ProgressSnapshot) -> None:
             ratio = (snap.completed_total / snap.total) if snap.total > 0 else 1.0
             status = format_progress_status(snap.completed_total, snap.total, snap.active_threads, snap.eta_sec)
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s.progress_ratio = ratio
                 s.status_text = status
                 s._job_meta = JobSnapshot(
@@ -325,29 +279,31 @@ class OcrService:
 
         def _on_page_started(task) -> None:
             with s._lock:
+                if not _is_active_runner():
+                    return
                 if not s.is_paused and s.is_running:
                     s.current_img_index = task.page_index
             s.publish("page_started", {"index": task.page_index})
 
         def _on_page_completed(res: PageResult) -> None:
             if res.items is not None:
-                items = copy.deepcopy(res.items)
                 with s._lock:
-                    s.ocr_results[res.page_index] = items
-                    s.original_ocr_results[res.page_index] = copy.deepcopy(items)
+                    if not _is_active_runner():
+                        return
+                    cleaned = s.doc.set_page_ocr_result(res.page_index, res.items)
                     s._workspace.has_ocr_results = True
-                s.publish("page_updated", {"index": res.page_index, "line_count": len(items)})
+                s.publish("page_updated", {"index": res.page_index, "line_count": len(cleaned)})
 
         def _on_complete(results: dict[int, PageResult]) -> None:
             should_auto_translate = False
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s._runner = None
                 s._active_key_pool = None
                 for idx, res in results.items():
                     if res.items is not None:
-                        cleaned = self.take_furigana(idx, copy.deepcopy(res.items))
-                        s.ocr_results[idx] = cleaned
-                        s.original_ocr_results[idx] = copy.deepcopy(cleaned)
+                        s.doc.set_page_ocr_result(idx, res.items)
                 s._workspace.has_ocr_results = bool(s.ocr_results)
                 s.progress_ratio = 1.0
                 s._job_meta = JobSnapshot(
@@ -371,8 +327,8 @@ class OcrService:
                 s._workspace.finish_ocr(enter_edit=not should_auto_translate)
                 if not should_auto_translate and s.image_files:
                     s.current_img_index = 0
-                    s._ensure_page_history(0)
-            s._persist_checkpoint()
+                    s.doc.ensure_page_history(0)
+            s._edit.persist_checkpoint()
             if should_auto_translate:
                 s.start_translation(scope="chapter", enter_edit_after=True)
                 s.publish("job_done", {"kind": "ocr_to_translate", "snapshot": s.get_snapshot()})
@@ -380,8 +336,9 @@ class OcrService:
                 s.publish("job_done", {"kind": "ocr", "snapshot": s.get_snapshot()})
 
         def _on_fatal(exc: Exception) -> None:
-            s.log(f"❌ Lỗi nghiêm trọng: {exc}")
             with s._lock:
+                if not _is_active_runner():
+                    return
                 s._workspace.finish_ocr(enter_edit=False)
                 s._runner = None
                 s._active_key_pool = None
@@ -391,28 +348,40 @@ class OcrService:
                     error_message=str(exc),
                 )
                 s.status_text = f"Dừng do lỗi: {exc}"
+            s.log(f"❌ Lỗi nghiêm trọng: {exc}")
             s.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": s.get_snapshot()})
 
-        runner = OcrBatchRunner(
-            image_files=files,
-            initial_config=cfg,
-            ocr_page_fn=self.ocr_single_page,
-            on_log=s.log,
-            on_progress_snapshot=_on_progress,
-            on_page_started=_on_page_started,
-            on_page_completed=_on_page_completed,
-            on_complete=_on_complete,
-            on_fatal_error=_on_fatal,
-            checkpoint_file=cp_file,
-            clear_on_complete=False,
-            page_keys=build_page_checkpoint_keys(files),
-            request_delay=request_delay,
-            key_pool=key_pool,
-            checkpoint_source_dir=str(root_dir),
-            checkpoint_chapter_name=preserved_chapter_name,
-            backup_checkpoint_file=backup_file,
-        )
+        try:
+            runner = OcrBatchRunner(
+                image_files=files,
+                initial_config=cfg,
+                ocr_page_fn=self.ocr_single_page,
+                on_log=s.log,
+                on_progress_snapshot=_on_progress,
+                on_page_started=_on_page_started,
+                on_page_completed=_on_page_completed,
+                on_complete=_on_complete,
+                on_fatal_error=_on_fatal,
+                checkpoint_file=cp_file,
+                clear_on_complete=False,
+                page_keys=build_page_checkpoint_keys(files),
+                request_delay=request_delay,
+                key_pool=key_pool,
+                checkpoint_source_dir=str(root_dir),
+                checkpoint_chapter_name=preserved_chapter_name,
+                backup_checkpoint_file=backup_file,
+            )
+        except Exception:
+            with s._lock:
+                s._workspace.finish_ocr(enter_edit=False)
+                s._runner = None
+                s._active_key_pool = None
+                s._job_meta = JobSnapshot(kind=JobKind.IDLE)
+            raise
+        runner_box.append(runner)
         with s._lock:
+            if s._workspace.job != JobKind.OCR_RUNNING:
+                return {"started": False}
             s._runner = runner
         runner.start()
         return {"started": True}
@@ -481,97 +450,47 @@ class OcrService:
             if 0 <= index < len(s.has_page_images) and not s.has_page_images[index]:
                 raise ValueError("Trang này không có ảnh gốc để Re-OCR (chế độ chỉ văn bản).")
             cfg = self.build_runtime_config(model_override=model, thinking_override=thinking)
-            if not cfg.api_key:
+            keys = build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys)
+            if not keys:
                 raise ValueError("Chưa nhập API Key.")
             s._workspace.start_reocr()
             s._job_meta = JobSnapshot(kind=JobKind.REOCR_PAGE, target_page=index)
             img_path = s.image_files[index]
         s.publish("state", s.get_snapshot())
 
+        reocr_generate = lambda contents, schema: self._call_gemini_with_key_rotation(  # noqa: E731
+            cfg,
+            keys,
+            contents,
+            schema,
+        )
+
         try:
             if regions:
-                from PIL import Image, ImageOps
-                from google import genai
-                from google.genai import types
-                from ObyG.ocr.prompts import MultiRegionCropEntry
-
-                with Image.open(img_path) as raw_img:
-                    orig_w, orig_h = ImageOps.exif_transpose(raw_img).size
-
-                region_prompt = build_plain_ocr_prompt(
-                    cfg.source_language,
-                    cfg.reading_direction,
-                    cfg.include_sfx,
-                    is_region=True,
+                new_items = ocr_regions(
+                    img_path,
+                    regions,
+                    cfg,
+                    reocr_generate,
                 )
-                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
-                new_items: list[dict[str, Any]] = []
-                try:
-                    if len(regions) > 1:
-                        batch_contents: list[Any] = []
-                        parts: list[Any] = []
-                        for i, box in enumerate(regions, start=1):
-                            pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
-                            raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
-                            part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
-                            parts.append(part)
-                            batch_contents.extend([f"REGION {i}:", part])
-                        batch_contents.append(build_multi_region_crop_prompt(region_prompt, len(regions)))
-                        raw_txt = self.call_gemini(client, cfg, batch_contents, list[MultiRegionCropEntry])
-                        parsed = parse_multi_region_response(raw_txt, len(regions))
-                        for idx_b, box in enumerate(regions):
-                            texts = parsed.get(idx_b)
-                            if texts is None:
-                                r_txt = self.call_gemini(client, cfg, [parts[idx_b], region_prompt], list[str])
-                                texts = parse_ocr_response_texts(r_txt)
-                            for t in texts:
-                                cleaned_t = strip_sfx_prefix(t) if not cfg.include_sfx else t
-                                if cleaned_t:
-                                    new_items.append({"text": cleaned_t, "box_2d": list(box)})
-                    else:
-                        box = regions[0]
-                        pixel_box = _box_2d_to_pixel_crop(box, orig_w, orig_h)
-                        raw_b, mime = prepare_cropped_image_bytes(img_path, pixel_box)
-                        part = types.Part.from_bytes(data=enlarge_small_crop(raw_b), mime_type=mime)
-                        r_txt = self.call_gemini(client, cfg, [part, region_prompt], list[str])
-                        for t in parse_ocr_response_texts(r_txt):
-                            cleaned_t = strip_sfx_prefix(t) if not cfg.include_sfx else t
-                            if cleaned_t:
-                                new_items.append({"text": cleaned_t, "box_2d": list(box)})
-                finally:
-                    if hasattr(client, "close"):
-                        client.close()
 
                 if new_items:
                     new_items = s._translation.maybe_translate_region_items(index, new_items)
 
                 with s._lock:
-                    existing = list(s.ocr_results.get(index, []))
-                    ruby_obj = s.page_ruby.get(index)
-                    if ruby_obj is None:
-                        ruby_obj = PageRuby()
-                        s.page_ruby[index] = ruby_obj
-                    plain_new = ruby_obj.take(new_items)
-                    merged = renumber_edit_items(existing + plain_new)
-                    s.ocr_results[index] = merged
-                    hist = s._ensure_page_history(index)
-                    hist.push(EditSnapshot.from_items(merged, selected_row=max(0, len(merged) - 1), cursor_pos=0))
-                    res_items = self.attach_ruby_field(index, merged)
+                    merged = s.doc.append_region_items(index, new_items)
+                    res_items = s.doc.attach_ruby_field(index, merged)
             else:
-                full_items = self.ocr_single_page(img_path, cfg)
+                full_items = self.ocr_single_page(img_path, cfg, generate_fn=reocr_generate)
                 with s._lock:
-                    cleaned = self.take_furigana(index, copy.deepcopy(full_items))
-                    s.ocr_results[index] = cleaned
-                    s.original_ocr_results[index] = copy.deepcopy(cleaned)
-                    hist = s._ensure_page_history(index)
-                    hist.push(EditSnapshot.from_items(cleaned, selected_row=0 if cleaned else -1, cursor_pos=0))
-                    res_items = self.attach_ruby_field(index, cleaned)
+                    cleaned = s.doc.set_page_ocr_result(index, full_items, record_history=True)
+                    res_items = s.doc.attach_ruby_field(index, cleaned)
         finally:
             with s._lock:
                 s._workspace.finish_reocr()
                 s._workspace.has_ocr_results = bool(s.ocr_results)
                 s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s._persist_checkpoint()
+            s._edit.persist_checkpoint()
             s.publish("state", s.get_snapshot())
 
         return {"index": index, "items": res_items}

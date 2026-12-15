@@ -12,13 +12,47 @@ import queue
 import secrets
 import sys
 import threading
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from ObyG.workspace.state import InvalidStateTransitionError
 from ObyG.server.state import ServerAppState
+from ObyG.workspace.state import InvalidStateTransitionError
 
 MAX_JSON_BODY_BYTES = 16 * 1024 * 1024
+
+_POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
+    "/api/models/refresh": lambda st, _b: {"models": st.refresh_models()},
+    "/api/keys/health": lambda st, b: st.check_keys_health(b.get("keys"), api_mode=b.get("api_mode")),
+    "/api/files/load": lambda st, b: st.load_paths(b.get("paths", [])),
+    "/api/ocr/start": lambda st, _b: st.start_batch_ocr(),
+    "/api/ocr/pause": lambda st, _b: st.pause_ocr(),
+    "/api/ocr/resume": lambda st, _b: st.resume_ocr(),
+    "/api/ocr/cancel": lambda st, _b: st.cancel_ocr(),
+    "/api/edit/enter": lambda st, b: st.enter_edit_mode(b.get("index")),
+    "/api/edit/exit": lambda st, _b: st.exit_edit_mode(),
+    "/api/edit/attach-images": lambda st, b: st.attach_image_folder(str(b.get("folder_path", ""))),
+    "/api/translate/start": lambda st, b: st.start_translation(
+        scope=str(b.get("scope", "chapter")),
+        page_index=b.get("page_index"),
+        context_text=str(b["context_text"]) if b.get("context_text") is not None else None,
+        honorifics_mode=b.get("honorifics_mode"),
+        model=b.get("model"),
+        thinking=b.get("thinking"),
+    ),
+    "/api/translate/cancel": lambda st, _b: st.cancel_translation(),
+    "/api/export/draft": lambda st, _b: st.save_draft_export(),
+    "/api/export/final": lambda st, b: st.export_chapter(b.get("dest_path")),
+    "/api/checkpoints/open": lambda st, b: st.open_checkpoint(str(b.get("checkpoint_file", ""))),
+    "/api/checkpoints/reopen-txt": lambda st, b: st.reopen_exported_txt(str(b.get("txt_path", ""))),
+    "/api/checkpoints/rename": lambda st, b: {
+        "item": st.rename_checkpoint(str(b.get("checkpoint_file", "")), str(b.get("chapter_name", "")))
+    },
+    "/api/checkpoints/clear-all": lambda st, _b: {"removed": st.clear_all_checkpoints()},
+    "/api/logs/clear": lambda st, _b: (st.clear_logs(), {"cleared": True})[1],
+    "/api/update/check": lambda st, b: st.check_update(manual=bool(b.get("manual", False))),
+    "/api/update/install": lambda st, _b: st.start_update_download(),
+    "/api/update/cancel": lambda st, _b: st.cancel_update_download(),
+}
 
 
 def _default_dist_dir() -> Path:
@@ -34,6 +68,274 @@ def _default_dist_dir() -> Path:
         if (cand / "index.html").is_file():
             return cand
     return candidates[0]
+
+
+class _ThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], handler_cls: type[BaseHTTPRequestHandler], obyg: ObyGLocalServer) -> None:
+        self.obyg = obyg
+        super().__init__(server_address, handler_cls)
+
+
+class _ObyGRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: _ThreadingHTTPServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _is_valid_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return True
+        port = self.server.obyg.port
+        return host in {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+
+    def _is_authorized(self, query: dict[str, list[str]]) -> bool:
+        header_tok = self.headers.get("X-ObyG-Token", "")
+        query_tok = (query.get("token") or [""])[0]
+        candidate = header_tok or query_tok
+        return bool(candidate) and hmac.compare_digest(candidate, self.server.obyg.token)
+
+    def _authorize_api(self) -> tuple[str, dict[str, list[str]]] | None:
+        if not self._is_valid_host():
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+            return None
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        if not parsed.path.startswith("/api/") or not self._is_authorized(query):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
+            return None
+        return parsed.path, query
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8")
+
+    def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        if length > MAX_JSON_BODY_BYTES:
+            raise ValueError(f"Request body too large ({length} bytes > {MAX_JSON_BODY_BYTES} limit).")
+        raw = self.rfile.read(length)
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object.")
+        return data
+
+    def _run_api(
+        self,
+        fn: Callable[[], None],
+        *,
+        catch_index_not_found: bool = True,
+        map_runtime_conflict: bool = False,
+    ) -> None:
+        try:
+            fn()
+        except IndexError as exc:
+            status = HTTPStatus.NOT_FOUND if catch_index_not_found else HTTPStatus.BAD_REQUEST
+            self._send_json(status, {"error": str(exc)})
+        except InvalidStateTransitionError as exc:
+            self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
+        except RuntimeError as exc:
+            status = HTTPStatus.CONFLICT if map_runtime_conflict else HTTPStatus.BAD_REQUEST
+            self._send_json(status, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+    def _serve_static(self, raw_path: str) -> None:
+        dist = self.server.obyg.dist_dir.resolve()
+        rel = raw_path.lstrip("/") or "index.html"
+        target = (dist / rel).resolve()
+        if not target.is_relative_to(dist) or not target.is_file():
+            target = (dist / "index.html").resolve()
+        if not target.is_file():
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "Frontend build not found. Run 'npm run build' in desktop/."},
+            )
+            return
+        raw = target.read_bytes()
+        if target.name == "index.html":
+            bootstrap = json.dumps({"apiBase": "", "token": self.server.obyg.token}, ensure_ascii=False)
+            inject = f"<script>window.__OBYG_BOOTSTRAP__ = {bootstrap};</script></head>"
+            html = raw.decode("utf-8").replace("</head>", inject, 1)
+            self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        mime, _ = mimetypes.guess_type(str(target))
+        self._send_bytes(HTTPStatus.OK, raw, mime or "application/octet-stream")
+
+    def _handle_sse(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        obyg = self.server.obyg
+        sub_q = obyg.state.subscribe()
+        try:
+            init_data = json.dumps(obyg.state.get_snapshot(), ensure_ascii=False)
+            self.wfile.write(f"event: state\ndata: {init_data}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while not obyg._stop_event.is_set():
+                try:
+                    ev, payload = sub_q.get(timeout=15.0)
+                    encoded = json.dumps(payload, ensure_ascii=False)
+                    self.wfile.write(f"event: {ev}\ndata: {encoded}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            obyg.state.unsubscribe(sub_q)
+
+    def do_GET(self) -> None:
+        if not self._is_valid_host():
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if not path.startswith("/api/"):
+            self._serve_static(path)
+            return
+        if not self._is_authorized(query):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
+            return
+
+        st = self.server.obyg.state
+
+        def _dispatch() -> None:
+            if path == "/api/events":
+                self._handle_sse()
+                return
+            if path == "/api/state":
+                self._send_json(HTTPStatus.OK, st.get_snapshot())
+                return
+            if path == "/api/config":
+                self._send_json(HTTPStatus.OK, st.get_snapshot()["config"])
+                return
+            if path == "/api/checkpoints":
+                self._send_json(HTTPStatus.OK, {"items": st.list_checkpoints()})
+                return
+            if path == "/api/update/status":
+                self._send_json(HTTPStatus.OK, st.get_update_state())
+                return
+            if path.startswith("/api/image/"):
+                idx = int(path.split("/api/image/", 1)[1])
+                data, mime = st.get_image_bytes(idx)
+                self._send_bytes(HTTPStatus.OK, data, mime)
+                return
+            if path.startswith("/api/thumbnail/"):
+                idx = int(path.split("/api/thumbnail/", 1)[1])
+                overlay = (query.get("overlay") or ["0"])[0] in ("1", "true", "True")
+                data, mime = st.get_thumbnail_bytes(idx, show_overlay=overlay)
+                self._send_bytes(HTTPStatus.OK, data, mime)
+                return
+            if path.startswith("/api/edit/page/"):
+                idx = int(path.split("/api/edit/page/", 1)[1])
+                self._send_json(HTTPStatus.OK, st.get_edit_page(idx))
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        self._run_api(_dispatch)
+
+    def do_PUT(self) -> None:
+        auth = self._authorize_api()
+        if auth is None:
+            return
+        path, _ = auth
+        st = self.server.obyg.state
+
+        def _dispatch() -> None:
+            body = self._read_json_body()
+            if path == "/api/config":
+                self._send_json(HTTPStatus.OK, st.update_config(body))
+                return
+            if path.startswith("/api/edit/page/"):
+                idx = int(path.split("/api/edit/page/", 1)[1])
+                res = st.update_edit_page(
+                    idx,
+                    items=body.get("items", []),
+                    record_history=bool(body.get("record_history", True)),
+                    selected_row=int(body.get("selected_row", 0)),
+                    cursor_pos=int(body.get("cursor_pos", 0)),
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        self._run_api(_dispatch)
+
+    def do_POST(self) -> None:
+        auth = self._authorize_api()
+        if auth is None:
+            return
+        path, _ = auth
+        st = self.server.obyg.state
+
+        def _dispatch() -> None:
+            body = self._read_json_body()
+            handler = _POST_ROUTES.get(path)
+            if handler is not None:
+                self._send_json(HTTPStatus.OK, handler(st, body))
+                return
+            if path.startswith("/api/edit/page/"):
+                parts = path.split("/")
+                if len(parts) == 6:
+                    idx, action = int(parts[4]), parts[5]
+                    if action == "undo":
+                        self._send_json(HTTPStatus.OK, st.undo_page(idx))
+                        return
+                    if action == "redo":
+                        self._send_json(HTTPStatus.OK, st.redo_page(idx))
+                        return
+                    if action == "reset":
+                        self._send_json(HTTPStatus.OK, st.reset_page(idx))
+                        return
+                    if action == "reocr":
+                        res = st.reocr_page(
+                            idx,
+                            regions=body.get("regions"),
+                            model=body.get("model"),
+                            thinking=body.get("thinking"),
+                        )
+                        self._send_json(HTTPStatus.OK, res)
+                        return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        self._run_api(_dispatch, catch_index_not_found=False, map_runtime_conflict=True)
+
+    def do_DELETE(self) -> None:
+        auth = self._authorize_api()
+        if auth is None:
+            return
+        path, _ = auth
+        st = self.server.obyg.state
+
+        def _dispatch() -> None:
+            body = self._read_json_body()
+            if path == "/api/checkpoints":
+                ok = st.delete_checkpoint(str(body.get("checkpoint_file", "")))
+                self._send_json(HTTPStatus.OK, {"deleted": ok})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        self._run_api(_dispatch, catch_index_not_found=False)
 
 
 class ObyGLocalServer:
@@ -65,334 +367,8 @@ class ObyGLocalServer:
     def start(self) -> int:
         if self._httpd is not None:
             return self.port
-        server_ref = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, format: str, *args: Any) -> None:
-                return
-
-            def _is_authorized(self, query: dict[str, list[str]]) -> bool:
-                header_tok = self.headers.get("X-ObyG-Token", "")
-                query_tok = (query.get("token") or [""])[0]
-                candidate = header_tok or query_tok
-                return bool(candidate) and hmac.compare_digest(candidate, server_ref.token)
-
-            def _send_json(self, status: int, payload: Any) -> None:
-                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-
-            def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
-
-            def _read_json_body(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0") or 0)
-                if length <= 0:
-                    return {}
-                if length > MAX_JSON_BODY_BYTES:
-                    raise ValueError(f"Request body too large ({length} bytes > {MAX_JSON_BODY_BYTES} limit).")
-                raw = self.rfile.read(length)
-                data = json.loads(raw.decode("utf-8"))
-                if not isinstance(data, dict):
-                    raise ValueError("JSON body must be an object.")
-                return data
-
-            def _serve_static(self, raw_path: str) -> None:
-                dist = server_ref.dist_dir.resolve()
-                rel = raw_path.lstrip("/") or "index.html"
-                target = (dist / rel).resolve()
-                if not target.is_relative_to(dist) or not target.is_file():
-                    target = (dist / "index.html").resolve()
-                if not target.is_file():
-                    self._send_json(
-                        HTTPStatus.NOT_FOUND,
-                        {"error": "Frontend build not found. Run 'npm run build' in desktop/."},
-                    )
-                    return
-                raw = target.read_bytes()
-                if target.name == "index.html":
-                    bootstrap = json.dumps(
-                        {"apiBase": "", "token": server_ref.token},
-                        ensure_ascii=False,
-                    )
-                    inject = f"<script>window.__OBYG_BOOTSTRAP__ = {bootstrap};</script></head>"
-                    html = raw.decode("utf-8").replace("</head>", inject, 1)
-                    self._send_bytes(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
-                    return
-                mime, _ = mimetypes.guess_type(str(target))
-                self._send_bytes(HTTPStatus.OK, raw, mime or "application/octet-stream")
-
-            def _handle_sse(self) -> None:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-
-                sub_q = server_ref.state.subscribe()
-                try:
-                    init_data = json.dumps(server_ref.state.get_snapshot(), ensure_ascii=False)
-                    self.wfile.write(f"event: state\ndata: {init_data}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                    while not server_ref._stop_event.is_set():
-                        try:
-                            ev, payload = sub_q.get(timeout=15.0)
-                            encoded = json.dumps(payload, ensure_ascii=False)
-                            msg = f"event: {ev}\ndata: {encoded}\n\n".encode("utf-8")
-                            self.wfile.write(msg)
-                            self.wfile.flush()
-                        except queue.Empty:
-                            self.wfile.write(b": heartbeat\n\n")
-                            self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                finally:
-                    server_ref.state.unsubscribe(sub_q)
-
-            def do_GET(self) -> None:
-                parsed = urlparse(self.path)
-                path = parsed.path
-                query = parse_qs(parsed.query)
-                if not path.startswith("/api/"):
-                    self._serve_static(path)
-                    return
-                if not self._is_authorized(query):
-                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
-                    return
-                st = server_ref.state
-                try:
-                    if path == "/api/events":
-                        self._handle_sse()
-                        return
-                    if path == "/api/state":
-                        self._send_json(HTTPStatus.OK, st.get_snapshot())
-                        return
-                    if path == "/api/config":
-                        self._send_json(HTTPStatus.OK, st.get_snapshot()["config"])
-                        return
-                    if path == "/api/checkpoints":
-                        self._send_json(HTTPStatus.OK, {"items": st.list_checkpoints()})
-                        return
-                    if path == "/api/update/status":
-                        self._send_json(HTTPStatus.OK, st.get_update_state())
-                        return
-                    if path.startswith("/api/image/"):
-                        idx = int(path.split("/api/image/", 1)[1])
-                        data, mime = st.get_image_bytes(idx)
-                        self._send_bytes(HTTPStatus.OK, data, mime)
-                        return
-                    if path.startswith("/api/thumbnail/"):
-                        idx = int(path.split("/api/thumbnail/", 1)[1])
-                        overlay = (query.get("overlay") or ["0"])[0] in ("1", "true", "True")
-                        data, mime = st.get_thumbnail_bytes(idx, show_overlay=overlay)
-                        self._send_bytes(HTTPStatus.OK, data, mime)
-                        return
-                    if path.startswith("/api/edit/page/"):
-                        idx = int(path.split("/api/edit/page/", 1)[1])
-                        self._send_json(HTTPStatus.OK, st.get_edit_page(idx))
-                        return
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except IndexError as exc:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                except InvalidStateTransitionError as exc:
-                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-
-            def do_PUT(self) -> None:
-                parsed = urlparse(self.path)
-                path = parsed.path
-                query = parse_qs(parsed.query)
-                if not path.startswith("/api/") or not self._is_authorized(query):
-                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
-                    return
-                st = server_ref.state
-                try:
-                    body = self._read_json_body()
-                    if path == "/api/config":
-                        self._send_json(HTTPStatus.OK, st.update_config(body))
-                        return
-                    if path.startswith("/api/edit/page/"):
-                        idx = int(path.split("/api/edit/page/", 1)[1])
-                        res = st.update_edit_page(
-                            idx,
-                            items=body.get("items", []),
-                            record_history=bool(body.get("record_history", True)),
-                            selected_row=int(body.get("selected_row", 0)),
-                            cursor_pos=int(body.get("cursor_pos", 0)),
-                        )
-                        self._send_json(HTTPStatus.OK, res)
-                        return
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except IndexError as exc:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                except InvalidStateTransitionError as exc:
-                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-
-            def do_POST(self) -> None:
-                parsed = urlparse(self.path)
-                path = parsed.path
-                query = parse_qs(parsed.query)
-                if not path.startswith("/api/") or not self._is_authorized(query):
-                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
-                    return
-                st = server_ref.state
-                try:
-                    body = self._read_json_body()
-                    if path == "/api/models/refresh":
-                        self._send_json(HTTPStatus.OK, {"models": st.refresh_models()})
-                        return
-                    if path == "/api/keys/health":
-                        self._send_json(
-                            HTTPStatus.OK,
-                            st.check_keys_health(body.get("keys"), api_mode=body.get("api_mode")),
-                        )
-                        return
-                    if path == "/api/files/load":
-                        self._send_json(HTTPStatus.OK, st.load_paths(body.get("paths", [])))
-                        return
-                    if path == "/api/ocr/start":
-                        self._send_json(HTTPStatus.OK, st.start_batch_ocr())
-                        return
-                    if path == "/api/ocr/pause":
-                        self._send_json(HTTPStatus.OK, st.pause_ocr())
-                        return
-                    if path == "/api/ocr/resume":
-                        self._send_json(HTTPStatus.OK, st.resume_ocr())
-                        return
-                    if path == "/api/ocr/cancel":
-                        self._send_json(HTTPStatus.OK, st.cancel_ocr())
-                        return
-                    if path == "/api/edit/enter":
-                        self._send_json(HTTPStatus.OK, st.enter_edit_mode(body.get("index")))
-                        return
-                    if path == "/api/edit/exit":
-                        self._send_json(HTTPStatus.OK, st.exit_edit_mode())
-                        return
-                    if path == "/api/edit/attach-images":
-                        self._send_json(
-                            HTTPStatus.OK,
-                            st.attach_image_folder(str(body.get("folder_path", ""))),
-                        )
-                        return
-                    if path.startswith("/api/edit/page/") and path.endswith("/undo"):
-                        idx = int(path.split("/")[4])
-                        self._send_json(HTTPStatus.OK, st.undo_page(idx))
-                        return
-                    if path.startswith("/api/edit/page/") and path.endswith("/redo"):
-                        idx = int(path.split("/")[4])
-                        self._send_json(HTTPStatus.OK, st.redo_page(idx))
-                        return
-                    if path.startswith("/api/edit/page/") and path.endswith("/reset"):
-                        idx = int(path.split("/")[4])
-                        self._send_json(HTTPStatus.OK, st.reset_page(idx))
-                        return
-                    if path.startswith("/api/edit/page/") and path.endswith("/reocr"):
-                        idx = int(path.split("/")[4])
-                        res = st.reocr_page(
-                            idx,
-                            regions=body.get("regions"),
-                            model=body.get("model"),
-                            thinking=body.get("thinking"),
-                        )
-                        self._send_json(HTTPStatus.OK, res)
-                        return
-                    if path == "/api/translate/start":
-                        res = st.start_translation(
-                            scope=str(body.get("scope", "chapter")),
-                            page_index=body.get("page_index"),
-                            context_text=(
-                                str(body["context_text"]) if body.get("context_text") is not None else None
-                            ),
-                            honorifics_mode=body.get("honorifics_mode"),
-                            model=body.get("model"),
-                            thinking=body.get("thinking"),
-                        )
-                        self._send_json(HTTPStatus.OK, res)
-                        return
-                    if path == "/api/translate/cancel":
-                        self._send_json(HTTPStatus.OK, st.cancel_translation())
-                        return
-                    if path == "/api/export/draft":
-                        self._send_json(HTTPStatus.OK, st.save_draft_export())
-                        return
-                    if path == "/api/export/final":
-                        self._send_json(HTTPStatus.OK, st.export_chapter(body.get("dest_path")))
-                        return
-                    if path == "/api/checkpoints/open":
-                        self._send_json(HTTPStatus.OK, st.open_checkpoint(str(body.get("checkpoint_file", ""))))
-                        return
-                    if path == "/api/checkpoints/reopen-txt":
-                        self._send_json(HTTPStatus.OK, st.reopen_exported_txt(str(body.get("txt_path", ""))))
-                        return
-                    if path == "/api/checkpoints/rename":
-                        item = st.rename_checkpoint(
-                            str(body.get("checkpoint_file", "")),
-                            str(body.get("chapter_name", "")),
-                        )
-                        self._send_json(HTTPStatus.OK, {"item": item})
-                        return
-                    if path == "/api/checkpoints/clear-all":
-                        self._send_json(HTTPStatus.OK, {"removed": st.clear_all_checkpoints()})
-                        return
-                    if path == "/api/logs/clear":
-                        st.clear_logs()
-                        self._send_json(HTTPStatus.OK, {"cleared": True})
-                        return
-                    if path == "/api/update/check":
-                        self._send_json(HTTPStatus.OK, st.check_update(manual=bool(body.get("manual", False))))
-                        return
-                    if path == "/api/update/install":
-                        self._send_json(HTTPStatus.OK, st.start_update_download())
-                        return
-                    if path == "/api/update/cancel":
-                        self._send_json(HTTPStatus.OK, st.cancel_update_download())
-                        return
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except InvalidStateTransitionError as exc:
-                    self._send_json(HTTPStatus.CONFLICT, exc.to_payload())
-                except RuntimeError as exc:
-                    self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-
-            def do_DELETE(self) -> None:
-                parsed = urlparse(self.path)
-                path = parsed.path
-                query = parse_qs(parsed.query)
-                if not path.startswith("/api/") or not self._is_authorized(query):
-                    self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
-                    return
-                st = server_ref.state
-                try:
-                    body = self._read_json_body()
-                    if path == "/api/checkpoints":
-                        ok = st.delete_checkpoint(str(body.get("checkpoint_file", "")))
-                        self._send_json(HTTPStatus.OK, {"deleted": ok})
-                        return
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
-                except Exception as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-
-        class _Server(ThreadingHTTPServer):
-            daemon_threads = True
-            allow_reuse_address = True
-
         self._stop_event.clear()
-        self._httpd = _Server(("127.0.0.1", 0), _Handler)
+        self._httpd = _ThreadingHTTPServer(("127.0.0.1", 0), _ObyGRequestHandler, self)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
         return self.port

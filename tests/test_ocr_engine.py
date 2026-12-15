@@ -308,7 +308,7 @@ class TestOcrBatchRunner(unittest.TestCase):
         self.assertIs(get_ocr_prompt("Manga Tiếng Việt (VI)", is_region=False), PROMPT_VI)
         self.assertIs(get_ocr_prompt("invalid", is_region=False), PROMPT)
 
-        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "server" / "ocr_service.py").read_text(encoding="utf-8")
+        src = (Path(__file__).resolve().parents[1] / "src" / "ObyG" / "ocr" / "page_ocr.py").read_text(encoding="utf-8")
         self.assertIn("build_plain_ocr_prompt(", src)
         self.assertIn("is_region=False", src)
         self.assertIn("is_region=True", src)
@@ -681,6 +681,174 @@ class TestOcrBatchRunner(unittest.TestCase):
                 state.reocr_page(0, regions=[[220, 220, 320, 320]])
             self.assertEqual(mock_tr_fallback.call_args.kwargs["model"], "gemini-3.5-flash-lite")
             self.assertEqual(mock_tr_fallback.call_args.kwargs["thinking_level"], "low")
+
+
+class TestReocrKeyRotation(unittest.TestCase):
+    def _make_state(self, tmp: str, keys: list[str]):
+        from PIL import Image
+        from ObyG.server.state import ServerAppState
+
+        root = Path(tmp)
+        img = root / "001.png"
+        Image.new("RGB", (400, 600), color="white").save(img)
+        state = ServerAppState(config_file=root / "cfg.json", checkpoints_dir=root / "cps")
+        state.update_config({"api_key": keys[0], "ocr_api_keys": keys})
+        state.load_paths([str(img)])
+        state.ocr_results[0] = [{"id": 1, "text": "元の文", "box_2d": [10, 10, 100, 100]}]
+        state.enter_edit_mode(0)
+        return state, img
+
+    def test_reocr_rotates_all_keys_3_rounds_before_failing(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            state, _ = self._make_state(tmp, ["keyA", "keyB"])
+            tried_keys: list[str] = []
+            sleeps: list[float] = []
+
+            def fake_client(api_key: str, **_kw):
+                return SimpleNamespace(api_key=api_key)
+
+            def fake_call(client, _cfg, _contents, _schema):
+                tried_keys.append(client.api_key)
+                raise RuntimeError("503 Service Unavailable")
+
+            with (
+                patch("ObyG.server.ocr_service.create_genai_client", side_effect=fake_client),
+                patch.object(state._ocr, "call_gemini", side_effect=fake_call),
+                patch("ObyG.server.ocr_service.time.sleep", side_effect=sleeps.append),
+            ):
+                with self.assertRaises(RuntimeError):
+                    state.reocr_page(0, regions=[[100, 100, 200, 200]])
+
+            self.assertEqual(tried_keys, ["keyA", "keyB", "keyA", "keyB", "keyA", "keyB"])
+            self.assertEqual(sleeps, [1.0, 2.0])
+
+    def test_reocr_succeeds_on_next_key_without_failing(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            state, _ = self._make_state(tmp, ["keyA", "keyB"])
+            tried_keys: list[str] = []
+            sleeps: list[float] = []
+
+            def fake_client(api_key: str, **_kw):
+                return SimpleNamespace(api_key=api_key)
+
+            def fake_call(client, _cfg, _contents, _schema):
+                tried_keys.append(client.api_key)
+                if client.api_key == "keyA":
+                    raise RuntimeError("503 Service Unavailable")
+                return json.dumps(["新しい文"])
+
+            with (
+                patch("ObyG.server.ocr_service.create_genai_client", side_effect=fake_client),
+                patch.object(state._ocr, "call_gemini", side_effect=fake_call),
+                patch("ObyG.server.ocr_service.time.sleep", side_effect=sleeps.append),
+            ):
+                res = state.reocr_page(0, regions=[[100, 100, 200, 200]])
+
+            self.assertEqual(tried_keys, ["keyA", "keyB"])
+            self.assertEqual(sleeps, [])
+            self.assertEqual(res["items"][-1]["text"], "新しい文")
+
+    def test_reocr_drops_per_key_fatal_keys_from_subsequent_rounds(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ObyG.infra.gemini_client import FatalOcrError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, _ = self._make_state(tmp, ["keyDead", "keyGood"])
+            tried_keys: list[str] = []
+
+            def fake_client(api_key: str, **_kw):
+                return SimpleNamespace(api_key=api_key)
+
+            def fake_call(client, _cfg, _contents, _schema):
+                tried_keys.append(client.api_key)
+                if client.api_key == "keyDead":
+                    raise FatalOcrError("403 API key not valid")
+                if len(tried_keys) == 2:
+                    raise RuntimeError("503 Service Unavailable")
+                return json.dumps(["復活"])
+
+            with (
+                patch("ObyG.server.ocr_service.create_genai_client", side_effect=fake_client),
+                patch.object(state._ocr, "call_gemini", side_effect=fake_call),
+                patch("ObyG.server.ocr_service.time.sleep"),
+            ):
+                res = state.reocr_page(0, regions=[[100, 100, 200, 200]])
+
+            self.assertEqual(tried_keys, ["keyDead", "keyGood", "keyGood"])
+            self.assertEqual(res["items"][-1]["text"], "復活")
+
+    def test_reocr_stops_early_on_model_not_found(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            state, _ = self._make_state(tmp, ["keyA", "keyB"])
+            tried_keys: list[str] = []
+
+            def fake_client(api_key: str, **_kw):
+                return SimpleNamespace(api_key=api_key)
+
+            def fake_call(client, _cfg, _contents, _schema):
+                tried_keys.append(client.api_key)
+                raise RuntimeError("404 models/nonexistent is not found")
+
+            with (
+                patch("ObyG.server.ocr_service.create_genai_client", side_effect=fake_client),
+                patch.object(state._ocr, "call_gemini", side_effect=fake_call),
+                patch("ObyG.server.ocr_service.time.sleep"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    state.reocr_page(0, regions=[[100, 100, 200, 200]])
+
+            self.assertEqual(tried_keys, ["keyA"])
+
+    def test_full_page_reocr_runs_onnx_once_while_rotating_keys(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from ObyG.ocr.local_ocr_pipeline import LocalOcrRequest
+        from ObyG.ocr.onnx_detector import DetectedBox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state, _ = self._make_state(tmp, ["keyA", "keyB"])
+            tried_keys: list[str] = []
+            onnx_calls = {"n": 0}
+
+            def fake_build_requests(*_args, **_kw):
+                onnx_calls["n"] += 1
+                return [
+                    LocalOcrRequest(
+                        contents=["img"],
+                        schema=list[dict],
+                        parse=lambda raw: (json.loads(raw), False),
+                        boxes=[DetectedBox(10.0, 10.0, 100.0, 100.0, 0.9, "text_bubble")],
+                    )
+                ]
+
+            def fake_client(api_key: str, **_kw):
+                return SimpleNamespace(api_key=api_key)
+
+            def fake_call(client, _cfg, _contents, _schema):
+                tried_keys.append(client.api_key)
+                if client.api_key == "keyA":
+                    raise RuntimeError("429 Resource exhausted")
+                return json.dumps([{"text": "全ページ成功", "box_2d": [10, 10, 100, 100]}])
+
+            with (
+                patch("ObyG.ocr.page_ocr.local_detector_supported", return_value=True),
+                patch("ObyG.ocr.page_ocr.build_local_ocr_requests", side_effect=fake_build_requests),
+                patch("ObyG.server.ocr_service.create_genai_client", side_effect=fake_client),
+                patch.object(state._ocr, "call_gemini", side_effect=fake_call),
+                patch("ObyG.server.ocr_service.time.sleep"),
+            ):
+                res = state.reocr_page(0, regions=None)
+
+            self.assertEqual(onnx_calls["n"], 1)
+            self.assertEqual(tried_keys, ["keyA", "keyB"])
+            self.assertEqual(res["items"][0]["text"], "全ページ成功")
 
 
 if __name__ == "__main__":

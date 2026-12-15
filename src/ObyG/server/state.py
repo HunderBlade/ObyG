@@ -7,12 +7,12 @@ import queue
 import threading
 from typing import Any, Callable
 
+from ObyG.editor.document import ChapterDocument
 from ObyG.editor.export import (
     build_default_export_path,
     folder_export_path,
     has_any_translation,
 )
-from ObyG.editor.session import EditorSession
 from ObyG.editor.state import EditPageHistory
 from ObyG.infra.api_errors import PER_KEY_FATAL_KINDS
 from ObyG.infra.gemini_client import (
@@ -32,23 +32,13 @@ from ObyG.server.ocr_service import OcrService
 from ObyG.server.translation_service import TranslationService
 from ObyG.server.update_service import UpdateService
 from ObyG.translation.policy import resolve_translation_policy
-from ObyG.workspace.checkpoints import (
-    build_checkpoint_path,
-    build_folder_checkpoint_path,
-    load_checkpoint_summary,
-    register_external_checkpoint,
-    resolve_chapter_checkpoint,
-    unregister_external_checkpoint,
-)
+from ObyG.workspace.checkpoints import CheckpointStore
 from ObyG.workspace.config import (
     CHECKPOINTS_DIR,
-    CHECKPOINT_STORAGE_OCR_FOLDER,
     CONFIG_FILE,
-    FOLDER_CHECKPOINT_FILENAME,
     MAX_LOG_LINES,
     THINKING_OPTIONS,
     AppConfig,
-    RuntimeBatchConfig,
     apply_config_patch,
     build_ocr_key_pool,
     load_config,
@@ -71,17 +61,11 @@ class ServerAppState:
         self._config_file = Path(config_file)
         self._checkpoints_dir = Path(checkpoints_dir)
         self._external_registry_file = self._checkpoints_dir.parent / "external_checkpoints.json"
+        self._checkpoint_store = CheckpointStore(self._checkpoints_dir, self._external_registry_file)
         self._config: AppConfig = load_config(self._config_file)
 
         self.model_options: dict[str, ModelOption] = {m.name: m for m in DEFAULT_FALLBACK_MODELS}
-        self.image_files: list[Path] = []
-        self.has_page_images: list[bool] = []
-        self.current_img_index: int = 0
-        self.media_revision: int = 0
-        self.ocr_results: dict[int, list[dict[str, Any]]] = {}
-        self.original_ocr_results: dict[int, list[dict[str, Any]]] = {}
-        self.page_ruby: dict[int, PageRuby] = {}
-        self.edit_histories: dict[int, EditPageHistory] = {}
+        self.doc = ChapterDocument()
 
         self.output_file: Path | None = None
         self.folder_output_path: Path | None = None
@@ -93,7 +77,6 @@ class ServerAppState:
         self._pending_chapter_name: str | None = None
 
         self._workspace = WorkspaceMachine()
-        self._editor_session = EditorSession(self._workspace)
         self._job_meta = JobSnapshot(kind=JobKind.IDLE)
         self._active_key_pool: ApiKeyPool | None = None
         self.progress_ratio: float = 0.0
@@ -123,6 +106,70 @@ class ServerAppState:
         self._edit = EditService(self)
         self._updater = UpdateService(self)
 
+    @property
+    def image_files(self) -> list[Path]:
+        return self.doc.image_files
+
+    @image_files.setter
+    def image_files(self, value: list[Path]) -> None:
+        self.doc.image_files = value
+
+    @property
+    def has_page_images(self) -> list[bool]:
+        return self.doc.has_page_images
+
+    @has_page_images.setter
+    def has_page_images(self, value: list[bool]) -> None:
+        self.doc.has_page_images = value
+
+    @property
+    def current_img_index(self) -> int:
+        return self.doc.current_page
+
+    @current_img_index.setter
+    def current_img_index(self, value: int) -> None:
+        self.doc.current_page = value
+
+    @property
+    def media_revision(self) -> int:
+        return self.doc.media_revision
+
+    @media_revision.setter
+    def media_revision(self, value: int) -> None:
+        self.doc.media_revision = value
+
+    @property
+    def ocr_results(self) -> dict[int, list[dict[str, Any]]]:
+        return self.doc.ocr_results
+
+    @ocr_results.setter
+    def ocr_results(self, value: dict[int, list[dict[str, Any]]]) -> None:
+        self.doc.ocr_results = value
+
+    @property
+    def original_ocr_results(self) -> dict[int, list[dict[str, Any]]]:
+        return self.doc.original_ocr_results
+
+    @original_ocr_results.setter
+    def original_ocr_results(self, value: dict[int, list[dict[str, Any]]]) -> None:
+        self.doc.original_ocr_results = value
+
+    @property
+    def page_ruby(self) -> dict[int, PageRuby]:
+        return self.doc.page_ruby
+
+    @page_ruby.setter
+    def page_ruby(self, value: dict[int, PageRuby]) -> None:
+        self.doc.page_ruby = value
+
+    @property
+    def edit_histories(self) -> dict[int, EditPageHistory]:
+        return self.doc.edit_histories
+
+    @edit_histories.setter
+    def edit_histories(self, value: dict[int, EditPageHistory]) -> None:
+        self.doc.edit_histories = value
+
     # ------------------------------------------------------------------
     # SSE Pub/Sub & Logging
     # ------------------------------------------------------------------
@@ -146,7 +193,7 @@ class ServerAppState:
                 try:
                     q.get_nowait()
                     q.put_nowait((event, payload))
-                except queue.Empty:
+                except (queue.Empty, queue.Full):
                     pass
 
     def log(self, message: str, clear: bool = False) -> None:
@@ -267,37 +314,14 @@ class ServerAppState:
             for m in self.model_options.values()
         ]
 
-    def _compute_storage_paths(self, chapter_dir: Path) -> tuple[Path, Path | None]:
-        if self._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-            return (
-                build_folder_checkpoint_path(chapter_dir),
-                build_checkpoint_path(self._checkpoints_dir, chapter_dir),
-            )
-        return (build_checkpoint_path(self._checkpoints_dir, chapter_dir), None)
-
-    def _resolve_existing_checkpoint(self, chapter_dir: Path) -> tuple[Path | None, Path | None]:
-        return resolve_chapter_checkpoint(self._checkpoints_dir, chapter_dir)
-
-    def _register_external_checkpoint(self, cp_file: Path) -> None:
-        try:
-            if not cp_file.resolve().is_relative_to(self._checkpoints_dir.resolve()):
-                register_external_checkpoint(self._external_registry_file, cp_file)
-        except OSError:
-            pass
-
-    def _unregister_external_checkpoint(self, cp_file: Path) -> None:
-        unregister_external_checkpoint(self._external_registry_file, cp_file)
-
-    def _can_reopen_checkpoint(self) -> bool:
-        if not self.image_files or not any(self.has_page_images):
-            return False
-        primary, _ = self._resolve_existing_checkpoint(common_image_root(self.image_files))
-        return primary is not None
-
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
             pages_summary = {str(idx): len(items) for idx, items in self.ocr_results.items()}
-            can_reopen = self._can_reopen_checkpoint()
+            can_reopen = (
+                bool(self.image_files)
+                and any(self.has_page_images)
+                and self._checkpoint_store.can_reopen(common_image_root(self.image_files))
+            )
             self._job_meta.kind = self._workspace.job
             self._job_meta.progress_ratio = self.progress_ratio
             key_pool_status = (
@@ -419,16 +443,11 @@ class ServerAppState:
 
         extracted = collect_image_files(paths)
         if not extracted and len(paths) == 1 and Path(paths[0]).is_dir():
-            folder = Path(paths[0])
-            preferred_cp = folder / FOLDER_CHECKPOINT_FILENAME
-            if load_checkpoint_summary(preferred_cp) is not None:
-                return self.open_checkpoint(str(preferred_cp))
-            for cand_json in sorted(folder.glob("*.json")):
-                if load_checkpoint_summary(cand_json) is not None:
-                    return self.open_checkpoint(str(cand_json))
-            for cand_txt in sorted(folder.glob("*.txt")):
+            for kind, cand in self._checkpoint_store.probe_folder(Path(paths[0])):
+                if kind == "json":
+                    return self.open_checkpoint(str(cand))
                 try:
-                    return self.reopen_exported_txt(str(cand_txt))
+                    return self.reopen_exported_txt(str(cand))
                 except ValueError:
                     continue
 
@@ -436,15 +455,9 @@ class ServerAppState:
             raise ValueError("Không tìm thấy ảnh hợp lệ trong đường dẫn đã chọn.")
         with self._lock:
             self._workspace.on_files_loaded(True)
-            self.image_files = extracted
-            self.has_page_images = [True] * len(extracted)
-            self.current_img_index = 0
-            self.ocr_results.clear()
-            self.original_ocr_results.clear()
-            self.page_ruby.clear()
-            self.edit_histories.clear()
-            self.output_file = build_default_export_path(self.image_files)
-            self.folder_output_path = folder_export_path(paths, self.image_files)
+            self.doc.reset_for_images(extracted)
+            self.output_file = build_default_export_path(self.doc.image_files)
+            self.folder_output_path = folder_export_path(paths, self.doc.image_files)
             self.saved_output_path = None
             self.saved_export_paths.clear()
             self.active_checkpoint_file = None
@@ -471,13 +484,6 @@ class ServerAppState:
     # ------------------------------------------------------------------
     # OCR Delegation
     # ------------------------------------------------------------------
-    def _build_runtime_config(
-        self,
-        model_override: str | None = None,
-        thinking_override: str | None = None,
-    ) -> RuntimeBatchConfig:
-        return self._ocr.build_runtime_config(model_override=model_override, thinking_override=thinking_override)
-
     def build_key_pool(self) -> ApiKeyPool:
         """Build an ApiKeyPool from the current config (caller holds _lock or reads atomically)."""
         return ApiKeyPool(
@@ -485,27 +491,6 @@ class ServerAppState:
             overrides=self._config.rpm_overrides,
             api_mode=self._config.api_mode,
         )
-
-    def _build_edit_items_from_parsed(self, parsed_items: list[dict], image_path: Path | None = None) -> list[dict]:
-        return self._ocr.build_edit_items_from_parsed(parsed_items, image_path=image_path)
-
-    def _call_gemini(self, client: Any, cfg: RuntimeBatchConfig, contents: Any, schema: Any) -> str:
-        return self._ocr.call_gemini(client, cfg, contents, schema)
-
-    def _prepare_page_request(self, image_path: Path, cfg: RuntimeBatchConfig):
-        return self._ocr.prepare_page_request(image_path, cfg)
-
-    def _ocr_single_page(self, image_path: Path, cfg: RuntimeBatchConfig) -> list[dict[str, Any]]:
-        return self._ocr.ocr_single_page(image_path, cfg)
-
-    def _take_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.take_furigana(page_index, items)
-
-    def _with_furigana(self, page_index: int, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.with_furigana(page_index, items)
-
-    def _attach_ruby_field(self, page_index: int, plain_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return self._ocr.attach_ruby_field(page_index, plain_items)
 
     def start_batch_ocr(self) -> dict[str, Any]:
         return self._ocr.start_batch_ocr()
@@ -557,12 +542,6 @@ class ServerAppState:
     # ------------------------------------------------------------------
     # Edit Mode, Export & Checkpoints Delegation
     # ------------------------------------------------------------------
-    def _ensure_page_history(self, index: int) -> EditPageHistory:
-        return self._edit.ensure_page_history(index)
-
-    def _persist_checkpoint(self) -> None:
-        self._edit.persist_checkpoint()
-
     def enter_edit_mode(self, index: int | None = None) -> dict[str, Any]:
         return self._edit.enter_edit_mode(index=index)
 
@@ -596,9 +575,6 @@ class ServerAppState:
 
     def reset_page(self, index: int) -> dict[str, Any]:
         return self._edit.reset_page(index)
-
-    def _export_to_path(self, dest: Path) -> list[str]:
-        return self._edit.export_to_path(dest)
 
     def save_draft_export(self) -> dict[str, Any]:
         return self._edit.save_draft_export()
@@ -642,17 +618,11 @@ class ServerAppState:
     def get_update_state(self) -> dict[str, Any]:
         return self._updater.get_update_state()
 
-    def _publish_update_state(self) -> dict[str, Any]:
-        return self._updater.publish_update_state()
-
     def check_update(self, manual: bool = False) -> dict[str, Any]:
         return self._updater.check_update(manual=manual)
 
     def start_update_download(self) -> dict[str, Any]:
         return self._updater.start_update_download()
-
-    def _run_update_download(self, manifest: UpdateManifest, cancel_ev: Any) -> None:
-        self._updater.run_update_download(manifest, cancel_ev)
 
     def cancel_update_download(self) -> dict[str, Any]:
         return self._updater.cancel_update_download()
