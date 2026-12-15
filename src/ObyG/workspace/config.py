@@ -62,7 +62,7 @@ DEFAULT_READING_DIRECTION = READING_DIR_RTL
 
 DEFAULT_READING_DIR_BY_LANG: dict[str, str] = {
     SOURCE_LANG_JP: READING_DIR_RTL,
-    SOURCE_LANG_EN: READING_DIR_LTR,
+    SOURCE_LANG_EN: READING_DIR_RTL,
     SOURCE_LANG_ZH: READING_DIR_LTR,
     SOURCE_LANG_KO: READING_DIR_LTR,
     SOURCE_LANG_VI: READING_DIR_RTL,
@@ -76,6 +76,20 @@ EXPORT_SOURCE_SUFFIX_BY_LANG: dict[str, str] = {
     SOURCE_LANG_KO: "_ko",
     SOURCE_LANG_VI: "_vi",
     SOURCE_LANG_AUTO: "_src",
+}
+
+UI_LANG_VI = "vi"
+UI_LANG_EN = "en"
+UI_LANGUAGES = (UI_LANG_VI, UI_LANG_EN)
+DEFAULT_UI_LANGUAGE = UI_LANG_VI
+
+TARGET_LANG_VI = "vi"
+TARGET_LANG_EN = "en"
+TARGET_LANGUAGES = (TARGET_LANG_VI, TARGET_LANG_EN)
+DEFAULT_TARGET_LANGUAGE = TARGET_LANG_VI
+EXPORT_TARGET_SUFFIX_BY_LANG: dict[str, str] = {
+    TARGET_LANG_VI: "_vi",
+    TARGET_LANG_EN: "_en",
 }
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
@@ -217,6 +231,8 @@ class AppConfig:
     include_sfx: bool = False
     export_furigana: bool = False
     theme: str = DEFAULT_THEME
+    ui_language: str = DEFAULT_UI_LANGUAGE
+    target_language: str = DEFAULT_TARGET_LANGUAGE
     translation_view_mode: str = DEFAULT_TRANSLATION_VIEW_MODE
     translation_mode: str = DEFAULT_TRANSLATION_MODE
     translation_honorifics: str = DEFAULT_HONORIFICS_MODE
@@ -473,6 +489,24 @@ def normalize_translation_view_mode(value: Any) -> str:
         DEFAULT_TRANSLATION_VIEW_MODE,
         TRANSLATION_VIEW_BY_LABEL,
     )
+
+
+def normalize_ui_language(value: Any) -> str:
+    """Return a valid UI language key ('vi' or 'en')."""
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in UI_LANGUAGES:
+            return low
+    return DEFAULT_UI_LANGUAGE
+
+
+def normalize_target_language(value: Any) -> str:
+    """Return a valid translation target language key ('vi' or 'en')."""
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in TARGET_LANGUAGES:
+            return low
+    return DEFAULT_TARGET_LANGUAGE
 
 
 def normalize_bilingual_export_mode(value: Any) -> str:
@@ -817,6 +851,8 @@ def load_config(
         include_sfx=include_sfx,
         export_furigana=data.get("export_furigana") is True,
         theme=normalize_theme(data.get("theme")),
+        ui_language=normalize_ui_language(data.get("ui_language")),
+        target_language=normalize_target_language(data.get("target_language")),
         translation_view_mode=normalize_translation_view_mode(data.get("translation_view_mode")),
         translation_mode=normalize_translation_mode(data.get("translation_mode")),
         translation_honorifics=normalize_honorifics_mode(data.get("translation_honorifics")),
@@ -882,6 +918,8 @@ _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "include_sfx": lambda v, c: bool(v),
     "export_furigana": lambda v, c: bool(v),
     "theme": lambda v, c: normalize_theme(v),
+    "ui_language": lambda v, c: normalize_ui_language(v),
+    "target_language": lambda v, c: normalize_target_language(v),
     "translation_view_mode": lambda v, c: normalize_translation_view_mode(v),
     "translation_mode": lambda v, c: normalize_translation_mode(v),
     "translation_honorifics": lambda v, c: normalize_honorifics_mode(v),
@@ -1020,6 +1058,8 @@ def save_config(
         "num_threads": normalize_num_threads(config.num_threads),
         "export_furigana": bool(config.export_furigana),
         "theme": normalize_theme(config.theme),
+        "ui_language": normalize_ui_language(config.ui_language),
+        "target_language": normalize_target_language(config.target_language),
         "translation_view_mode": normalize_translation_view_mode(config.translation_view_mode),
         "translation_mode": normalize_translation_mode(config.translation_mode),
         "translation_honorifics": normalize_honorifics_mode(config.translation_honorifics),

@@ -1,6 +1,7 @@
 import { Grid3X3, X } from "lucide-react";
 import { thumbnailUrl } from "../../api/api";
 import type { ImageFileEntry } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   open: boolean;
@@ -27,6 +28,7 @@ export function PagePickerModal({
   onClose,
   onSelectPage,
 }: Props) {
+  const { t } = useI18n();
   if (!open) return null;
 
   return (
@@ -39,7 +41,7 @@ export function PagePickerModal({
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Grid3X3 className="w-4 h-4" style={{ color: "var(--accent)" }} />
             <span>
-              Chọn trang ({files.length} trang){locked ? " — đang xử lý: chỉ xem" : ""}
+              {t("pagePicker.title", { count: files.length })}
             </span>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
@@ -83,7 +85,7 @@ export function PagePickerModal({
                 </div>
                 {lines !== undefined && (
                   <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                    {lines} dòng
+                    {t("pagePicker.lines", { count: lines })}
                   </div>
                 )}
               </button>

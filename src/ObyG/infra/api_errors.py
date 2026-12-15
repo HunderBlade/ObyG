@@ -61,6 +61,17 @@ _MESSAGES_VI = {
     ApiErrorKind.NETWORK: "Lỗi kết nối mạng / Timeout",
 }
 
+_MESSAGES_EN = {
+    ApiErrorKind.RATE_LIMIT_RPM: "429 Rate limit / quota exceeded",
+    ApiErrorKind.QUOTA_TPM: "429 Tokens-per-minute (TPM) limit exceeded",
+    ApiErrorKind.QUOTA_DAILY: "429 Daily quota (RPD) exhausted — resume tomorrow or switch model/API Key",
+    ApiErrorKind.SERVER_OVERLOAD: "503 Gemini server temporarily overloaded",
+    ApiErrorKind.KEY_INVALID: "401/403 Invalid API Key or permission denied",
+    ApiErrorKind.MODEL_NOT_FOUND: "404 Model not found or unavailable",
+    ApiErrorKind.BAD_REQUEST: "400 Bad request (check Model / Thinking Level / API Mode)",
+    ApiErrorKind.NETWORK: "Network connection error / Timeout",
+}
+
 
 @dataclass(frozen=True)
 class ClassifiedError:
@@ -71,6 +82,13 @@ class ClassifiedError:
     retry_after_sec: float | None
     message_vi: str
     detail: str
+    message_en: str = ""
+
+    def message(self, ui_language: str = "vi") -> str:
+        """Return localized message for the given UI language."""
+        if ui_language == "en":
+            return self.message_en or self.message_vi
+        return self.message_vi
 
     @property
     def is_fatal(self) -> bool:
@@ -153,9 +171,12 @@ def classify_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") 
     kind = _kind_of(status, safe)
     first_line = safe.split("\n")[0][:220].strip()
     message = _MESSAGES_VI.get(kind)
+    message_en = _MESSAGES_EN.get(kind)
     if message is None:
         match = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", first_line)
-        message = match.group(1).strip()[:180] if match else (first_line or "Lỗi không xác định")
+        parsed = match.group(1).strip()[:180] if match else first_line
+        message = parsed or "Lỗi không xác định"
+        message_en = parsed or "Unknown error"
     detail = " ".join(safe.split())[:MAX_DETAIL_CHARS]
     return ClassifiedError(
         kind=kind,
@@ -163,4 +184,5 @@ def classify_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") 
         retry_after_sec=_retry_after_of(safe),
         message_vi=message,
         detail=detail,
+        message_en=message_en or message,
     )

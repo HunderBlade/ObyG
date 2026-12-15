@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Download, RefreshCw, X, XCircle } from "lucide-react";
 import type { UpdateState } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   updateState: UpdateState;
@@ -40,6 +41,7 @@ export function UpdateModal({
   onCancelInstall,
   onToggleAutoCheck,
 }: Props) {
+  const { t } = useI18n();
   const { status, local_build, remote_manifest, error, downloaded_bytes, total_bytes, progress_ratio } =
     updateState;
 
@@ -61,7 +63,7 @@ export function UpdateModal({
         >
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Download className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Cập nhật ObyG</span>
+            <span>{t("updateModal.title")}</span>
           </div>
           <button
             type="button"
@@ -80,7 +82,7 @@ export function UpdateModal({
           >
             <div>
               <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                Phiên bản hiện tại
+                {t("updateModal.currentLabel")}
               </div>
               <div className="font-semibold mt-0.5">
                 v{local_build.version} ({shortSha(local_build.build_sha)})
@@ -95,7 +97,7 @@ export function UpdateModal({
             {remote_manifest && (
               <div className="text-right">
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Bản mới trên GitHub
+                  {t("updateModal.remoteLabel")}
                 </div>
                 <div className="font-semibold mt-0.5" style={{ color: "var(--accent)" }}>
                   v{remote_manifest.version} ({shortSha(remote_manifest.build_sha)})
@@ -120,7 +122,7 @@ export function UpdateModal({
             >
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Đang có tác vụ OCR hoặc dịch đang chạy. Vui lòng chờ hoàn tất hoặc hủy tác vụ trước khi cập nhật.
+                {t("updateModal.busyWarning")}
               </span>
             </div>
           )}
@@ -128,7 +130,7 @@ export function UpdateModal({
           {isChecking && (
             <div className="flex items-center gap-2 py-2" style={{ color: "var(--text-muted)" }}>
               <RefreshCw className="w-4 h-4 animate-spin" />
-              <span>Đang kiểm tra bản cập nhật mới từ GitHub...</span>
+              <span>{t("updateModal.checking")}</span>
             </div>
           )}
 
@@ -136,7 +138,7 @@ export function UpdateModal({
             <div className="flex items-center justify-between gap-2 py-2">
               <div className="flex items-center gap-2" style={{ color: "var(--success)" }}>
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Bạn đang dùng phiên bản mới nhất.</span>
+                <span>{t("updateModal.upToDate")}</span>
               </div>
               <button
                 type="button"
@@ -144,7 +146,7 @@ export function UpdateModal({
                 className="underline cursor-pointer"
                 style={{ color: "var(--text-muted)" }}
               >
-                Kiểm tra lại
+                {t("updateModal.recheck")}
               </button>
             </div>
           )}
@@ -154,7 +156,7 @@ export function UpdateModal({
               className="p-2.5 rounded-lg border"
               style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-muted)" }}
             >
-              Đang chạy ở chế độ mã nguồn (dev). Tự động cập nhật chỉ khả dụng trên bản đóng gói (ObyG.exe).
+              {t("updateModal.dev")}
             </div>
           )}
 
@@ -165,21 +167,21 @@ export function UpdateModal({
             >
               <div className="flex items-start gap-2">
                 <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error || "Không thể kiểm tra hoặc tải bản cập nhật."}</span>
+                <span>{error || t("updateModal.errorFallback")}</span>
               </div>
               <button
                 type="button"
                 onClick={onCheckNow}
                 className="underline shrink-0 cursor-pointer"
               >
-                Thử lại
+                {t("updateModal.retry")}
               </button>
             </div>
           )}
 
           {remote_manifest && (status === "update_available" || isDownloading || isInstalling) && (
             <div>
-              <div className="font-medium mb-1">Ghi chú thay đổi</div>
+              <div className="font-medium mb-1">{t("updateModal.releaseNotes")}</div>
               <div
                 className="p-2.5 rounded-lg border whitespace-pre-wrap max-h-40 overflow-y-auto"
                 style={{
@@ -188,7 +190,7 @@ export function UpdateModal({
                   color: "var(--text-main)",
                 }}
               >
-                {remote_manifest.release_notes || "Cập nhật bản build mới từ GitHub."}
+                {remote_manifest.release_notes || t("updateModal.releaseNotesFallback")}
               </div>
             </div>
           )}
@@ -196,7 +198,7 @@ export function UpdateModal({
           {isDownloading && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span>Đang tải {remote_manifest?.asset_name || "ObyG-Setup.exe"}...</span>
+                <span>{t("updateModal.downloadingAsset", { name: remote_manifest?.asset_name || "ObyG-Setup.exe" })}</span>
                 <span style={{ color: "var(--text-muted)" }}>
                   {formatBytes(downloaded_bytes)}
                   {total_bytes > 0 ? ` / ${formatBytes(total_bytes)} (${pct}%)` : ""}
@@ -217,7 +219,7 @@ export function UpdateModal({
           {isInstalling && (
             <div className="flex items-center gap-2 py-2" style={{ color: "var(--accent)" }}>
               <RefreshCw className="w-4 h-4 animate-spin" />
-              <span>Đã xác thực SHA-256. Đang khởi chạy bộ cài đặt và thoát ứng dụng...</span>
+              <span>{t("updateModal.installingSha")}</span>
             </div>
           )}
         </div>
@@ -233,7 +235,7 @@ export function UpdateModal({
               onChange={(e) => onToggleAutoCheck(!e.target.checked)}
               className="rounded cursor-pointer"
             />
-            <span style={{ color: "var(--text-muted)" }}>Không bao giờ hiển thị lại</span>
+            <span style={{ color: "var(--text-muted)" }}>{t("updateModal.neverShowAgain")}</span>
           </label>
 
           <div className="flex items-center gap-2">
@@ -248,7 +250,7 @@ export function UpdateModal({
                 color: "var(--text-main)",
               }}
             >
-              Đóng
+              {t("common.close")}
             </button>
 
             {isDownloading ? (
@@ -258,7 +260,7 @@ export function UpdateModal({
                 className="px-3 py-1.5 rounded-lg font-medium cursor-pointer"
                 style={{ background: "var(--danger)", color: "#fff" }}
               >
-                Hủy tải
+                {t("common.cancel")}
               </button>
             ) : (
               <button
@@ -268,7 +270,7 @@ export function UpdateModal({
                 className="px-3 py-1.5 rounded-lg font-medium cursor-pointer disabled:opacity-45"
                 style={{ background: "var(--accent)", color: "var(--on-accent)" }}
               >
-                Cập nhật ngay
+                {t("updateModal.installBtn")}
               </button>
             )}
           </div>

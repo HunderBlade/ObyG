@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/api";
 import { useConfirm } from "../layout/ConfirmDialog";
+import { useI18n } from "../../lib/i18n";
 import type {
   CheckpointStorageMode,
   CheckpointSummary,
@@ -36,6 +37,7 @@ export function SavedChaptersModal({
   onClose,
   onOpenedSnapshot,
 }: Props) {
+  const { t } = useI18n();
   const confirm = useConfirm();
   const [items, setItems] = useState<CheckpointSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -174,10 +176,10 @@ export function SavedChaptersModal({
     }
     setPendingDeleteKey(null);
     const ok = await confirm({
-      title: `Xóa toàn bộ ${items.length} chương đã lưu?`,
-      message: `Bạn có chắc muốn xóa toàn bộ ${items.length} chương đã lưu? (Không xóa ảnh gốc hoặc file .txt)`,
-      confirmText: "Xóa toàn bộ",
-      cancelText: "Hủy",
+      title: t("savedModal.clearAllTitle", { count: items.length }),
+      message: t("savedModal.clearAllMessage", { count: items.length }),
+      confirmText: t("savedModal.clearAllBtn"),
+      cancelText: t("common.cancel"),
       variant: "danger",
     });
     if (!ok) return;
@@ -214,7 +216,7 @@ export function SavedChaptersModal({
         >
           <div className="flex items-center gap-2 font-semibold text-sm">
             <FolderClock className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Chương đã lưu (Local Checkpoints)</span>
+            <span>{t("savedModal.title")}</span>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -223,7 +225,7 @@ export function SavedChaptersModal({
               className="flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs cursor-pointer"
               style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
             >
-              <FileText className="w-3.5 h-3.5" /> Mở .txt / checkpoint
+              <FileText className="w-3.5 h-3.5" /> {t("savedModal.openTxtBtn")}
             </button>
             <button
               type="button"
@@ -240,7 +242,7 @@ export function SavedChaptersModal({
           style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
         >
           <span className="font-medium" style={{ color: "var(--text-muted)" }}>
-            Nơi lưu checkpoint mặc định:
+            {t("savedModal.storageMode")}
           </span>
           <div
             className="inline-flex rounded-lg border p-0.5"
@@ -256,7 +258,7 @@ export function SavedChaptersModal({
                   : { color: "var(--text-muted)" }
               }
             >
-              Trong ứng dụng
+              {t("savedModal.storageApp")}
             </button>
             <button
               type="button"
@@ -267,9 +269,9 @@ export function SavedChaptersModal({
                   ? { background: "var(--accent)", color: "var(--on-accent)" }
                   : { color: "var(--text-muted)" }
               }
-              title="Lưu obyg_checkpoint.json tại thư mục OCR và tự động lưu thêm bản sao dự phòng trong ứng dụng"
+              title={t("savedModal.storageFolderTooltip")}
             >
-              Thư mục OCR (+ Dự phòng)
+              {t("savedModal.storageFolder")}
             </button>
           </div>
         </div>
@@ -285,7 +287,7 @@ export function SavedChaptersModal({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Tìm theo tên chương hoặc đường dẫn thư mục..."
+                placeholder={t("savedModal.searchPlaceholder")}
                 className="flex-1 min-w-0 bg-transparent outline-none"
                 style={{ color: "var(--text-main)" }}
               />
@@ -295,7 +297,7 @@ export function SavedChaptersModal({
                   onClick={() => setQuery("")}
                   className="p-0.5 rounded hover:opacity-75 cursor-pointer"
                   style={{ color: "var(--text-muted)" }}
-                  title="Xóa bộ lọc"
+                  title={t("savedModal.clearFilter")}
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -312,15 +314,15 @@ export function SavedChaptersModal({
           )}
           {loading ? (
             <p className="text-xs text-center py-10" style={{ color: "var(--text-muted)" }}>
-              Đang tải danh sách...
+              {t("savedModal.loading")}
             </p>
           ) : items.length === 0 ? (
             <p className="text-xs text-center py-10" style={{ color: "var(--text-muted)" }}>
-              Chưa có chương nào được lưu checkpoint local.
+              {t("savedModal.empty")}
             </p>
           ) : filteredItems.length === 0 ? (
             <p className="text-xs text-center py-10" style={{ color: "var(--text-muted)" }}>
-              Không tìm thấy chương đã lưu nào khớp với bộ lọc.
+              {t("savedModal.noFilterMatch")}
             </p>
           ) : (
             filteredItems.map((s) => {
@@ -349,7 +351,7 @@ export function SavedChaptersModal({
                               void commitRename(s.checkpoint_file);
                             }
                           }}
-                          placeholder="Để trống để dùng tên thư mục gốc"
+                          placeholder={t("savedModal.renamePlaceholder")}
                           className="flex-1 min-w-0 px-2 py-1 rounded border text-xs font-semibold outline-none"
                           style={{
                             borderColor: "var(--accent)",
@@ -367,7 +369,7 @@ export function SavedChaptersModal({
                             background: "var(--accent)",
                             color: "var(--on-accent)",
                           }}
-                          title="Lưu tên chương (Enter)"
+                          title={t("savedModal.saveRenameTitle")}
                         >
                           <Check className="w-3.5 h-3.5" />
                         </button>
@@ -377,7 +379,7 @@ export function SavedChaptersModal({
                           onClick={() => setEditingFile(null)}
                           className="p-1.5 rounded border cursor-pointer disabled:opacity-40"
                           style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-                          title="Hủy đổi tên (Esc)"
+                          title={t("savedModal.cancelRenameTitle")}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -387,7 +389,7 @@ export function SavedChaptersModal({
                         <div
                           onDoubleClick={() => startRename(s)}
                           className="font-semibold text-xs truncate cursor-text"
-                          title={`${s.chapter_name} (Nhấp đúp để đổi tên)`}
+                          title={t("savedModal.doubleClickRename", { name: s.chapter_name })}
                         >
                           {s.chapter_name}
                         </div>
@@ -398,10 +400,10 @@ export function SavedChaptersModal({
                               color: "#F59E0B",
                               background: "rgba(245,158,11,0.14)",
                             }}
-                            title="Thư mục ảnh gốc không còn tồn tại; có thể mở ở chế độ chỉ văn bản hoặc gắn lại thư mục ảnh"
+                            title={t("savedModal.missingSourceTooltip")}
                           >
                             <AlertTriangle className="w-3 h-3" />
-                            Chỉ văn bản
+                            {t("savedModal.textOnly")}
                           </span>
                         )}
                         <span
@@ -413,10 +415,10 @@ export function SavedChaptersModal({
                           }}
                         >
                           {s.storage_kind === "ocr_folder_with_backup"
-                            ? "Thư mục OCR + Dự phòng"
+                            ? t("savedModal.badgeFolderBackup")
                             : s.storage_kind === "ocr_folder"
-                            ? "Thư mục OCR"
-                            : "Trong ứng dụng"}
+                            ? t("savedModal.badgeFolder")
+                            : t("savedModal.badgeApp")}
                         </span>
                       </div>
                     )}
@@ -437,9 +439,9 @@ export function SavedChaptersModal({
                       className="text-[11px] mt-0.5 flex flex-wrap gap-2"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      <span>{s.page_count} trang</span>
-                      {s.has_translation && <span>• Đã dịch</span>}
-                      {s.exported_paths.length > 0 && <span>• Đã xuất .txt</span>}
+                      <span>{t("savedModal.pages", { count: s.page_count })}</span>
+                      {s.has_translation && <span>• {t("savedModal.translated")}</span>}
+                      {s.exported_paths.length > 0 && <span>• {t("savedModal.exportedTxt")}</span>}
                       {s.updated_at && <span>• {s.updated_at.replace("T", " ")}</span>}
                     </div>
                   </div>
@@ -452,7 +454,7 @@ export function SavedChaptersModal({
                         onClick={() => startRename(s)}
                         className="p-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40"
                         style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-                        title="Đổi tên chương"
+                        title={t("savedModal.renameTitle")}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -478,13 +480,13 @@ export function SavedChaptersModal({
                       title={
                         pendingDeleteKey === s.checkpoint_file
                           ? s.storage_kind && s.storage_kind !== "app"
-                            ? "Bấm lần nữa để xóa obyg_checkpoint.json ở thư mục OCR và bản sao dự phòng (không xóa ảnh gốc hoặc file .txt)"
-                            : "Bấm lần nữa để xóa chương đã lưu này"
-                          : "Xóa chương đã lưu này"
+                            ? t("savedModal.deleteArmFolder")
+                            : t("savedModal.deleteArmApp")
+                          : t("savedModal.deleteTooltip")
                       }
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      {pendingDeleteKey === s.checkpoint_file && <span>Xác nhận?</span>}
+                      {pendingDeleteKey === s.checkpoint_file && <span>{t("common.confirm")}?</span>}
                     </button>
                     <button
                       type="button"
@@ -494,11 +496,11 @@ export function SavedChaptersModal({
                       style={{ background: "var(--accent)", color: "var(--on-accent)" }}
                       title={
                         missingSource
-                          ? "Mở ở chế độ chỉ văn bản (có thể gắn lại thư mục ảnh sau)"
-                          : "Mở chương đã lưu"
+                          ? t("savedModal.missingImages")
+                          : t("savedModal.open")
                       }
                     >
-                      Mở
+                      {t("savedModal.open")}
                     </button>
                   </div>
                 </div>
@@ -530,7 +532,7 @@ export function SavedChaptersModal({
                 : { borderColor: "var(--border)", color: "var(--danger)" }
             }
           >
-            {pendingDeleteKey === CLEAR_ALL_CONFIRM_KEY ? "Xác nhận xóa tất cả?" : "Xóa tất cả"}
+            {pendingDeleteKey === CLEAR_ALL_CONFIRM_KEY ? `${t("common.confirm")}?` : t("savedModal.clearAll")}
           </button>
           <button
             type="button"
@@ -538,7 +540,7 @@ export function SavedChaptersModal({
             className="px-3.5 py-1.5 rounded-lg border text-xs cursor-pointer"
             style={{ borderColor: "var(--border)" }}
           >
-            Đóng
+            {t("common.close")}
           </button>
         </div>
       </div>

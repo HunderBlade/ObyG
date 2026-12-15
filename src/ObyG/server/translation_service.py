@@ -11,10 +11,10 @@ from ObyG.infra.gemini_client import create_genai_client
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.translation.translator import TRANSLATION_CONTEXT_TAIL_LINES, translate_chapter
 from ObyG.workspace.config import (
-    SOURCE_LANG_VI,
     apply_config_patch,
     normalize_honorifics_mode,
     normalize_source_language,
+    normalize_target_language,
     save_config,
 )
 from ObyG.workspace.state import JobKind, JobSnapshot
@@ -70,12 +70,19 @@ class TranslationService:
         honorifics_mode: str | None = None,
         model: str | None = None,
         thinking: str | None = None,
+        target_language: str | None = None,
         enter_edit_after: bool = False,
     ) -> dict[str, Any]:
         s = self._state
         with s._lock:
-            if normalize_source_language(s._config.source_language) == SOURCE_LANG_VI:
-                raise ValueError("Ngôn ngữ nguồn đang là Tiếng Việt — không cần dịch.")
+            source_lang = normalize_source_language(s._config.source_language)
+            eff_target = (
+                normalize_target_language(target_language)
+                if target_language is not None
+                else normalize_target_language(s._config.target_language)
+            )
+            if source_lang == eff_target:
+                raise ValueError("Ngôn ngữ nguồn và ngôn ngữ đích đang giống nhau — không cần dịch.")
             if not s.ocr_results:
                 raise ValueError("Chưa có dữ liệu OCR để dịch.")
             current_tr_model = s._config.translation_model.strip() or s._config.model
@@ -89,6 +96,8 @@ class TranslationService:
                 patch_updates["translation_model"] = req_model
             if req_thinking and req_thinking != current_tr_thinking:
                 patch_updates["translation_thinking_level"] = req_thinking
+            if target_language is not None and eff_target != normalize_target_language(s._config.target_language):
+                patch_updates["target_language"] = eff_target
             if patch_updates:
                 s._config = apply_config_patch(s._config, patch_updates)
                 save_config(s._config_file, s._config, on_error=s.log)
@@ -98,7 +107,6 @@ class TranslationService:
             s._workspace.start_translation()
             key_pool = s.build_key_pool()
             s._active_key_pool = key_pool
-            source_lang = normalize_source_language(s._config.source_language)
             hon = normalize_honorifics_mode(honorifics_mode or s._config.translation_honorifics)
             if context_text is None:
                 context_text = (
@@ -125,7 +133,8 @@ class TranslationService:
                 kind=JobKind.TRANSLATING,
                 target_page=page_index if scope == "page" else None,
             )
-            s.status_text = "Đang dịch..."
+            ui_lang = s._config.ui_language
+            s.status_text = "Translating..." if ui_lang == "en" else "Đang dịch..."
         s.publish("state", s.get_snapshot())
 
         def _worker() -> None:
@@ -149,6 +158,8 @@ class TranslationService:
                     on_status=lambda msg: s.publish("progress", {"status_text": msg}),
                     on_log=s.log,
                     source_language=source_lang,
+                    target_language=eff_target,
+                    ui_language=ui_lang,
                 )
                 with s._lock:
                     # A cancelled run is detached (cancel_translation cleared the owner
@@ -157,25 +168,54 @@ class TranslationService:
                         for p, vi_lines in res.translations.items():
                             s.doc.apply_page_translation(p, vi_lines)
                         if res.error_message:
-                            s.status_text = (
-                                f"Lỗi dịch ({len(res.completed_pages)} trang xong): {res.error_message}"
-                                if res.completed_pages
-                                else f"Lỗi dịch: {res.error_message}"
-                            )
+                            if ui_lang == "en":
+                                s.status_text = (
+                                    f"Translation error ({len(res.completed_pages)} pages done): {res.error_message}"
+                                    if res.completed_pages
+                                    else f"Translation error: {res.error_message}"
+                                )
+                            else:
+                                s.status_text = (
+                                    f"Lỗi dịch ({len(res.completed_pages)} trang xong): {res.error_message}"
+                                    if res.completed_pages
+                                    else f"Lỗi dịch: {res.error_message}"
+                                )
                         elif res.failed_pages:
-                            s.status_text = (
-                                f"Đã dịch {len(res.completed_pages)} trang "
-                                f"({len(res.failed_pages)} trang lỗi)"
-                            )
+                            if ui_lang == "en":
+                                s.status_text = (
+                                    f"Translated {len(res.completed_pages)} pages "
+                                    f"({len(res.failed_pages)} failed)"
+                                )
+                            else:
+                                s.status_text = (
+                                    f"Đã dịch {len(res.completed_pages)} trang "
+                                    f"({len(res.failed_pages)} trang lỗi)"
+                                )
                         else:
-                            s.status_text = f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                            s.status_text = (
+                                f"Translation complete ({len(res.completed_pages)} pages)"
+                                if ui_lang == "en"
+                                else f"Đã dịch xong ({len(res.completed_pages)} trang)"
+                            )
                 if res.error_message:
-                    s.log(f"❌ Lỗi dịch: {res.error_message}")
+                    s.log(
+                        f"❌ Translation error: {res.error_message}"
+                        if ui_lang == "en"
+                        else f"❌ Lỗi dịch: {res.error_message}"
+                    )
             except Exception as exc:
-                s.log(f"❌ Lỗi dịch: {exc}")
+                s.log(
+                    f"❌ Translation error: {exc}"
+                    if ui_lang == "en"
+                    else f"❌ Lỗi dịch: {exc}"
+                )
                 with s._lock:
                     if s._translate_cancel_event is cancel_ev:
-                        s.status_text = f"Lỗi dịch: {exc}"
+                        s.status_text = (
+                            f"Translation error: {exc}"
+                            if ui_lang == "en"
+                            else f"Lỗi dịch: {exc}"
+                        )
             finally:
                 if hasattr(client, "close"):
                     try:
@@ -214,7 +254,7 @@ class TranslationService:
                     s.doc.ensure_page_history(0)
                 s._active_key_pool = None
                 s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-                s.status_text = "Đã hủy dịch"
+                s.status_text = "Translation cancelled" if s.is_en else "Đã hủy dịch"
         if ev is not None:
             ev.set()
         if changed:
@@ -233,10 +273,12 @@ class TranslationService:
         s = self._state
         with s._lock:
             source_lang = normalize_source_language(s._config.source_language)
+            eff_target = normalize_target_language(s._config.target_language)
             policy = resolve_translation_policy(
                 s._config.translation_mode,
                 s._config.prompt_mode,
                 source_language=source_lang,
+                target_language=eff_target,
             )
             if not policy.enabled or not has_any_translation(s.ocr_results):
                 return new_items
@@ -261,10 +303,17 @@ class TranslationService:
                 )
             key_pool = s.build_key_pool()
             context_tail = _collect_region_context_tail(s.ocr_results, page_index)
+            ui_lang = s._config.ui_language
 
         from google import genai
 
-        s.publish("progress", {"status_text": "Đang tự động dịch vùng vừa khoanh..."})
+        s.publish("progress", {
+            "status_text": (
+                "Auto-translating cropped region..."
+                if ui_lang == "en"
+                else "Đang tự động dịch vùng vừa khoanh..."
+            )
+        })
         client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
             res = translate_chapter(
@@ -281,10 +330,15 @@ class TranslationService:
                 client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
                 on_log=s.log,
                 source_language=source_lang,
+                target_language=eff_target,
                 initial_context_tail=context_tail,
+                ui_language=ui_lang,
             )
         except Exception as exc:
-            s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {exc}")
+            if ui_lang == "en":
+                s.log(f"⚠️ Cropped region OCR'd, but auto-translate failed: {exc}")
+            else:
+                s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {exc}")
             return new_items
         finally:
             if hasattr(client, "close"):
@@ -295,8 +349,13 @@ class TranslationService:
 
         vi_lines = res.translations.get(page_index)
         if not vi_lines or page_index in res.failed_pages:
-            err_msg = res.error_message or "không nhận được bản dịch hợp lệ"
-            s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {err_msg}")
+            err_msg = res.error_message or (
+                "no valid translation received" if ui_lang == "en" else "không nhận được bản dịch hợp lệ"
+            )
+            if ui_lang == "en":
+                s.log(f"⚠️ Cropped region OCR'd, but auto-translate failed: {err_msg}")
+            else:
+                s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {err_msg}")
             return new_items
 
         translated = copy.deepcopy(new_items)

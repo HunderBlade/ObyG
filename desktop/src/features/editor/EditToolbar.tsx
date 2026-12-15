@@ -15,8 +15,9 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { SourceLanguage, TranslationViewMode } from "../../api/types";
+import type { SourceLanguage, TargetLanguage, TranslationViewMode } from "../../api/types";
 import type { EditSession } from "../../hooks/useEditSession";
+import { useI18n } from "../../lib/i18n";
 import { canStepMoveRows } from "../../lib/rowOps";
 import { useConfirm } from "../layout/ConfirmDialog";
 
@@ -40,6 +41,7 @@ interface EditToolbarProps {
   hasAnyTranslation: boolean;
   translationEnabled: boolean;
   sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   fontPx: number;
   viewMode: TranslationViewMode;
   isTranslating: boolean;
@@ -64,6 +66,7 @@ export function EditToolbar({
   hasAnyTranslation,
   translationEnabled,
   sourceLanguage = "jp",
+  targetLanguage = "vi",
   fontPx,
   viewMode,
   isTranslating,
@@ -92,8 +95,11 @@ export function EditToolbar({
     exportFinal,
     cancelEdit,
   } = session;
+  const { t } = useI18n();
   const confirm = useConfirm();
   const [fontDraft, setFontDraft] = useState<string>(String(fontPx));
+  const srcLabel = sourceLanguage === "auto" ? t("edit.srcLabel") : sourceLanguage.toUpperCase();
+  const tgtLabel = targetLanguage.toUpperCase();
 
   useEffect(() => {
     setFontDraft(String(fontPx));
@@ -126,7 +132,7 @@ export function EditToolbar({
             disabled={!canMoveUp || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Chuyển dòng thoại lên (Ctrl+Up)"
+            title={t("edit.moveUp")}
           >
             <ArrowUp className="w-3.5 h-3.5" />
           </button>
@@ -136,7 +142,7 @@ export function EditToolbar({
             disabled={!canMoveDown || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Chuyển dòng thoại xuống (Ctrl+Down)"
+            title={t("edit.moveDown")}
           >
             <ArrowDown className="w-3.5 h-3.5" />
           </button>
@@ -146,7 +152,7 @@ export function EditToolbar({
             disabled={!canUndo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Hoàn tác (Ctrl+Z)"
+            title={t("edit.undo")}
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -156,7 +162,7 @@ export function EditToolbar({
             disabled={!canRedo || isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Làm lại (Ctrl+Y)"
+            title={t("edit.redo")}
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
@@ -166,7 +172,7 @@ export function EditToolbar({
             disabled={isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Thêm dòng thoại"
+            title={t("edit.addRow")}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -178,8 +184,8 @@ export function EditToolbar({
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
             title={
               multiCount > 1
-                ? `Xóa ${multiCount} dòng thoại (Ctrl+Delete)`
-                : "Xóa dòng thoại (Ctrl+Delete)"
+                ? t("edit.deleteMulti", { count: multiCount })
+                : t("edit.deleteRow")
             }
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -193,12 +199,12 @@ export function EditToolbar({
                 color: "var(--accent)",
               }}
             >
-              <span>Đã chọn {multiCount} dòng thoại</span>
+              <span>{t("edit.selectedMulti", { count: multiCount })}</span>
               <button
                 type="button"
                 onClick={clearMultiSelect}
                 className="hover:opacity-75 cursor-pointer leading-none"
-                title="Thu gọn chọn 1 dòng thoại (Esc)"
+                title={t("edit.collapseMulti")}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -211,7 +217,7 @@ export function EditToolbar({
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
           >
-            <RotateCcw className="w-3 h-3" /> Đặt lại
+            <RotateCcw className="w-3 h-3" /> {t("edit.resetPage")}
           </button>
           <button
             type="button"
@@ -219,9 +225,9 @@ export function EditToolbar({
             disabled={isBusy || !canReocr}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={canReocr ? "Re-OCR trang hiện tại" : "Không có ảnh gốc (chế độ chỉ văn bản)"}
+            title={canReocr ? t("edit.reocrTitle") : t("edit.reocrDisabled")}
           >
-            <RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} /> Re-OCR
+            <RefreshCw className={`w-3 h-3 ${isBusy ? "animate-spin" : ""}`} /> {t("edit.reocr")}
           </button>
           {isTranslating && onCancelTranslate && (
             <button
@@ -230,7 +236,7 @@ export function EditToolbar({
               className="px-2 py-1 rounded-md border text-[11px] font-semibold cursor-pointer flex items-center gap-1"
               style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
             >
-              <X className="w-3 h-3" /> Hủy dịch
+              <X className="w-3 h-3" /> {t("edit.cancelTranslate")}
             </button>
           )}
           {translationEnabled && (
@@ -241,7 +247,7 @@ export function EditToolbar({
               className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
               style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
             >
-              <Languages className="w-3 h-3" /> Dịch
+              <Languages className="w-3 h-3" /> {t("edit.translate")}
             </button>
           )}
           {sourceLanguage === "jp" && (
@@ -254,7 +260,7 @@ export function EditToolbar({
                 background: rubyVisible ? "var(--accent)" : "var(--bg-input)",
                 color: rubyVisible ? "var(--on-accent)" : "var(--text-main)",
               }}
-              title="Hiện/ẩn furigana khi xem trong Edit Mode (không ảnh hưởng file xuất)"
+              title={t("edit.rubyToggle")}
             >
               ふりがな
             </button>
@@ -272,10 +278,10 @@ export function EditToolbar({
               }}
             >
               {editSync === "typing"
-                ? "Đang gõ..."
+                ? t("edit.sync.typing")
                 : editSync === "saving"
-                ? "Đang lưu..."
-                : "Chưa xuất .txt"}
+                ? t("edit.sync.saving")
+                : t("edit.sync.dirty")}
             </span>
           )}
           <button
@@ -284,7 +290,7 @@ export function EditToolbar({
             disabled={isBusy}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Cài đặt xuất file so le / typeset"
+            title={t("edit.exportSettings")}
           >
             <Settings className="w-3.5 h-3.5" />
           </button>
@@ -294,9 +300,9 @@ export function EditToolbar({
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Lưu nháp (Ctrl+S)"
+            title={t("edit.saveDraftTitle")}
           >
-            <Save className="w-3 h-3" /> Lưu
+            <Save className="w-3 h-3" /> {t("edit.saveDraft")}
           </button>
           <button
             type="button"
@@ -304,20 +310,19 @@ export function EditToolbar({
             disabled={isBusy}
             className="px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-            title="Xuất ra vị trí khác (Ctrl+Shift+S)"
+            title={t("edit.exportAsTitle")}
           >
-            <FileOutput className="w-3 h-3" /> Xuất ra...
+            <FileOutput className="w-3 h-3" /> {t("edit.exportAs")}
           </button>
           <button
             type="button"
             onClick={async () => {
               if (editSync !== "clean") {
                 const ok = await confirm({
-                  title: "Thoát Edit Mode?",
-                  message:
-                    "Bạn có chỉnh sửa chưa xuất ra file .txt (checkpoint vẫn được tự động lưu). Bạn có chắc muốn thoát Edit Mode?",
-                  confirmText: "Thoát Edit Mode",
-                  cancelText: "Ở lại",
+                  title: t("edit.exitConfirmTitle"),
+                  message: t("edit.exitConfirmMessage"),
+                  confirmText: t("edit.exitConfirmBtn"),
+                  cancelText: t("common.stay"),
                   variant: "warning",
                 });
                 if (!ok) {
@@ -330,7 +335,7 @@ export function EditToolbar({
             className="px-2 py-1 rounded-md border text-[11px] disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
           >
-            <X className="w-3 h-3" /> Đóng
+            <X className="w-3 h-3" /> {t("edit.close")}
           </button>
         </div>
       </div>
@@ -341,7 +346,7 @@ export function EditToolbar({
         style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
       >
         <div className="flex items-center gap-1.5">
-          <span style={{ color: "var(--text-muted)" }}>Cỡ chữ:</span>
+          <span style={{ color: "var(--text-muted)" }}>{t("edit.fontSize")}</span>
           <div
             className="flex items-center rounded-md border overflow-hidden"
             style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
@@ -351,7 +356,7 @@ export function EditToolbar({
               disabled={fontPx <= MIN_FONT_PX}
               onClick={() => onChangeFontPx(clampFontPx(fontPx - 1))}
               className="px-1.5 py-1 hover:opacity-80 disabled:opacity-35 cursor-pointer"
-              title="Giảm 1px"
+              title={t("edit.fontDecrease")}
             >
               <Minus className="w-3 h-3" />
             </button>
@@ -377,7 +382,7 @@ export function EditToolbar({
               }}
               className="w-9 text-center bg-transparent outline-none font-semibold selectable [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               style={{ color: "var(--text-main)" }}
-              title={`Cỡ chữ (${MIN_FONT_PX}–${MAX_FONT_PX}px)`}
+              title={t("edit.fontRangeTitle", { min: MIN_FONT_PX, max: MAX_FONT_PX })}
             />
             <span className="pr-1 text-[10px]" style={{ color: "var(--text-muted)" }}>
               px
@@ -387,7 +392,7 @@ export function EditToolbar({
               disabled={fontPx >= MAX_FONT_PX}
               onClick={() => onChangeFontPx(clampFontPx(fontPx + 1))}
               className="px-1.5 py-1 hover:opacity-80 disabled:opacity-35 cursor-pointer"
-              title="Tăng 1px"
+              title={t("edit.fontIncrease")}
             >
               <Plus className="w-3 h-3" />
             </button>
@@ -398,7 +403,7 @@ export function EditToolbar({
             onClick={() => onChangeFontPx(DEFAULT_FONT_PX)}
             className="p-1 rounded-md border hover:opacity-80 disabled:opacity-35 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}
-            title={`Đặt lại ${DEFAULT_FONT_PX}px`}
+            title={t("edit.fontReset", { px: DEFAULT_FONT_PX })}
           >
             <RotateCcw className="w-3 h-3" />
           </button>
@@ -414,10 +419,10 @@ export function EditToolbar({
                 style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
               >
                 <option value="toggle">
-                  Đổi {sourceLanguage === "auto" ? "Gốc" : sourceLanguage.toUpperCase()}/VI
+                  {t("edit.view.toggle", { src: srcLabel, tgt: tgtLabel })}
                 </option>
-                <option value="split3">3 cột</option>
-                <option value="interleaved">So le</option>
+                <option value="split3">{t("edit.view.split3")}</option>
+                <option value="interleaved">{t("edit.view.interleaved")}</option>
               </select>
               {viewMode === "toggle" && (
                 <button
@@ -429,13 +434,9 @@ export function EditToolbar({
                     background: "var(--row-selected)",
                     color: "var(--accent)",
                   }}
-                  title="Đổi ngôn ngữ (Ctrl+T)"
+                  title={t("edit.toggleLangTitle")}
                 >
-                  {showViInToggle
-                    ? "VI"
-                    : sourceLanguage === "auto"
-                      ? "Gốc"
-                      : sourceLanguage.toUpperCase()}
+                  {showViInToggle ? tgtLabel : srcLabel}
                 </button>
               )}
             </>

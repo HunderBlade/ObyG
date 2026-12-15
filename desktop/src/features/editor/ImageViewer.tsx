@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { imageUrl } from "../../api/api";
 import type { BilingualLineItem, ImageFileEntry } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 import {
   buildImageCacheKey,
   computeFitZoom,
@@ -218,11 +219,12 @@ export function ImageViewer({
     }
   };
 
+  const { t } = useI18n();
   const hasFiles = files.length > 0;
   const zoomPct = Math.round(zoom * 100);
   const currentHasImage = hasFiles && files[currentIndex]?.has_image !== false;
   const isTextOnlyMode = hasFiles && files.every((f) => f.has_image === false);
-  const noImageTitle = "Không có ảnh gốc (chế độ chỉ văn bản)";
+  const noImageTitle = t("viewer.noImageTitle");
 
   return (
     <div
@@ -241,8 +243,8 @@ export function ImageViewer({
           <FolderOpen className="w-8 h-8 mb-2" style={{ color: "var(--accent)" }} />
           <p className="text-sm font-semibold">
             {isTextOnlyMode
-              ? "Thả thư mục ảnh để gắn vào chương hiện tại"
-              : "Thả ảnh, thư mục, checkpoint (.json) hoặc .txt vào đây"}
+              ? t("viewer.attachFolder")
+              : t("viewer.dropHint")}
           </p>
         </div>
       )}
@@ -261,7 +263,7 @@ export function ImageViewer({
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={currentHasImage ? "Thu nhỏ" : noImageTitle}
+            title={currentHasImage ? t("viewer.zoomOut") : noImageTitle}
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -275,7 +277,7 @@ export function ImageViewer({
             }}
             className="p-1.5 rounded-md border disabled:opacity-40 cursor-pointer"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={currentHasImage ? "Phóng to" : noImageTitle}
+            title={currentHasImage ? t("viewer.zoomIn") : noImageTitle}
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -288,7 +290,7 @@ export function ImageViewer({
             }}
             className="px-2 py-1 rounded-md border text-[11px] font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title={currentHasImage ? "Vừa khung" : noImageTitle}
+            title={currentHasImage ? t("viewer.resetZoom") : noImageTitle}
           >
             <Maximize2 className="w-3 h-3" /> Fit
           </button>
@@ -305,7 +307,7 @@ export function ImageViewer({
                   background: showBoxOverlay ? "var(--accent)" : "var(--bg-input)",
                   color: showBoxOverlay ? "var(--on-accent)" : "var(--text-main)",
                 }}
-                title={currentHasImage ? "Hiện/ẩn khung box" : noImageTitle}
+                title={currentHasImage ? t("viewer.toggleBoxes") : noImageTitle}
               >
                 {showBoxOverlay ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                 Box
@@ -326,9 +328,9 @@ export function ImageViewer({
                   background: cropMode ? "var(--row-selected)" : "var(--bg-input)",
                   color: cropMode ? "var(--accent)" : "var(--text-main)",
                 }}
-                title={currentHasImage ? "Khoanh vùng Re-OCR" : noImageTitle}
+                title={currentHasImage ? t("viewer.cropMode") : noImageTitle}
               >
-                <Crop className="w-3 h-3" /> Khoanh vùng
+                <Crop className="w-3 h-3" /> {t("viewer.cropMode")}
               </button>
             </>
           )}
@@ -351,7 +353,7 @@ export function ImageViewer({
             onClick={onOpenPagePicker}
             className="px-2.5 py-1 rounded-md border text-xs font-medium disabled:opacity-40 cursor-pointer flex items-center gap-1.5"
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
-            title="Chọn trang (Ctrl+G)"
+            title={t("viewer.pickPage")}
           >
             <Grid3X3 className="w-3.5 h-3.5" />
             <span>{hasFiles ? `${currentIndex + 1} / ${files.length}` : "0 / 0"}</span>
@@ -382,17 +384,16 @@ export function ImageViewer({
       >
         {!hasFiles ? (
           <div className="text-center px-6" style={{ color: "var(--text-muted)" }}>
-            <p className="text-sm font-medium">Kéo thả ảnh hoặc thư mục manga vào đây</p>
-            <p className="text-xs mt-1">Hỗ trợ PNG, JPG, WebP, BMP, checkpoint (.json) và .txt</p>
+            <p className="text-sm font-medium">{t("viewer.dropHint")}</p>
           </div>
         ) : files[currentIndex]?.has_image === false ? (
           <div className="text-center px-6 space-y-3" style={{ color: "var(--text-muted)" }}>
             <div>
               <p className="text-sm font-medium" style={{ color: "var(--text-main)" }}>
-                Chế độ chỉ văn bản (không có ảnh gốc)
+                {t("viewer.noImage")}
               </p>
               <p className="text-xs mt-1">
-                Trang hiện tại: <span className="font-mono">{files[currentIndex]?.name}</span>
+                <span className="font-mono">{files[currentIndex]?.name}</span>
               </p>
             </div>
             {onAttachImageFolder && (
@@ -403,7 +404,7 @@ export function ImageViewer({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                 style={{ background: "var(--accent)", color: "var(--on-accent)" }}
               >
-                <FolderOpen className="w-3.5 h-3.5" /> Chọn thư mục ảnh...
+                <FolderOpen className="w-3.5 h-3.5" /> {t("viewer.attachFolder")}
               </button>
             )}
           </div>
@@ -443,7 +444,7 @@ export function ImageViewer({
                   <button
                     type="button"
                     disabled={isBusy}
-                    title="Xóa box và dòng thoại này"
+                    title={t("viewer.deleteBoxTitle")}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -584,7 +585,7 @@ export function ImageViewer({
                         className={`absolute px-1.5 py-0.5 text-[10px] font-bold text-white rounded-t rounded-br leading-none shadow ${
                           cropMode ? "pointer-events-none opacity-60" : "pointer-events-auto cursor-pointer"
                         } ${isPrimary && effectiveSelectedIndices.length > 1 ? "ring-1 ring-white/90" : ""}`}
-                        title="Click chọn dòng thoại • Ctrl+Click chọn nhiều • Shift+Click chọn dải"
+                        title={t("viewer.boxClickTitle")}
                       >
                         {item.id}
                       </button>
@@ -618,7 +619,7 @@ export function ImageViewer({
                           removeCropAt(i);
                         }}
                         className="hover:text-red-200 cursor-pointer leading-none px-0.5"
-                        title={`Xóa vùng #${i + 1} (hoặc chuột phải)`}
+                        title={t("viewer.deleteCropTitle", { idx: i + 1 })}
                       >
                         ×
                       </button>
@@ -636,7 +637,7 @@ export function ImageViewer({
             className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-2 rounded-xl border shadow-xl flex items-center gap-2 text-xs whitespace-nowrap"
             style={{ background: "var(--bg-panel)", borderColor: "var(--accent)" }}
           >
-            <span className="font-medium">Đã chọn {pendingCrops.length} vùng</span>
+            <span className="font-medium">{t("viewer.cropRun", { count: pendingCrops.length })}</span>
             <button
               type="button"
               disabled={pendingCrops.length === 0 || isBusy}
@@ -647,9 +648,9 @@ export function ImageViewer({
               }
               className="px-2 py-1 rounded-md border disabled:opacity-40 cursor-pointer"
               style={{ borderColor: "var(--border)" }}
-              title="Xóa vùng vừa khoanh"
+              title={t("edit.undo")}
             >
-              Hoàn tác
+              {t("edit.undo").split(" (")[0]}
             </button>
             <button
               type="button"
@@ -659,9 +660,9 @@ export function ImageViewer({
               }
               className="px-2 py-1 rounded-md border disabled:opacity-40 cursor-pointer"
               style={{ borderColor: "var(--border)", color: "var(--danger)" }}
-              title="Xóa tất cả vùng đã khoanh"
+              title={t("viewer.cropClear")}
             >
-              Xóa hết
+              {t("setup.clearLogs")}
             </button>
             <button
               type="button"
@@ -674,7 +675,7 @@ export function ImageViewer({
               className="px-2.5 py-1 rounded-md font-semibold disabled:opacity-40 cursor-pointer"
               style={{ background: "var(--accent)", color: "var(--on-accent)" }}
             >
-              OCR vùng này
+              {t("viewer.cropRun", { count: pendingCrops.length })}
             </button>
             <button
               type="button"
@@ -684,7 +685,7 @@ export function ImageViewer({
               className="px-2 py-1 rounded-md border cursor-pointer"
               style={{ borderColor: "var(--border)" }}
             >
-              Hủy
+              {t("common.cancel")}
             </button>
           </div>
         )}

@@ -158,6 +158,10 @@ def _sanitize_error_message(exc: Exception | str, api_key: str | Iterable[str]) 
     return first_line[:220]
 
 
-def format_friendly_api_error(exc: Exception | str, api_key: str | Iterable[str] = "") -> str:
-    """Format API or network exceptions into concise, redacted Vietnamese messages."""
-    return classify_api_error(exc, api_key).message_vi
+def format_friendly_api_error(
+    exc: Exception | str,
+    api_key: str | Iterable[str] = "",
+    ui_language: str = "vi",
+) -> str:
+    """Format API or network exceptions into concise, redacted localized messages."""
+    return classify_api_error(exc, api_key).message(ui_language)

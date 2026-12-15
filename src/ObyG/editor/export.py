@@ -7,9 +7,12 @@ from typing import Any, Sequence
 
 from ObyG.infra.image_utils import build_page_checkpoint_keys, common_image_root
 from ObyG.workspace.config import (
+    DEFAULT_TARGET_LANGUAGE,
     EXPORT_SOURCE_SUFFIX_BY_LANG,
+    EXPORT_TARGET_SUFFIX_BY_LANG,
     SOURCE_LANG_JP,
     normalize_source_language,
+    normalize_target_language,
 )
 
 
@@ -36,16 +39,18 @@ def _strip_bilingual_suffix(stem: str) -> str:
 def derive_bilingual_export_paths(
     base_path: Path,
     source_language: str = SOURCE_LANG_JP,
+    target_language: str = DEFAULT_TARGET_LANGUAGE,
 ) -> tuple[Path, Path]:
-    """Return (<stem>_<lang><suffix>, <stem>_vi<suffix>), normalizing existing bilingual stems."""
+    """Return (<stem>_<src_lang><suffix>, <stem>_<target_lang><suffix>), normalizing existing bilingual stems."""
     target = Path(base_path)
     stem = _strip_bilingual_suffix(target.stem)
     suffix = target.suffix or ".txt"
     lang = normalize_source_language(source_language)
     src_suffix = EXPORT_SOURCE_SUFFIX_BY_LANG.get(lang, "_jap")
+    tgt_suffix = EXPORT_TARGET_SUFFIX_BY_LANG.get(normalize_target_language(target_language), "_vi")
     return (
         target.with_name(f"{stem}{src_suffix}{suffix}"),
-        target.with_name(f"{stem}_vi{suffix}"),
+        target.with_name(f"{stem}{tgt_suffix}{suffix}"),
     )
 
 

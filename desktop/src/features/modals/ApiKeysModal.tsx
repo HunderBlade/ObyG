@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Activity, CheckCircle2, KeyRound, Plus, Trash2, X, XCircle } from "lucide-react";
 import { api } from "../../api/api";
 import type { KeyHealthItem } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   open: boolean;
@@ -11,12 +12,8 @@ interface Props {
   onSaveKeys: (keys: string[], apiMode: string) => Promise<void>;
 }
 
-const API_MODE_OPTIONS = [
-  { value: "Google AI Studio", label: "Google AI Studio (mặc định)" },
-  { value: "Vertex AI Express", label: "Vertex AI Express" },
-];
-
 export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props) {
+  const { t } = useI18n();
   const [list, setList] = useState<string[]>(keys.length ? keys : [""]);
   const [selectedApiMode, setSelectedApiMode] = useState<string>(apiMode || "Google AI Studio");
   const [health, setHealth] = useState<KeyHealthItem[]>([]);
@@ -24,6 +21,11 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
   const [error, setError] = useState("");
 
   if (!open) return null;
+
+  const apiModeOptions = [
+    { value: "Google AI Studio", label: t("keysModal.studioDefault") },
+    { value: "Vertex AI Express", label: "Vertex AI Express" },
+  ];
 
   const cleanedKeys = () => list.map((k) => k.trim()).filter(Boolean);
 
@@ -57,7 +59,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
         <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-2 font-semibold text-sm">
             <KeyRound className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Quản lý API Keys ({cleanedKeys().length})</span>
+            <span>{t("keysModal.title")} ({cleanedKeys().length})</span>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
             <X className="w-4 h-4" />
@@ -67,7 +69,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
         <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
           <div className="space-y-1 pb-2 border-b" style={{ borderColor: "var(--border)" }}>
             <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium whitespace-nowrap">Nhà cung cấp API</label>
+              <label className="text-xs font-medium whitespace-nowrap">{t("keysModal.provider")}</label>
               <select
                 value={selectedApiMode}
                 onChange={(e) => {
@@ -81,7 +83,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
                   color: "var(--text-main)",
                 }}
               >
-                {API_MODE_OPTIONS.map((opt) => (
+                {apiModeOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -89,11 +91,13 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
               </select>
             </div>
             <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-              Google AI Studio dùng key miễn phí/trả phí thông thường; Vertex AI Express ưu tiên RPM cao và không trễ giữa các request.
+              {selectedApiMode === "Vertex AI Express"
+                ? t("keysModal.providerVertexDesc")
+                : t("keysModal.providerStudioDesc")}
             </p>
           </div>
           <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-            Key đầu tiên là key chính; các key bên dưới dùng dự phòng tự động khi hết quota hoặc lỗi 429.
+            {t("keysModal.keyPoolHint")}
           </p>
           {list.map((val, idx) => {
             const h = health[idx];
@@ -118,7 +122,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
                   }}
                 />
                 {h && (
-                  <span title={h.detail || (h.ok ? "Hợp lệ" : "Lỗi")}>
+                  <span title={h.detail || (h.ok ? t("keysModal.valid") : t("keysModal.error"))}>
                     {h.ok ? (
                       <CheckCircle2 className="w-4 h-4" style={{ color: "var(--success)" }} />
                     ) : (
@@ -150,7 +154,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
             className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border cursor-pointer"
             style={{ borderColor: "var(--border)", color: "var(--accent)" }}
           >
-            <Plus className="w-3.5 h-3.5" /> Thêm API Key
+            <Plus className="w-3.5 h-3.5" /> {t("keysModal.add")}
           </button>
 
           {error && (
@@ -169,7 +173,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
             style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
           >
             <Activity className="w-3.5 h-3.5" />
-            <span>{checking ? "Đang kiểm tra..." : "Kiểm tra Key"}</span>
+            <span>{checking ? t("keysModal.checking") : t("keysModal.checkAll")}</span>
           </button>
           <div className="flex items-center gap-2">
             <button
@@ -178,7 +182,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
               className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
               style={{ borderColor: "var(--border)" }}
             >
-              Hủy
+              {t("common.cancel")}
             </button>
             <button
               type="button"
@@ -186,7 +190,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
               className="px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
               style={{ background: "var(--accent)", color: "var(--on-accent)" }}
             >
-              Lưu Keys
+              {t("keysModal.save", { count: cleanedKeys().length })}
             </button>
           </div>
         </div>

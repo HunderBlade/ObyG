@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { FileText, Languages, X } from "lucide-react";
-import type { ModelOption, SourceLanguage } from "../../api/types";
+import type { ModelOption, SourceLanguage, TargetLanguage } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   open: boolean;
   currentPageIndex: number;
   defaultScope?: "chapter" | "page";
   sourceLanguage?: SourceLanguage;
+  defaultTargetLanguage?: TargetLanguage;
   honorificsMode: string;
   defaultContext: string;
   models: ModelOption[];
@@ -16,22 +18,13 @@ interface Props {
   onStart: (params: {
     scope: "chapter" | "page";
     page_index?: number;
+    target_language: TargetLanguage;
     context_text: string;
     honorifics_mode: string;
     model: string;
     thinking: string;
   }) => void;
 }
-
-const JP_HONORIFIC_OPTIONS = [
-  { value: "drop", label: "Bỏ hậu tố (Việt hóa)" },
-  { value: "keep", label: "Giữ hậu tố (-san, -kun...)" },
-];
-
-const KO_HONORIFIC_OPTIONS = [
-  { value: "drop", label: "Bỏ hậu tố (Việt hóa)" },
-  { value: "keep", label: "Giữ kính ngữ (-nim, oppa, hyung...)" },
-];
 
 const THINKING_FALLBACK = ["minimal", "low", "medium", "high", "xhigh"];
 
@@ -40,6 +33,7 @@ export function TranslateModal({
   currentPageIndex,
   defaultScope = "chapter",
   sourceLanguage = "jp",
+  defaultTargetLanguage = "vi",
   honorificsMode,
   defaultContext,
   models,
@@ -48,7 +42,9 @@ export function TranslateModal({
   onClose,
   onStart,
 }: Props) {
+  const { t } = useI18n();
   const [scope, setScope] = useState<"chapter" | "page">(defaultScope);
+  const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>(defaultTargetLanguage);
   const [honorifics, setHonorifics] = useState(honorificsMode || "drop");
   const [model, setModel] = useState(defaultModel);
   const [thinking, setThinking] = useState(defaultThinking);
@@ -60,7 +56,17 @@ export function TranslateModal({
   const activeModel = models.find((m) => m.name === model);
   const thinkingLevels = activeModel?.thinking_levels?.length ? activeModel.thinking_levels : THINKING_FALLBACK;
   const showHonorifics = sourceLanguage === "jp" || sourceLanguage === "ko";
-  const honorificOptions = sourceLanguage === "ko" ? KO_HONORIFIC_OPTIONS : JP_HONORIFIC_OPTIONS;
+  const sameLanguage = sourceLanguage === targetLanguage;
+  const honorificOptions = [
+    {
+      value: "drop",
+      label: targetLanguage === "en" ? t("setup.honorifics.dropEn") : t("setup.honorifics.dropVi"),
+    },
+    {
+      value: "keep",
+      label: sourceLanguage === "ko" ? t("setup.honorifics.keepKo") : t("setup.honorifics.keepJp"),
+    },
+  ];
 
   const handlePickContext = async () => {
     const res = await window.pywebview?.api?.pick_context_file();
@@ -79,7 +85,11 @@ export function TranslateModal({
         <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Languages className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Dịch sang tiếng Việt</span>
+            <span>
+              {t("translateModal.title", {
+                target: targetLanguage === "en" ? t("translateModal.target.en") : t("translateModal.target.vi"),
+              })}
+            </span>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
             <X className="w-4 h-4" />
@@ -88,7 +98,32 @@ export function TranslateModal({
 
         <div className="p-4 space-y-3 text-xs">
           <div>
-            <label className="block font-medium mb-1">Phạm vi dịch</label>
+            <label className="block font-medium mb-1">{t("translateModal.targetLang")}</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["vi", "en"] as const).map((tgt) => (
+                <button
+                  key={tgt}
+                  type="button"
+                  onClick={() => setTargetLanguage(tgt)}
+                  className="py-1.5 rounded-lg border font-medium cursor-pointer"
+                  style={{
+                    borderColor: targetLanguage === tgt ? "var(--accent)" : "var(--border)",
+                    background: targetLanguage === tgt ? "var(--row-selected)" : "var(--bg-input)",
+                  }}
+                >
+                  {tgt === "vi" ? t("setup.targetLang.vi") : t("setup.targetLang.en")}
+                </button>
+              ))}
+            </div>
+            {sameLanguage && (
+              <div className="text-[11px] mt-1" style={{ color: "var(--danger)" }}>
+                {t("setup.translationDisabledTooltip")}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block font-medium mb-1">{t("translateModal.scope")}</label>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -99,7 +134,7 @@ export function TranslateModal({
                   background: scope === "chapter" ? "var(--row-selected)" : "var(--bg-input)",
                 }}
               >
-                Toàn bộ chương
+                {t("translateModal.scopeChapter")}
               </button>
               <button
                 type="button"
@@ -110,14 +145,14 @@ export function TranslateModal({
                   background: scope === "page" ? "var(--row-selected)" : "var(--bg-input)",
                 }}
               >
-                Chỉ trang {currentPageIndex + 1}
+                {t("translateModal.scopePage", { page: currentPageIndex + 1 })}
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div className="min-w-0">
-              <label className="block font-medium mb-1">Model dịch</label>
+              <label className="block font-medium mb-1">{t("translateModal.model")}</label>
               <select
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
@@ -154,7 +189,7 @@ export function TranslateModal({
 
           {showHonorifics && (
             <div>
-              <label className="block font-medium mb-1">Cách xưng hô / Kính ngữ</label>
+              <label className="block font-medium mb-1">{t("translateModal.honorifics")}</label>
               <select
                 value={honorifics}
                 onChange={(e) => setHonorifics(e.target.value)}
@@ -172,21 +207,21 @@ export function TranslateModal({
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="font-medium">Ngữ cảnh / Tên nhân vật (tùy chọn)</label>
+              <label className="font-medium">{t("translateModal.context")}</label>
               <button
                 type="button"
                 onClick={handlePickContext}
                 className="flex items-center gap-1 text-[11px] cursor-pointer"
                 style={{ color: "var(--accent)" }}
               >
-                <FileText className="w-3 h-3" /> {contextName || "Nạp file .txt"}
+                <FileText className="w-3 h-3" /> {contextName || t("translateModal.loadTxt")}
               </button>
             </div>
             <textarea
               rows={3}
               value={contextText}
               onChange={(e) => setContextText(e.target.value)}
-              placeholder="Ví dụ: A gọi B là tiền bối, giọng hài hước..."
+              placeholder={t("setup.contextPlaceholder")}
               className="w-full p-2 rounded-lg border outline-none selectable resize-none"
               style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
             />
@@ -200,14 +235,16 @@ export function TranslateModal({
             className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
             style={{ borderColor: "var(--border)" }}
           >
-            Hủy
+            {t("common.cancel")}
           </button>
           <button
             type="button"
+            disabled={sameLanguage}
             onClick={() => {
               onStart({
                 scope,
                 page_index: scope === "page" ? currentPageIndex : undefined,
+                target_language: targetLanguage,
                 context_text: contextText,
                 honorifics_mode: honorifics,
                 model,
@@ -215,10 +252,10 @@ export function TranslateModal({
               });
               onClose();
             }}
-            className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+            className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           >
-            Bắt đầu dịch
+            {t("translateModal.start")}
           </button>
         </div>
       </div>

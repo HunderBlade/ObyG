@@ -192,6 +192,17 @@ class TestTranslatorCore(unittest.TestCase):
             (Path("ch01_src.txt"), Path("ch01_vi.txt")),
         )
 
+        jp_to_en_prompt = build_translation_system_prompt(
+            honorifics_mode="keep", source_language="jp", target_language="en"
+        )
+        self.assertIn("English", jp_to_en_prompt)
+        self.assertIn("Tanaka-san", jp_to_en_prompt)
+
+        self.assertEqual(
+            derive_bilingual_export_paths(Path("ch01.txt"), "jp", target_language="en"),
+            (Path("ch01_jap.txt"), Path("ch01_en.txt")),
+        )
+
     def test_translate_chapter_injects_initial_context_tail(self) -> None:
         client = _FakeClient(
             lambda _kwargs, _call: SimpleNamespace(

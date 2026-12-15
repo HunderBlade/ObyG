@@ -38,6 +38,7 @@ _POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
         honorifics_mode=b.get("honorifics_mode"),
         model=b.get("model"),
         thinking=b.get("thinking"),
+        target_language=str(b["target_language"]) if b.get("target_language") is not None else None,
     ),
     "/api/translate/cancel": lambda st, _b: st.cancel_translation(),
     "/api/export/draft": lambda st, _b: st.save_draft_export(),

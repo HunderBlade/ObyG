@@ -25,11 +25,19 @@ Ngôn ngữ chữ gốc trên ảnh truyện (`jp`, `en`, `zh`, `ko`, `vi`, `aut
 _Avoid_: ocr language, source lang
 
 **Chiều đọc**:
-Thứ tự đọc khung truyện và **Dòng thoại** trên trang: `rtl` (Phải → Trái cho manga Nhật/Việt) hoặc `ltr` (Trái → Phải cho comic, manhwa, manhua).
+Thứ tự đọc khung truyện và **Dòng thoại** trên trang: `rtl` (Phải → Trái cho manga Nhật/Anh/Việt) hoặc `ltr` (Trái → Phải cho comic, manhwa, manhua).
 _Avoid_: reading flow, text direction
 
+**Ngôn ngữ đích**:
+Ngôn ngữ của bản dịch đầu ra (`vi` Tiếng Việt hoặc `en` Tiếng Anh), độc lập với **Ngôn ngữ giao diện**.
+_Avoid_: output lang, translation lang
+
+**Ngôn ngữ giao diện**:
+Ngôn ngữ hiển thị của toàn bộ giao diện ứng dụng và tài liệu hướng dẫn (`vi` hoặc `en`), chuyển đổi qua nút `VI / EN` trên thanh tiêu đề.
+_Avoid_: locale, i18n lang
+
 **Chính sách dịch**:
-Quy tắc quyết định khi nào hệ thống dịch và khi nào hiện cột bản Việt, dựa trên **Chế độ dịch**, **Ngôn ngữ nguồn**, chế độ OCR và nội dung đã OCR. Khi **Ngôn ngữ nguồn** là Tiếng Việt (`vi`, kể cả chế độ legacy `manga_vi`), hệ thống tắt việc dịch bất kể **Chế độ dịch**.
+Quy tắc quyết định khi nào hệ thống dịch và khi nào hiện cột bản dịch, dựa trên **Chế độ dịch**, **Ngôn ngữ nguồn**, **Ngôn ngữ đích**, chế độ OCR và nội dung đã OCR. Khi **Ngôn ngữ nguồn** trùng **Ngôn ngữ đích** (`vi → vi` hoặc `en → en`), hệ thống tắt việc dịch bất kể **Chế độ dịch**.
 _Avoid_: translation flag, NONE
 
 **Vùng khoanh**:

@@ -45,6 +45,7 @@ class KeyHealthResult:
     ok: bool
     error_kind: ApiErrorKind | None = None
     message_vi: str = ""
+    message_en: str = ""
 
 
 def _dedupe_keys(keys: Iterable[str]) -> list[str]:
@@ -85,6 +86,7 @@ def check_api_keys_health(
                 ok=False,
                 error_kind=classified.kind,
                 message_vi=classified.message_vi,
+                message_en=classified.message_en,
             )
 
     workers = max(1, min(int(max_workers), len(cleaned)))

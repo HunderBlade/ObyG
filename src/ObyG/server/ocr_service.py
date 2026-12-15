@@ -146,15 +146,29 @@ class OcrService:
                     if classified.kind in PER_KEY_FATAL_KINDS:
                         if key in active_keys:
                             active_keys.remove(key)
-                        s.log(
-                            f"⚠️ Re-OCR: loại API Key (...{key[-4:]}) ở vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} "
-                            f"do {classified.message_vi}"
-                        )
+                        err_msg = classified.message(s._config.ui_language)
+                        if s.is_en:
+                            s.log(
+                                f"⚠️ Re-OCR: removed API Key (...{key[-4:]}) on round {round_idx + 1}/{REOCR_MAX_ROUNDS} "
+                                f"due to {err_msg}"
+                            )
+                        else:
+                            s.log(
+                                f"⚠️ Re-OCR: loại API Key (...{key[-4:]}) ở vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} "
+                                f"do {err_msg}"
+                            )
                     else:
-                        s.log(
-                            f"⚠️ Re-OCR vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
-                            f"thất bại: {classified.message_vi}"
-                        )
+                        err_msg = classified.message(s._config.ui_language)
+                        if s.is_en:
+                            s.log(
+                                f"⚠️ Re-OCR round {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
+                                f"failed: {err_msg}"
+                            )
+                        else:
+                            s.log(
+                                f"⚠️ Re-OCR vòng {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
+                                f"thất bại: {err_msg}"
+                            )
                 finally:
                     if hasattr(client, "close"):
                         try:
@@ -235,7 +249,12 @@ class OcrService:
                 s._workspace.phase = WorkspacePhase.READY
             s.progress_ratio = 0.0
             s._job_meta = JobSnapshot(kind=JobKind.OCR_RUNNING, progress_ratio=0.0, total=len(files))
-            s.status_text = f"Đang khởi tạo {len(files)} trang..."
+            ui_lang = s._config.ui_language
+            s.status_text = (
+                f"Initializing {len(files)} pages..."
+                if ui_lang == "en"
+                else f"Đang khởi tạo {len(files)} trang..."
+            )
 
         s.publish("state", s.get_snapshot())
 
@@ -246,7 +265,13 @@ class OcrService:
 
         def _on_progress(snap: ProgressSnapshot) -> None:
             ratio = (snap.completed_total / snap.total) if snap.total > 0 else 1.0
-            status = format_progress_status(snap.completed_total, snap.total, snap.active_threads, snap.eta_sec)
+            status = format_progress_status(
+                snap.completed_total,
+                snap.total,
+                snap.active_threads,
+                snap.eta_sec,
+                ui_language=ui_lang,
+            )
             with s._lock:
                 if not _is_active_runner():
                     return
@@ -312,7 +337,11 @@ class OcrService:
                     completed=len(s.ocr_results),
                     total=len(s.image_files),
                 )
-                s.status_text = f"Hoàn tất OCR ({len(s.ocr_results)}/{len(s.image_files)} trang)"
+                s.status_text = (
+                    f"OCR complete ({len(s.ocr_results)}/{len(s.image_files)} pages)"
+                    if ui_lang == "en"
+                    else f"Hoàn tất OCR ({len(s.ocr_results)}/{len(s.image_files)} trang)"
+                )
                 has_jp_text = any(
                     str(it.get("text", "")).strip()
                     for items in s.ocr_results.values()
@@ -323,6 +352,7 @@ class OcrService:
                     s._config.prompt_mode,
                     has_jp_text,
                     source_language=s._config.source_language,
+                    target_language=s._config.target_language,
                 ).auto_after_ocr
                 s._workspace.finish_ocr(enter_edit=not should_auto_translate)
                 if not should_auto_translate and s.image_files:
@@ -347,8 +377,12 @@ class OcrService:
                     error_code="OCR_FATAL",
                     error_message=str(exc),
                 )
-                s.status_text = f"Dừng do lỗi: {exc}"
-            s.log(f"❌ Lỗi nghiêm trọng: {exc}")
+                s.status_text = (
+                    f"Stopped due to error: {exc}"
+                    if ui_lang == "en"
+                    else f"Dừng do lỗi: {exc}"
+                )
+            s.log(f"❌ Fatal error: {exc}" if ui_lang == "en" else f"❌ Lỗi nghiêm trọng: {exc}")
             s.publish("job_done", {"kind": "ocr_error", "error": str(exc), "snapshot": s.get_snapshot()})
 
         try:
@@ -370,6 +404,7 @@ class OcrService:
                 checkpoint_source_dir=str(root_dir),
                 checkpoint_chapter_name=preserved_chapter_name,
                 backup_checkpoint_file=backup_file,
+                ui_language=ui_lang,
             )
         except Exception:
             with s._lock:
@@ -393,7 +428,7 @@ class OcrService:
             changed = s._workspace.pause_ocr()
             if not changed:
                 return {"paused": True}
-            s.status_text = "Đang tạm dừng..."
+            s.status_text = "Pausing..." if s.is_en else "Đang tạm dừng..."
         if runner is not None:
             runner.pause()
         s.publish("state", s.get_snapshot())
@@ -410,7 +445,7 @@ class OcrService:
             if s._active_key_pool is not None:
                 s._active_key_pool.set_overrides(s._config.rpm_overrides)
                 s._active_key_pool.set_api_mode(s._config.api_mode)
-            s.status_text = "Đang tiếp tục OCR..."
+            s.status_text = "Resuming OCR..." if s.is_en else "Đang tiếp tục OCR..."
         if runner is not None:
             runner.resume(cfg)
         s.publish("state", s.get_snapshot())
@@ -427,7 +462,7 @@ class OcrService:
             s._active_key_pool = None
             s._workspace.finish_ocr(enter_edit=False)
             s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s.status_text = "Đã hủy tác vụ OCR"
+            s.status_text = "OCR cancelled" if s.is_en else "Đã hủy tác vụ OCR"
         if runner is not None:
             try:
                 runner.stop()

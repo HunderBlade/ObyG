@@ -4,6 +4,8 @@
 
 # ObyG
 
+**English** | [Tiếng Việt](README.vi.md)
+
 ![Release](https://img.shields.io/github/v/release/HunderBlade/ObyG?label=Release)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
@@ -11,83 +13,84 @@
 ![Google Gemini](https://img.shields.io/badge/Google-Gemini%20API-4285F4?logo=google&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-Ứng dụng desktop (Windows) hỗ trợ OCR và dịch hàng loạt trang truyện tranh bằng **Google Gemini**. Giao diện **React + TypeScript + Edge WebView2 (`pywebview`)** kết nối với local HTTP/SSE bridge, tối ưu cho quy trình biên tập truyện: nhận diện vùng chữ cục bộ bằng ONNX, xử lý đa luồng, tự lưu **Chương đã lưu** và chỉnh sửa song ngữ trực tiếp bên cạnh ảnh gốc.
+A Windows desktop app for batch comic/manga OCR and translation powered by **Google Gemini**. Built with a bilingual **English / Vietnamese** UI (**React + TypeScript + Edge WebView2 via `pywebview`**) over a local HTTP/SSE bridge — featuring local ONNX text-region detection, multi-threaded batching, automatic **Saved Chapters** checkpoints, and side-by-side bilingual editing.
 
 ---
 
-## Tính năng chính
+## Key Features
 
-- **OCR đa luồng (`1–16` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key theo **Nhà cung cấp API** (`Google AI Studio` / `Vertex AI Express`) và tự xoay vòng toàn bộ API key (kể cả tối đa 3 vòng thử lại khi **Re-OCR**).
-- **OCR đa ngôn ngữ & ONNX Complementary Fusion**:
-  - Cấu hình độc lập 3 trục: **Ngôn ngữ nguồn** (`jp`, `en`, `zh`, `ko`, `vi`, `auto`), **Chiều đọc** (`Phải → Trái` / `Trái → Phải`) và bật/tắt **Giữ SFX** (`[SFX]`).
-  - Nhận diện vùng chữ cục bộ kết hợp song song `RT-DETR-v2` + `YOLO11s` bằng WBF + agreement boost (ADR-0007, fallback OpenCV khi cần), gắn số thứ tự trực tiếp lên ảnh gửi Gemini và hỗ trợ Furigana (`漢字《かんじ》` hiển thị `<ruby>`).
-- **Dịch sang Tiếng Việt linh hoạt**:
-  - 2 **Chế độ dịch**: **Dịch sau** (vào Edit Mode sửa **Dòng thoại** rồi bấm **Dịch**) và **Dịch trước** (tự động dịch ngay sau khi OCR xong); tự tắt dịch khi **Ngôn ngữ nguồn** là Tiếng Việt (`vi`).
-  - Chọn **Model OCR** và **Model dịch** riêng (kèm mức Thinking), **Context dịch** (soạn trực tiếp hoặc nạp `.txt`), tùy chọn **Kính ngữ** (`jp`, `ko`), tự dịch riêng **Vùng khoanh** theo ngữ cảnh khi chương đã có bản dịch, mặc định chọn **Chỉ trang hiện tại** khi mở hộp thoại **Dịch** ở chương đã dịch, và **Hủy dịch** tức thì.
-- **Edit Mode 2 chiều kèm ảnh gốc**:
-  - Hiển thị khung `box_2d` đồng bộ hai chiều với **Dòng thoại**, hỗ trợ **Nhóm chọn** nhiều dòng để di chuyển/xóa hàng loạt, **xóa box trực tiếp trên ảnh** (`✕`), và tắt gạch chân kiểm tra chính tả khi biên tập.
-  - Zoom/pan mượt, **Re-OCR** toàn trang hoặc nhiều **Vùng khoanh** cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, 3 chế độ xem (`Đổi Gốc/VI` / `3 cột` / `So le`), chỉnh cỡ chữ (`10–32px`).
-- **Chương đã lưu, Xuất file & Bảo mật**:
-  - Tự lưu **Chương đã lưu** sau mỗi trang (lưu trong app hoặc ngay thư mục ảnh OCR kèm bản sao dự phòng trong app), hỗ trợ mở lại từ danh sách (có xác nhận 2 bước khi xóa) hoặc từ file `.txt` đã xuất, chạy chế độ chỉ văn bản và gắn lại thư mục ảnh.
-  - Tự chọn các file cần xuất qua 3 checkbox độc lập (**File gốc**, **File bản dịch `_vi.txt`**, **File so le `_bilingual.txt`**) với ký hiệu tùy biến; chương chưa dịch xuất đồng bộ `<tên>_<ngôn_ngữ>.txt`; tùy chọn **Mở thư mục chứa file sau khi đóng Edit Mode**.
-  - API key lưu trên máy được mã hóa bằng **Windows DPAPI** (fallback `PBKDF2-HMAC` ngoài Windows).
-
----
-
-## Tải về (Windows)
-
-- Tải bộ cài mới nhất (`ObyG-Setup.exe`) tại **[GitHub Releases](https://github.com/HunderBlade/ObyG/releases/latest)**.
-- Ứng dụng hỗ trợ kiểm tra và cập nhật trực tiếp bên trong giao diện.
+- **Bilingual UI (`VI / EN`)**: Switch the entire app interface between English and Vietnamese with the `VI / EN` button in the header bar (persisted in `config.json`).
+- **Multi-Threaded OCR (`1–16` threads) & Multi-Key Pool**: Process up to `200` images per batch (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`) in exact `1 → N` page order, check API key health per **API Provider** (`Google AI Studio` / `Vertex AI Express`), and rotate through all configured keys automatically (including 3-round retry on **Re-OCR**).
+- **Multilingual OCR & ONNX Complementary Fusion**:
+  - Three independent axes: **Source Language** (`jp`, `en`, `zh`, `ko`, `vi`, `auto`), **Reading Direction** (`Right → Left` default for Japanese/English/Vietnamese manga, `Left → Right` for Manhua/Manhwa/Other), and **Keep SFX** (`[SFX]`).
+  - Parallel `RT-DETR-v2` + `YOLO11s` local detection merged via WBF + agreement boost (ADR-0007, OpenCV fallback), Set-of-Mark box numbering, and Japanese Furigana (`漢字《かんじ》` rendered as `<ruby>`).
+- **Flexible Translation (to Vietnamese or English)**:
+  - Choose **Target Language** (`vi` Vietnamese / `en` English) in Setup or the **Translate** modal; translation automatically disables when **Source Language** matches **Target Language**.
+  - Two **Translation Modes**: **Translate After** (edit lines in Edit Mode first) and **Translate Before** (auto-translate right after OCR).
+  - Dedicated **Translation Model** & Thinking level, custom **Context** (inline or `.txt`), JP/KO **Honorifics** toggle, automatic context-aware translation for **Crop Regions**, default **Current Page** scope when re-translating, and instant cancellation.
+- **Side-by-Side Edit Mode**:
+  - Bidirectional `box_2d` selection between image and rows, multi-row **Selection Group** move/delete, one-click box deletion (`✕`), spellcheck underlines disabled in editor cells, smooth zoom/pan, full-page or multi-region **Re-OCR**, Undo/Redo, drag-and-drop reorder, split/merge lines, 3 view modes (`Switch Src/Tgt`, `3 Columns`, `Interleaved`), and `10–32px` font sizing.
+- **Saved Chapters, Selective Export & Security**:
+  - Automatic per-page checkpoints (stored in app data or in the OCR folder with an app backup), reopen from **Saved Chapters** (two-step delete confirmation) or exported `.txt` files, including text-only mode and folder re-attachment.
+  - Independent export checkboxes (**Source**, **Translation `_vi.txt` / `_en.txt`**, **Interleaved `_bilingual.txt`**) with customizable typesetting prefixes, unified `<name>_<lang>.txt` naming for untranslated chapters, and optional **Open output folder on Close**.
+  - API keys stored on disk are encrypted with **Windows DPAPI** (`PBKDF2-HMAC` fallback off Windows).
 
 ---
 
-## Cài đặt & Chạy từ mã nguồn
+## Download (Windows)
 
-### Yêu cầu
+- Download the latest installer (`ObyG-Setup.exe`) from **[GitHub Releases](https://github.com/HunderBlade/ObyG/releases/latest)**.
+- In-app update checking and installation are built in.
+
+---
+
+## Running from Source
+
+### Requirements
 - **Python `>= 3.11`** + **[`uv`](https://docs.astral.sh/uv/)**
-- **Node.js `>= 20`** + `npm` (để build giao diện `desktop/`)
-- Windows 10/11 (có sẵn Edge WebView2 Runtime)
+- **Node.js `>= 20`** + `npm` (for building `desktop/`)
+- Windows 10/11 (Edge WebView2 Runtime included)
 
-### Chạy phát triển
+### Development Setup
 
 ```powershell
-# 1. Cài đặt Python dependencies
+# 1. Install Python dependencies
 uv sync
 
-# 2. Build giao diện desktop (React -> desktop/dist)
+# 2. Build desktop UI (React -> desktop/dist)
 cd desktop
 npm install
 npm run build
 cd ..
 
-# 3. Chạy ứng dụng
+# 3. Launch the app
 uv run ObyG
 ```
 
-> **Nơi lưu dữ liệu & API key:** Bản cài đặt lưu tại `%LOCALAPPDATA%\ObyG\ObyG_Data\`. Bản chạy từ mã nguồn lưu tại `ObyG_Data/` (đã nằm trong `.gitignore`). API key được mã hóa bằng Windows DPAPI trước khi ghi ra `config.json`.
+> **Data & API key storage:** Installed builds store data in `%LOCALAPPDATA%\ObyG\ObyG_Data\`; source runs use `ObyG_Data/` (gitignored). API keys are encrypted via Windows DPAPI before writing `config.json`.
 
 ---
 
-## Phím tắt hay dùng (Edit Mode)
+## Edit Mode Shortcuts
 
-| Phím tắt / Thao tác | Chức năng |
+| Shortcut / Action | Description |
 | :--- | :--- |
-| `↑` / `↓` | Di chuyển giữa các **Dòng thoại** |
-| `Enter` | Tách phần sau con trỏ thành dòng mới bên dưới |
-| `Backspace` (ở đầu dòng) | Gộp với dòng phía trên |
-| `Ctrl+Delete` / `Ctrl+Backspace` | Xóa dòng hoặc **Nhóm chọn** đang chọn |
-| `Esc` | Thu gọn **Nhóm chọn** về 1 dòng |
-| `Ctrl+↑` / `Ctrl+↓` hoặc kéo-thả cột `No.` | Đổi thứ tự dòng / nhóm chọn |
-| `Ctrl+Z` / `Ctrl+Y` (hoặc `Ctrl+Shift+Z`) | Hoàn tác / Làm lại |
-| `Ctrl+T` | Đổi hiển thị Gốc / VI (chế độ `Đổi Gốc/VI`) |
-| `←` / `→` (ngoài ô nhập) | Chuyển trang trước / sau |
-| `Ctrl+G` | Mở lưới chọn trang nhanh |
-| `Ctrl+S` / `Ctrl+Shift+S` | **Lưu** (xuất nhanh `.txt`) / **Xuất ra...** (chọn nơi lưu mới, ở lại Edit Mode) |
-| Lăn chuột / Kéo ảnh | Zoom quanh con trỏ / Di chuyển ảnh |
+| `↑` / `↓` | Move between dialogue lines |
+| `Enter` | Split line at cursor into a new row below |
+| `Backspace` (at start) | Merge with the previous row |
+| `Ctrl+Delete` / `Ctrl+Backspace` | Delete selected row or **Selection Group** |
+| `Esc` | Collapse multi-row selection to 1 row |
+| `Ctrl+↑` / `Ctrl+↓` or drag `No.` | Reorder row / selection group |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo |
+| `Ctrl+T` | Toggle Source / Translation in `Switch` view |
+| `←` / `→` (outside inputs) | Previous / Next page |
+| `Ctrl+G` | Open quick page picker |
+| `Ctrl+S` / `Ctrl+Shift+S` | **Save** (quick export `.txt`) / **Export As...** (pick new path, stay in Edit Mode) |
+| Mouse wheel / Drag image | Zoom around cursor / Pan image |
 
 ---
 
-## Kiểm thử & Đóng gói
+## Testing & Packaging
 
 ```powershell
 # Python unit tests & lint
@@ -101,40 +104,40 @@ npm test
 npm run build
 cd ..
 
-# Đóng gói PyInstaller (--onedir) -> dist/ObyG/
+# PyInstaller bundle (--onedir) -> dist/ObyG/
 uv sync --extra build
 uv run pyinstaller packaging/ObyG.spec --clean --noconfirm
 
-# Tạo bộ cài Windows -> dist/ObyG-Setup.exe (cần Inno Setup 6)
+# Windows installer -> dist/ObyG-Setup.exe (requires Inno Setup 6)
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\ObyG.iss
 ```
 
 ---
 
-## Cấu trúc dự án
+## Project Structure
 
 ```text
 ObyG/
-├── desktop/                # Frontend React 19 + TypeScript + Tailwind v4 + Vitest
+├── desktop/                # React 19 + TypeScript + Tailwind v4 + Vitest frontend
 │   └── src/
 │       ├── api/            # REST/SSE client & TypeScript types
 │       ├── features/       # layout/, setup/, editor/, modals/
 │       ├── hooks/          # useEditSession, useDesktopBridge, useWorkspaceStream, useGlobalShortcuts
-│       └── lib/            # rowOps, ruby, sound
+│       └── lib/            # i18n, rowOps, ruby, sound
 ├── src/ObyG/
 │   ├── __main__.py         # Entrypoint -> ObyG.desktop:main
-│   ├── desktop.py          # Cửa sổ pywebview Edge WebView2 + JsBridge
-│   ├── build_info.py       # Phiên bản & build SHA
+│   ├── desktop.py          # pywebview Edge WebView2 window + JsBridge
+│   ├── build_info.py       # Version & build SHA
 │   ├── ocr/                # onnx_detector, local_ocr_pipeline, page_ocr, prompts, layout, furigana, batch_runner
-│   ├── translation/        # Translator & translation policy
+│   ├── translation/        # Translator & translation policy (VI / EN)
 │   ├── editor/             # EditorState, ChapterDocument, export, txt_import
 │   ├── workspace/          # WorkspaceMachine, config, CheckpointStore
 │   ├── infra/              # Gemini client, key pool, rate limiter, error log, image utils, updater
 │   └── server/             # Local HTTP/SSE bridge + ServerAppState facade & 5 services
 ├── packaging/
-│   ├── ObyG.spec           # Cấu hình PyInstaller (--onedir, nhúng desktop/dist)
-│   └── ObyG.iss            # Script Inno Setup 6 tạo ObyG-Setup.exe
-├── docs/                   # Tài liệu kiến trúc, flows & ADR
-├── GLOSSARY.md             # Thuật ngữ miền
-└── tests/                  # Bộ kiểm thử Python (pytest)
+│   ├── ObyG.spec           # PyInstaller spec (--onedir, embeds desktop/dist)
+│   └── ObyG.iss            # Inno Setup 6 script for ObyG-Setup.exe
+├── docs/                   # Architecture, flows & ADRs
+├── GLOSSARY.md             # Domain glossary
+└── tests/                  # Python test suite (pytest)
 ```
