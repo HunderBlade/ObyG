@@ -233,6 +233,17 @@ class ConfigPatchTests(unittest.TestCase):
             self.assertEqual(legacy_loaded.api_key, primary)
             self.assertEqual(legacy_loaded.ocr_api_keys, (secondary,))
 
+    def test_enc1_fallback_round_trip(self) -> None:
+        from unittest.mock import patch
+        from ObyG.workspace.config import _decrypt_secret, _encrypt_secret
+
+        secret = "AIzaSyFallbackSecret1234567890"
+        with patch("ObyG.workspace.config._dpapi_protect", return_value=None):
+            token = _encrypt_secret(secret)
+        self.assertTrue(token.startswith("enc1:"))
+        self.assertNotIn(secret, token)
+        self.assertEqual(_decrypt_secret(token), secret)
+
 
 if __name__ == "__main__":
     unittest.main()

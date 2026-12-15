@@ -638,23 +638,12 @@ def resolve_request_delay_sec(api_mode: str, override: Any = None) -> float:
     return default_request_delay_for_api_mode(api_mode)
 
 
-def _secret_fallback_key_bytes() -> bytes:
+def _xor_keystream(payload: bytes, salt: bytes) -> bytes:
+    if not payload:
+        return b""
     seed = f"{os.name}:{sys.platform}:{os.environ.get('USER', os.environ.get('USERNAME', 'obyg'))}"
-    return hashlib.sha256(seed.encode("utf-8")).digest()
-
-
-def _xor_keystream(payload: bytes, salt: bytes, root_key: bytes) -> bytes:
-    out = bytearray(len(payload))
-    counter = 0
-    offset = 0
-    while offset < len(payload):
-        block = hashlib.sha256(root_key + salt + counter.to_bytes(4, "big")).digest()
-        take = min(len(block), len(payload) - offset)
-        for i in range(take):
-            out[offset + i] = payload[offset + i] ^ block[i]
-        offset += take
-        counter += 1
-    return bytes(out)
+    mask = hashlib.pbkdf2_hmac("sha256", seed.encode("utf-8"), salt, 100_000, dklen=len(payload))
+    return bytes(a ^ b for a, b in zip(payload, mask))
 
 
 def _dpapi_protect(raw: bytes) -> bytes | None:
@@ -714,7 +703,7 @@ def _encrypt_secret(secret: str) -> str:
     if protected is not None:
         return "dpapi:" + base64.b64encode(protected).decode("ascii")
     salt = os.urandom(16)
-    masked = _xor_keystream(raw, salt, _secret_fallback_key_bytes())
+    masked = _xor_keystream(raw, salt)
     return "enc1:" + base64.b64encode(salt + masked).decode("ascii")
 
 
@@ -738,7 +727,7 @@ def _decrypt_secret(stored: str) -> str:
             if len(blob) < 16:
                 return ""
             salt, masked = blob[:16], blob[16:]
-            plain = _xor_keystream(masked, salt, _secret_fallback_key_bytes())
+            plain = _xor_keystream(masked, salt)
             return plain.decode("utf-8").strip()
         except Exception:
             return ""
