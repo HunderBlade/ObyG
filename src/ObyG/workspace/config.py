@@ -229,10 +229,14 @@ class AppConfig:
     editor_text_size: str = DEFAULT_EDITOR_TEXT_SIZE
     editor_font_px: int = DEFAULT_EDITOR_FONT_PX
     bilingual_export_mode: str = DEFAULT_BILINGUAL_EXPORT_MODE
+    export_include_source: bool = True
+    export_include_vi: bool = True
+    export_include_bilingual: bool = True
     export_jp_prefix: str = DEFAULT_EXPORT_JP_PREFIX
     export_vi_prefix: str = DEFAULT_EXPORT_VI_PREFIX
     export_pair_separator: str = DEFAULT_EXPORT_PAIR_SEPARATOR
     export_include_line_numbers: bool = False
+    open_folder_on_close: bool = False
     check_update: bool = True
     checkpoint_storage_mode: str = DEFAULT_CHECKPOINT_STORAGE_MODE
 
@@ -474,6 +478,16 @@ def normalize_translation_view_mode(value: Any) -> str:
 def normalize_bilingual_export_mode(value: Any) -> str:
     """Return a valid bilingual export mode ('separate', 'interleaved', 'all')."""
     return _normalize_choice(value, EXPORT_BILINGUAL_MODES, DEFAULT_BILINGUAL_EXPORT_MODE)
+
+
+def derive_export_flags_from_bilingual_mode(mode: str) -> tuple[bool, bool, bool]:
+    """Return (include_source, include_vi, include_bilingual) for a legacy bilingual_export_mode."""
+    norm = normalize_bilingual_export_mode(mode)
+    if norm == EXPORT_BILINGUAL_SEPARATE:
+        return (True, True, False)
+    if norm == EXPORT_BILINGUAL_INTERLEAVED:
+        return (False, False, True)
+    return (True, True, True)
 
 
 def normalize_translation_mode(value: Any) -> str:
@@ -782,6 +796,13 @@ def load_config(
             if "reading_direction" in data
             else default_dir
         )
+    bilingual_mode = normalize_bilingual_export_mode(data.get("bilingual_export_mode"))
+    def_src, def_vi, def_bi = derive_export_flags_from_bilingual_mode(bilingual_mode)
+    exp_src = data.get("export_include_source") if isinstance(data.get("export_include_source"), bool) else def_src
+    exp_vi = data.get("export_include_vi") if isinstance(data.get("export_include_vi"), bool) else def_vi
+    exp_bi = data.get("export_include_bilingual") if isinstance(data.get("export_include_bilingual"), bool) else def_bi
+    if not (exp_src or exp_vi or exp_bi):
+        exp_src, exp_vi, exp_bi = True, True, True
     return AppConfig(
         api_key=api_key,
         thinking_level=thinking_level,
@@ -818,11 +839,15 @@ def load_config(
             data.get("editor_font_px"),
             fallback_text_size=legacy_size,
         ),
-        bilingual_export_mode=normalize_bilingual_export_mode(data.get("bilingual_export_mode")),
+        bilingual_export_mode=bilingual_mode,
+        export_include_source=exp_src,
+        export_include_vi=exp_vi,
+        export_include_bilingual=exp_bi,
         export_jp_prefix=data.get("export_jp_prefix") if isinstance(data.get("export_jp_prefix"), str) else DEFAULT_EXPORT_JP_PREFIX,
         export_vi_prefix=data.get("export_vi_prefix") if isinstance(data.get("export_vi_prefix"), str) else DEFAULT_EXPORT_VI_PREFIX,
         export_pair_separator=data.get("export_pair_separator") if isinstance(data.get("export_pair_separator"), str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         export_include_line_numbers=data.get("export_include_line_numbers") is True,
+        open_folder_on_close=data.get("open_folder_on_close") is True,
         check_update=data.get("check_update") is not False,
         checkpoint_storage_mode=normalize_checkpoint_storage_mode(data.get("checkpoint_storage_mode")),
     )
@@ -868,10 +893,14 @@ _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "editor_text_size": lambda v, c: normalize_editor_text_size(v),
     "editor_font_px": lambda v, c: normalize_editor_font_px(v),
     "bilingual_export_mode": lambda v, c: normalize_bilingual_export_mode(v),
+    "export_include_source": lambda v, c: bool(v),
+    "export_include_vi": lambda v, c: bool(v),
+    "export_include_bilingual": lambda v, c: bool(v),
     "export_jp_prefix": lambda v, c: _keep_text(v, c.export_jp_prefix),
     "export_vi_prefix": lambda v, c: _keep_text(v, c.export_vi_prefix),
     "export_pair_separator": lambda v, c: _keep_text(v, c.export_pair_separator),
     "export_include_line_numbers": lambda v, c: bool(v),
+    "open_folder_on_close": lambda v, c: bool(v),
     "check_update": lambda v, c: bool(v),
     "checkpoint_storage_mode": lambda v, c: normalize_checkpoint_storage_mode(v),
 }
@@ -927,6 +956,20 @@ def apply_config_patch(config: AppConfig, patch: dict[str, Any]) -> AppConfig:
             eff_primary = deduped[0] if deduped else ""
         changes["api_key"] = eff_primary
         changes["ocr_api_keys"] = normalize_ocr_api_keys(source_keys, eff_primary)
+
+    if "bilingual_export_mode" in changes and not any(
+        k in normalized for k in ("export_include_source", "export_include_vi", "export_include_bilingual")
+    ):
+        d_src, d_vi, d_bi = derive_export_flags_from_bilingual_mode(changes["bilingual_export_mode"])
+        changes["export_include_source"] = d_src
+        changes["export_include_vi"] = d_vi
+        changes["export_include_bilingual"] = d_bi
+    elif any(k in changes for k in ("export_include_source", "export_include_vi", "export_include_bilingual")):
+        eff_src = changes.get("export_include_source", config.export_include_source)
+        eff_vi = changes.get("export_include_vi", config.export_include_vi)
+        eff_bi = changes.get("export_include_bilingual", config.export_include_bilingual)
+        if not (eff_src or eff_vi or eff_bi):
+            changes["export_include_source"] = True
 
     return replace(config, **changes)
 
@@ -992,10 +1035,14 @@ def save_config(
         "editor_text_size": normalize_editor_text_size(config.editor_text_size),
         "editor_font_px": normalize_editor_font_px(config.editor_font_px),
         "bilingual_export_mode": normalize_bilingual_export_mode(config.bilingual_export_mode),
+        "export_include_source": bool(config.export_include_source),
+        "export_include_vi": bool(config.export_include_vi),
+        "export_include_bilingual": bool(config.export_include_bilingual),
         "export_jp_prefix": config.export_jp_prefix if isinstance(config.export_jp_prefix, str) else DEFAULT_EXPORT_JP_PREFIX,
         "export_vi_prefix": config.export_vi_prefix if isinstance(config.export_vi_prefix, str) else DEFAULT_EXPORT_VI_PREFIX,
         "export_pair_separator": config.export_pair_separator if isinstance(config.export_pair_separator, str) else DEFAULT_EXPORT_PAIR_SEPARATOR,
         "export_include_line_numbers": bool(config.export_include_line_numbers),
+        "open_folder_on_close": bool(config.open_folder_on_close),
         "check_update": bool(config.check_update),
         "checkpoint_storage_mode": normalize_checkpoint_storage_mode(config.checkpoint_storage_mode),
     }

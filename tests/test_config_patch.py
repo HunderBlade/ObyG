@@ -50,10 +50,14 @@ SAMPLE_VALUES = {
     "editor_text_size": "large",
     "editor_font_px": 20,
     "bilingual_export_mode": "interleaved",
+    "export_include_source": False,
+    "export_include_vi": False,
+    "export_include_bilingual": False,
     "export_jp_prefix": "JP: ",
     "export_vi_prefix": "VI: ",
     "export_pair_separator": "---",
     "export_include_line_numbers": True,
+    "open_folder_on_close": True,
     "check_update": False,
     "checkpoint_storage_mode": "ocr_folder",
 }
@@ -243,6 +247,40 @@ class ConfigPatchTests(unittest.TestCase):
         self.assertTrue(token.startswith("enc1:"))
         self.assertNotIn(secret, token)
         self.assertEqual(_decrypt_secret(token), secret)
+
+    def test_export_flags_legacy_migration_and_at_least_one_guard(self) -> None:
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "legacy_sep.json"
+            cfg_path.write_text(json.dumps({"bilingual_export_mode": "separate"}), encoding="utf-8")
+            sep = load_config(cfg_path)
+            self.assertEqual((sep.export_include_source, sep.export_include_vi, sep.export_include_bilingual), (True, True, False))
+
+            cfg_int = Path(tmp) / "legacy_int.json"
+            cfg_int.write_text(json.dumps({"bilingual_export_mode": "interleaved"}), encoding="utf-8")
+            inter = load_config(cfg_int)
+            self.assertEqual((inter.export_include_source, inter.export_include_vi, inter.export_include_bilingual), (False, False, True))
+
+            cfg_zero = Path(tmp) / "zero.json"
+            cfg_zero.write_text(
+                json.dumps({
+                    "export_include_source": False,
+                    "export_include_vi": False,
+                    "export_include_bilingual": False,
+                }),
+                encoding="utf-8",
+            )
+            zero_loaded = load_config(cfg_zero)
+            self.assertEqual((zero_loaded.export_include_source, zero_loaded.export_include_vi, zero_loaded.export_include_bilingual), (True, True, True))
+
+        patched = apply_config_patch(
+            AppConfig(),
+            {"export_include_source": False, "export_include_vi": False, "export_include_bilingual": False},
+        )
+        self.assertTrue(patched.export_include_source or patched.export_include_vi or patched.export_include_bilingual)
 
 
 if __name__ == "__main__":

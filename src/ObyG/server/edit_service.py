@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,13 +30,26 @@ from ObyG.workspace.checkpoints import (
 )
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
-    normalize_bilingual_export_mode,
     write_text_atomic,
 )
 from ObyG.workspace.state import JobKind, JobSnapshot
 
 if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
+
+
+def open_folder_in_file_manager(folder: Path) -> bool:
+    """Open *folder* in the OS file manager without blocking."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return True
+    except OSError:
+        return False
 
 
 class EditService:
@@ -71,11 +87,18 @@ class EditService:
 
     def exit_edit_mode(self) -> dict[str, Any]:
         s = self._state
+        export_dir: Path | None = None
         with s._lock:
+            if s._config.open_folder_on_close:
+                target = Path(s.saved_export_paths[0]) if s.saved_export_paths else s.saved_output_path
+                if target is not None and target.parent.is_dir():
+                    export_dir = target.parent
             s._workspace.exit_edit()
             s.saved_output_path = None
             s.saved_export_paths.clear()
         self.persist_checkpoint()
+        if export_dir is not None:
+            open_folder_in_file_manager(export_dir)
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
@@ -212,7 +235,11 @@ class EditService:
             files = list(s.image_files)
             export_furi = bool(s._config.export_furigana)
             source_lang = s._config.source_language
-            bilingual_mode = normalize_bilingual_export_mode(s._config.bilingual_export_mode)
+            include_source = bool(s._config.export_include_source)
+            include_vi = bool(s._config.export_include_vi)
+            include_bilingual = bool(s._config.export_include_bilingual)
+            if not (include_source or include_vi or include_bilingual):
+                include_source = include_vi = include_bilingual = True
             jp_prefix = s._config.export_jp_prefix
             vi_prefix = s._config.export_vi_prefix
             pair_sep = s._config.export_pair_separator
@@ -227,15 +254,17 @@ class EditService:
             }
         has_trans = has_any_translation(results)
         jp_text = format_chapter_export_text(files, results, field="text")
+        src_path, vi_path = derive_bilingual_export_paths(dest, source_language=source_lang)
         written: list[str] = []
         if has_trans:
-            if bilingual_mode in ("separate", "all"):
-                jp_path, vi_path = derive_bilingual_export_paths(dest, source_language=source_lang)
+            if include_source:
+                write_text_atomic(src_path, jp_text)
+                written.append(str(src_path))
+            if include_vi:
                 vi_text = format_chapter_export_text(files, results, field="vi_text")
-                write_text_atomic(jp_path, jp_text)
                 write_text_atomic(vi_path, vi_text)
-                written.extend([str(jp_path), str(vi_path)])
-            if bilingual_mode in ("interleaved", "all"):
+                written.append(str(vi_path))
+            if include_bilingual:
                 bi_path = derive_interleaved_export_path(dest)
                 bi_text = format_chapter_interleaved_export_text(
                     files,
@@ -248,8 +277,8 @@ class EditService:
                 write_text_atomic(bi_path, bi_text)
                 written.append(str(bi_path))
         else:
-            write_text_atomic(dest, jp_text)
-            written = [str(dest)]
+            write_text_atomic(src_path, jp_text)
+            written = [str(src_path)]
         with s._lock:
             s.saved_output_path = Path(written[0])
             s.saved_export_paths = list(written)

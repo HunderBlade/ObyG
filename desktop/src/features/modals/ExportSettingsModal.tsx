@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { FileOutput, X } from "lucide-react";
-import type { AppConfig, BilingualExportMode, BilingualLineItem } from "../../api/types";
+import type { AppConfig, BilingualLineItem } from "../../api/types";
 
 interface Props {
   config: AppConfig;
@@ -10,23 +10,38 @@ interface Props {
   onSave: (patch: Partial<AppConfig>) => Promise<void>;
 }
 
-const MODE_OPTIONS: { value: BilingualExportMode; label: string; desc: string }[] = [
-  {
-    value: "all",
-    label: "Cả 3 file",
-    desc: "_jap.txt + _vi.txt + _bilingual.txt (so le)",
-  },
-  {
-    value: "interleaved",
-    label: "Chỉ file so le",
-    desc: "Chỉ xuất _bilingual.txt",
-  },
-  {
-    value: "separate",
-    label: "2 file tách",
-    desc: "Chỉ _jap.txt + _vi.txt như cũ",
-  },
-];
+const SOURCE_SUFFIX_BY_LANG: Record<string, string> = {
+  jp: "_jap",
+  en: "_en",
+  zh: "_zh",
+  ko: "_ko",
+  vi: "_vi",
+  auto: "_src",
+};
+
+function resolveInitialExportFlags(config: AppConfig): {
+  source: boolean;
+  vi: boolean;
+  bilingual: boolean;
+} {
+  const hasExplicit =
+    typeof config.export_include_source === "boolean" ||
+    typeof config.export_include_vi === "boolean" ||
+    typeof config.export_include_bilingual === "boolean";
+  if (hasExplicit) {
+    const source = config.export_include_source ?? true;
+    const vi = config.export_include_vi ?? true;
+    const bilingual = config.export_include_bilingual ?? true;
+    if (source || vi || bilingual) {
+      return { source, vi, bilingual };
+    }
+    return { source: true, vi: true, bilingual: true };
+  }
+  const mode = config.bilingual_export_mode || "all";
+  if (mode === "separate") return { source: true, vi: true, bilingual: false };
+  if (mode === "interleaved") return { source: false, vi: false, bilingual: true };
+  return { source: true, vi: true, bilingual: true };
+}
 
 const FALLBACK_SAMPLE: BilingualLineItem[] = [
   {
@@ -45,7 +60,11 @@ export function ExportSettingsModal({
   onClose,
   onSave,
 }: Props) {
-  const [mode, setMode] = useState<BilingualExportMode>(config.bilingual_export_mode || "all");
+  const initialFlags = resolveInitialExportFlags(config);
+  const sourceSuffix = SOURCE_SUFFIX_BY_LANG[config.source_language || "jp"] || "_jap";
+  const [includeSource, setIncludeSource] = useState<boolean>(initialFlags.source);
+  const [includeVi, setIncludeVi] = useState<boolean>(initialFlags.vi);
+  const [includeBilingual, setIncludeBilingual] = useState<boolean>(initialFlags.bilingual);
   const [jpPrefix, setJpPrefix] = useState<string>(config.export_jp_prefix ?? "// ");
   const [viPrefix, setViPrefix] = useState<string>(config.export_vi_prefix ?? "");
   const [pairSep, setPairSep] = useState<string>(config.export_pair_separator ?? "blank");
@@ -55,7 +74,11 @@ export function ExportSettingsModal({
   const [exportFurigana, setExportFurigana] = useState<boolean>(
     Boolean(config.export_furigana)
   );
+  const [openFolderOnClose, setOpenFolderOnClose] = useState<boolean>(
+    Boolean(config.open_folder_on_close)
+  );
   const [saving, setSaving] = useState(false);
+  const noneSelected = !includeSource && !includeVi && !includeBilingual;
 
   const previewText = useMemo(() => {
     const source = sampleItems.some((it) => it.text?.trim() || it.vi_text?.trim())
@@ -85,15 +108,19 @@ export function ExportSettingsModal({
   }, [sampleItems, currentPageName, jpPrefix, viPrefix, pairSep, includeNumbers, exportFurigana]);
 
   const handleSave = async () => {
+    if (noneSelected) return;
     setSaving(true);
     try {
       await onSave({
-        bilingual_export_mode: mode,
+        export_include_source: includeSource,
+        export_include_vi: includeVi,
+        export_include_bilingual: includeBilingual,
         export_jp_prefix: jpPrefix,
         export_vi_prefix: viPrefix,
         export_pair_separator: pairSep,
         export_include_line_numbers: includeNumbers,
         export_furigana: exportFurigana,
+        open_folder_on_close: openFolderOnClose,
       });
       onClose();
     } finally {
@@ -122,29 +149,62 @@ export function ExportSettingsModal({
 
         <div className="p-4 space-y-3.5 overflow-y-auto text-xs">
           <div>
-            <label className="block font-medium mb-1.5">Kiểu xuất khi chương có bản dịch</label>
+            <label className="block font-medium mb-1.5">Các file sẽ xuất khi chương có bản dịch</label>
             <div className="grid grid-cols-3 gap-2">
-              {MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setMode(opt.value)}
-                  className="p-2 rounded-lg border text-left cursor-pointer"
+              {[
+                {
+                  checked: includeSource,
+                  onChange: setIncludeSource,
+                  label: "File gốc",
+                  desc: `${sourceSuffix}.txt`,
+                },
+                {
+                  checked: includeVi,
+                  onChange: setIncludeVi,
+                  label: "File bản dịch",
+                  desc: "_vi.txt",
+                },
+                {
+                  checked: includeBilingual,
+                  onChange: setIncludeBilingual,
+                  label: "File so le",
+                  desc: "_bilingual.txt",
+                },
+              ].map((opt) => (
+                <label
+                  key={opt.desc}
+                  className="p-2 rounded-lg border flex items-start gap-2 cursor-pointer select-none"
                   style={{
-                    borderColor: mode === opt.value ? "var(--accent)" : "var(--border)",
-                    background: mode === opt.value ? "var(--row-selected)" : "var(--bg-input)",
+                    borderColor: opt.checked ? "var(--accent)" : "var(--border)",
+                    background: opt.checked ? "var(--row-selected)" : "var(--bg-input)",
                   }}
                 >
-                  <div className="font-semibold">{opt.label}</div>
-                  <div className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                    {opt.desc}
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={opt.checked}
+                    onChange={(e) => opt.onChange(e.target.checked)}
+                  />
+                  <div>
+                    <div className="font-semibold">{opt.label}</div>
+                    <div className="text-[10px] mt-0.5 font-mono" style={{ color: "var(--text-muted)" }}>
+                      {opt.desc}
+                    </div>
                   </div>
-                </button>
+                </label>
               ))}
+            </div>
+            {noneSelected && (
+              <div className="text-[11px] mt-1.5" style={{ color: "var(--danger)" }}>
+                Chọn ít nhất 1 file để xuất.
+              </div>
+            )}
+            <div className="text-[11px] mt-1.5" style={{ color: "var(--text-muted)" }}>
+              Chương chưa dịch sẽ xuất 1 file gốc (<span className="font-mono">&lt;tên&gt;{sourceSuffix}.txt</span>). Chương đã lưu trong app luôn giữ đầy đủ cả bản gốc và bản dịch để mở lại.
             </div>
           </div>
 
-          <div className={mode === "separate" ? "opacity-50 space-y-3" : "space-y-3"}>
+          <div className={!includeBilingual ? "opacity-50 space-y-3" : "space-y-3"}>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -276,6 +336,24 @@ export function ExportSettingsModal({
             </div>
           </label>
 
+          <label
+            className="flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer select-none"
+            style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+          >
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={openFolderOnClose}
+              onChange={(e) => setOpenFolderOnClose(e.target.checked)}
+            />
+            <div>
+              <div className="font-medium">Mở thư mục chứa file sau khi đóng Edit Mode</div>
+              <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                Tự mở thư mục chứa file .txt vừa xuất khi bạn bấm Đóng (không mở nếu chưa xuất file .txt).
+              </div>
+            </div>
+          </label>
+
           <div>
             <div className="font-medium mb-1" style={{ color: "var(--text-muted)" }}>
               Xem trước file so le (_bilingual.txt)
@@ -307,7 +385,7 @@ export function ExportSettingsModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || noneSelected}
             onClick={handleSave}
             className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}

@@ -76,10 +76,14 @@ export interface AppConfig {
   editor_font_px: number;
   export_furigana?: boolean;
   bilingual_export_mode?: BilingualExportMode;
+  export_include_source?: boolean;
+  export_include_vi?: boolean;
+  export_include_bilingual?: boolean;
   export_jp_prefix?: string;
   export_vi_prefix?: string;
   export_pair_separator?: string;
   export_include_line_numbers?: boolean;
+  open_folder_on_close?: boolean;
   check_update?: boolean;
   checkpoint_storage_mode?: CheckpointStorageMode;
   theme: ThemeMode;
