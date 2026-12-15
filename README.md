@@ -4,30 +4,40 @@
 
 # ObyG
 
+![Release](https://img.shields.io/github/v/release/HunderBlade/ObyG?label=Release)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![Google Gemini](https://img.shields.io/badge/Google-Gemini%20API-4285F4?logo=google&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
-Ứng dụng desktop (Windows) hỗ trợ OCR và dịch hàng loạt trang truyện tranh bằng **Google Gemini**. Giao diện **React + TypeScript + Edge WebView2 (`pywebview`)** kết nối với local HTTP/SSE bridge, tối ưu cho quy trình biên tập manga: nhận diện vùng chữ cục bộ bằng ONNX, xử lý đa luồng, tự lưu checkpoint và chỉnh sửa song ngữ trực tiếp bên cạnh ảnh gốc.
+Ứng dụng desktop (Windows) hỗ trợ OCR và dịch hàng loạt trang truyện tranh bằng **Google Gemini**. Giao diện **React + TypeScript + Edge WebView2 (`pywebview`)** kết nối với local HTTP/SSE bridge, tối ưu cho quy trình biên tập truyện: nhận diện vùng chữ cục bộ bằng ONNX, xử lý đa luồng, tự lưu **Chương đã lưu** và chỉnh sửa song ngữ trực tiếp bên cạnh ảnh gốc.
 
 ---
 
 ## Tính năng chính
 
-- **OCR đa luồng (`1–16` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key theo **Nhà cung cấp API** (`Google AI Studio` / `Vertex AI Express`) và tự chuyển key khi gặp lỗi/giới hạn.
-- **3 chế độ OCR**:
-  - **Manga JP / EN**: Nhận diện vùng chữ cục bộ bằng ONNX (RT-DETR-v2 + YOLO11s) kết hợp ảnh kép gửi Gemini (fallback OpenCV khi cần), hỗ trợ Furigana (`漢字《かんじ》` hiển thị `<ruby>`).
-  - **Manga JP + SFX**: Giữ và gắn nhãn hiệu ứng âm thanh `[SFX]`.
-  - **Manga Tiếng Việt (VI)**: OCR trực tiếp sang tiếng Việt theo thứ tự đọc Phải → Trái, Trên → Dưới.
-- **Dịch JP → VI linh hoạt**:
-  - 2 chế độ: **Dịch sau** (vào Edit Mode sửa thoại rồi bấm **Dịch**) và **Dịch trước** (tự động dịch ngay sau khi OCR xong).
-  - Hỗ trợ **Context dịch** (bật/tắt, soạn trực tiếp hoặc nạp `.txt`, lưu bền vào cấu hình), chọn **Kính ngữ** mặc định (`Bỏ hậu tố (Việt hóa)` / `Giữ hậu tố`), chọn model/thinking riêng cho từng lần dịch, và **Hủy dịch** tức thì.
+- **OCR đa luồng (`1–16` luồng) & Multi-Key Pool**: Xử lý song song tới `200` ảnh/lô (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`), giữ đúng thứ tự trang `1 → N`, kiểm tra sức khỏe nhiều API key theo **Nhà cung cấp API** (`Google AI Studio` / `Vertex AI Express`) và tự xoay vòng toàn bộ API key (kể cả tối đa 3 vòng thử lại khi **Re-OCR**).
+- **OCR đa ngôn ngữ & ONNX Complementary Fusion**:
+  - Cấu hình độc lập 3 trục: **Ngôn ngữ nguồn** (`jp`, `en`, `zh`, `ko`, `vi`, `auto`), **Chiều đọc** (`Phải → Trái` / `Trái → Phải`) và bật/tắt **Giữ SFX** (`[SFX]`).
+  - Nhận diện vùng chữ cục bộ kết hợp song song `RT-DETR-v2` + `YOLO11s` bằng WBF + agreement boost (ADR-0007, fallback OpenCV khi cần), gắn số thứ tự trực tiếp lên ảnh gửi Gemini và hỗ trợ Furigana (`漢字《かんじ》` hiển thị `<ruby>`).
+- **Dịch sang Tiếng Việt linh hoạt**:
+  - 2 **Chế độ dịch**: **Dịch sau** (vào Edit Mode sửa **Dòng thoại** rồi bấm **Dịch**) và **Dịch trước** (tự động dịch ngay sau khi OCR xong); tự tắt dịch khi **Ngôn ngữ nguồn** là Tiếng Việt (`vi`).
+  - Chọn **Model OCR** và **Model dịch** riêng (kèm mức Thinking), **Context dịch** (soạn trực tiếp hoặc nạp `.txt`), tùy chọn **Kính ngữ** (`jp`, `ko`), tự dịch riêng **Vùng khoanh** theo ngữ cảnh khi chương đã có bản dịch, mặc định chọn **Chỉ trang hiện tại** khi mở hộp thoại **Dịch** ở chương đã dịch, và **Hủy dịch** tức thì.
 - **Edit Mode 2 chiều kèm ảnh gốc**:
-  - Hiển thị khung `box_2d` trên ảnh (click chọn qua lại giữa ảnh và dòng thoại), **xóa box trực tiếp trên ảnh** (nút `✕` ở góc box đang chọn, tự xóa dòng thoại tương ứng).
-  - Zoom/pan mượt, **Re-OCR** trang hoặc **Vùng khoanh** nhiều vùng cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, chế độ xem `Đổi JP/VI` / `3 cột` / `So le`, chỉnh cỡ chữ (`10–32px`).
-- **Checkpoint & Xuất file**: Tự lưu tiến trình sau mỗi trang, mở lại chương từ danh sách **Chương đã lưu** hoặc từ file `.txt` đã xuất; xuất riêng hoặc xuất so le (`_bilingual.txt`) tùy biến ký hiệu.
+  - Hiển thị khung `box_2d` đồng bộ hai chiều với **Dòng thoại**, hỗ trợ **Nhóm chọn** nhiều dòng để di chuyển/xóa hàng loạt, **xóa box trực tiếp trên ảnh** (`✕`), và tắt gạch chân kiểm tra chính tả khi biên tập.
+  - Zoom/pan mượt, **Re-OCR** toàn trang hoặc nhiều **Vùng khoanh** cùng lúc, Undo/Redo, kéo-thả sắp xếp dòng, tách/gộp dòng, 3 chế độ xem (`Đổi Gốc/VI` / `3 cột` / `So le`), chỉnh cỡ chữ (`10–32px`).
+- **Chương đã lưu, Xuất file & Bảo mật**:
+  - Tự lưu **Chương đã lưu** sau mỗi trang (lưu trong app hoặc ngay thư mục ảnh OCR kèm bản sao dự phòng trong app), hỗ trợ mở lại từ danh sách (có xác nhận 2 bước khi xóa) hoặc từ file `.txt` đã xuất, chạy chế độ chỉ văn bản và gắn lại thư mục ảnh.
+  - Tự chọn các file cần xuất qua 3 checkbox độc lập (**File gốc**, **File bản dịch `_vi.txt`**, **File so le `_bilingual.txt`**) với ký hiệu tùy biến; chương chưa dịch xuất đồng bộ `<tên>_<ngôn_ngữ>.txt`; tùy chọn **Mở thư mục chứa file sau khi đóng Edit Mode**.
+  - API key lưu trên máy được mã hóa bằng **Windows DPAPI** (fallback `PBKDF2-HMAC` ngoài Windows).
+
+---
+
+## Tải về (Windows)
+
+- Tải bộ cài mới nhất (`ObyG-Setup.exe`) tại **[GitHub Releases](https://github.com/HunderBlade/ObyG/releases/latest)**.
+- Ứng dụng hỗ trợ kiểm tra và cập nhật trực tiếp bên trong giao diện.
 
 ---
 
@@ -54,7 +64,7 @@ cd ..
 uv run ObyG
 ```
 
-> **Nơi lưu dữ liệu & API key:** Bản cài đặt lưu tại `%LOCALAPPDATA%\ObyG\ObyG_Data\`. Bản chạy từ mã nguồn lưu tại `ObyG_Data/` (đã nằm trong `.gitignore`).
+> **Nơi lưu dữ liệu & API key:** Bản cài đặt lưu tại `%LOCALAPPDATA%\ObyG\ObyG_Data\`. Bản chạy từ mã nguồn lưu tại `ObyG_Data/` (đã nằm trong `.gitignore`). API key được mã hóa bằng Windows DPAPI trước khi ghi ra `config.json`.
 
 ---
 
@@ -62,16 +72,17 @@ uv run ObyG
 
 | Phím tắt / Thao tác | Chức năng |
 | :--- | :--- |
-| `↑` / `↓` | Di chuyển giữa các dòng thoại |
+| `↑` / `↓` | Di chuyển giữa các **Dòng thoại** |
 | `Enter` | Tách phần sau con trỏ thành dòng mới bên dưới |
 | `Backspace` (ở đầu dòng) | Gộp với dòng phía trên |
-| `Ctrl+Delete` / `Ctrl+Backspace` | Xóa dòng đang chọn |
-| `Ctrl+↑` / `Ctrl+↓` hoặc kéo-thả cột `No.` | Đổi thứ tự dòng |
+| `Ctrl+Delete` / `Ctrl+Backspace` | Xóa dòng hoặc **Nhóm chọn** đang chọn |
+| `Esc` | Thu gọn **Nhóm chọn** về 1 dòng |
+| `Ctrl+↑` / `Ctrl+↓` hoặc kéo-thả cột `No.` | Đổi thứ tự dòng / nhóm chọn |
 | `Ctrl+Z` / `Ctrl+Y` (hoặc `Ctrl+Shift+Z`) | Hoàn tác / Làm lại |
-| `Ctrl+T` | Đổi hiển thị JP / VI (chế độ `Đổi JP/VI`) |
+| `Ctrl+T` | Đổi hiển thị Gốc / VI (chế độ `Đổi Gốc/VI`) |
 | `←` / `→` (ngoài ô nhập) | Chuyển trang trước / sau |
 | `Ctrl+G` | Mở lưới chọn trang nhanh |
-| `Ctrl+S` / `Ctrl+Shift+S` | Lưu nháp / Lưu & Đóng (xuất `.txt`) |
+| `Ctrl+S` / `Ctrl+Shift+S` | **Lưu** (xuất nhanh `.txt`) / **Xuất ra...** (chọn nơi lưu mới, ở lại Edit Mode) |
 | Lăn chuột / Kéo ảnh | Zoom quanh con trỏ / Di chuyển ảnh |
 
 ---
@@ -79,8 +90,9 @@ uv run ObyG
 ## Kiểm thử & Đóng gói
 
 ```powershell
-# Python unit tests
-$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe -m pytest tests -q -p no:cacheprovider
+# Python unit tests & lint
+uv run pytest -q
+uv run ruff check src tests
 
 # Frontend typecheck, unit tests & production build
 cd desktop
@@ -107,16 +119,16 @@ ObyG/
 │   └── src/
 │       ├── api/            # REST/SSE client & TypeScript types
 │       ├── features/       # layout/, setup/, editor/, modals/
-│       ├── hooks/          # useWorkspaceStream, useGlobalShortcuts
+│       ├── hooks/          # useEditSession, useDesktopBridge, useWorkspaceStream, useGlobalShortcuts
 │       └── lib/            # rowOps, ruby, sound
 ├── src/ObyG/
 │   ├── __main__.py         # Entrypoint -> ObyG.desktop:main
 │   ├── desktop.py          # Cửa sổ pywebview Edge WebView2 + JsBridge
-│   ├── build_info.py     # Phiên bản & build SHA
-│   ├── ocr/                # ONNX detector, local pipeline, prompts, layout, furigana, batch_runner
+│   ├── build_info.py       # Phiên bản & build SHA
+│   ├── ocr/                # onnx_detector, local_ocr_pipeline, page_ocr, prompts, layout, furigana, batch_runner
 │   ├── translation/        # Translator & translation policy
-│   ├── editor/             # EditorState, EditorSession, chapter export
-│   ├── workspace/          # WorkspaceMachine, config, atomic checkpoints
+│   ├── editor/             # EditorState, ChapterDocument, export, txt_import
+│   ├── workspace/          # WorkspaceMachine, config, CheckpointStore
 │   ├── infra/              # Gemini client, key pool, rate limiter, error log, image utils, updater
 │   └── server/             # Local HTTP/SSE bridge + ServerAppState facade & 5 services
 ├── packaging/
