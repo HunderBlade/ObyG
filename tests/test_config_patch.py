@@ -38,6 +38,8 @@ SAMPLE_VALUES = {
     "include_sfx": True,
     "export_furigana": True,
     "theme": "light",
+    "ui_language": "en",
+    "target_language": "en",
     "translation_view_mode": "interleaved",
     "translation_mode": "before",
     "translation_honorifics": "keep",
@@ -281,6 +283,11 @@ class ConfigPatchTests(unittest.TestCase):
             {"export_include_source": False, "export_include_vi": False, "export_include_bilingual": False},
         )
         self.assertTrue(patched.export_include_source or patched.export_include_vi or patched.export_include_bilingual)
+
+    def test_en_source_language_defaults_to_rtl_reading_direction(self) -> None:
+        cfg = apply_config_patch(AppConfig(reading_direction="ltr"), {"source_language": "en"})
+        self.assertEqual(cfg.source_language, "en")
+        self.assertEqual(cfg.reading_direction, "rtl")
 
 
 if __name__ == "__main__":

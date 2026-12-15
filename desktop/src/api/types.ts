@@ -1,4 +1,6 @@
 export type ThemeMode = "light" | "dark";
+export type UiLanguage = "vi" | "en";
+export type TargetLanguage = "vi" | "en";
 export type TranslationViewMode = "toggle" | "split3" | "interleaved";
 export type BilingualExportMode = "separate" | "interleaved" | "all";
 export type SourceLanguage = "jp" | "en" | "zh" | "ko" | "vi" | "auto";
@@ -87,6 +89,8 @@ export interface AppConfig {
   check_update?: boolean;
   checkpoint_storage_mode?: CheckpointStorageMode;
   theme: ThemeMode;
+  ui_language?: UiLanguage;
+  target_language?: TargetLanguage;
   edit_split_ratio: number;
 }
 

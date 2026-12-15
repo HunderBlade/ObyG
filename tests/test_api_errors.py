@@ -65,6 +65,17 @@ class TestClassifyApiError(unittest.TestCase):
         other = classify_api_error(Exception(f"400 bad {key}"))
         self.assertNotIn(key, other.detail)
 
+    def test_english_error_messages(self) -> None:
+        result = classify_api_error(Exception("429 RESOURCE_EXHAUSTED"))
+        self.assertIn("Vượt giới hạn", result.message("vi"))
+        self.assertIn("Rate limit", result.message("en"))
+        self.assertEqual(result.message("en"), result.message_en)
+
+        from ObyG.ocr.batch_runner import format_progress_status
+
+        self.assertIn("threads", format_progress_status(2, 10, 4, 12.0, ui_language="en"))
+        self.assertIn("luồng", format_progress_status(2, 10, 4, 12.0, ui_language="vi"))
+
 
 if __name__ == "__main__":
     unittest.main()

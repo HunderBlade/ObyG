@@ -5,6 +5,7 @@ import type {
   EditPagePayload,
   KeyHealthItem,
   ModelOption,
+  TargetLanguage,
   UpdateState,
   WorkspaceSnapshot,
 } from "./types";
@@ -128,6 +129,7 @@ export const api = {
     honorifics_mode?: string;
     model?: string;
     thinking?: string;
+    target_language?: TargetLanguage;
   }) => request<{ started: boolean }>("/api/translate/start", { method: "POST", body: JSON.stringify(params) }),
   cancelTranslation: () => request<{ cancelling: boolean }>("/api/translate/cancel", { method: "POST" }),
   saveDraft: () => request<{ paths: string[] }>("/api/export/draft", { method: "POST" }),

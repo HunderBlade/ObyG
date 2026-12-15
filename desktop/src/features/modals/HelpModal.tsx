@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { BookOpen, Edit3, FileOutput, Keyboard, Rocket, X } from "lucide-react";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   open: boolean;
@@ -8,11 +9,11 @@ interface Props {
 
 type HelpTab = "start" | "edit" | "export" | "shortcuts";
 
-const TABS: { id: HelpTab; label: string; icon: typeof Rocket }[] = [
-  { id: "start", label: "Bắt đầu nhanh", icon: Rocket },
-  { id: "edit", label: "Biên tập", icon: Edit3 },
-  { id: "export", label: "Lưu & Xuất file", icon: FileOutput },
-  { id: "shortcuts", label: "Phím tắt & Mẹo", icon: Keyboard },
+const TABS: { id: HelpTab; labelKey: "helpModal.tab.start" | "helpModal.tab.edit" | "helpModal.tab.export" | "helpModal.tab.shortcuts"; icon: typeof Rocket }[] = [
+  { id: "start", labelKey: "helpModal.tab.start", icon: Rocket },
+  { id: "edit", labelKey: "helpModal.tab.edit", icon: Edit3 },
+  { id: "export", labelKey: "helpModal.tab.export", icon: FileOutput },
+  { id: "shortcuts", labelKey: "helpModal.tab.shortcuts", icon: Keyboard },
 ];
 
 const SHORTCUTS: [string, string][] = [
@@ -33,9 +34,11 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 export function HelpModal({ open, onClose }: Props) {
+  const { lang, t } = useI18n();
   const [tab, setTab] = useState<HelpTab>("start");
 
   if (!open) return null;
+  const isEn = lang === "en";
 
   return (
     <div
@@ -54,13 +57,13 @@ export function HelpModal({ open, onClose }: Props) {
         >
           <div className="flex items-center gap-2 font-semibold text-sm">
             <BookOpen className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Hướng dẫn sử dụng ObyG</span>
+            <span>{t("helpModal.title")}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="p-1 rounded hover:opacity-75 cursor-pointer"
-            title="Đóng (Esc)"
+            title={t("common.close")}
           >
             <X className="w-4 h-4" />
           </button>
@@ -71,14 +74,14 @@ export function HelpModal({ open, onClose }: Props) {
           className="px-4 py-2 border-b flex flex-wrap gap-1.5 shrink-0"
           style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
         >
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
+          {TABS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
             return (
               <button
-                key={t.id}
+                key={item.id}
                 type="button"
-                onClick={() => setTab(t.id)}
+                onClick={() => setTab(item.id)}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer"
                 style={{
                   borderColor: active ? "var(--accent)" : "var(--border)",
@@ -87,7 +90,7 @@ export function HelpModal({ open, onClose }: Props) {
                 }}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
+                <span>{t(item.labelKey)}</span>
               </button>
             );
           })}
@@ -95,7 +98,86 @@ export function HelpModal({ open, onClose }: Props) {
 
         {/* Body */}
         <div className="p-4 flex-1 overflow-y-auto space-y-3 text-xs leading-5">
-          {tab === "start" && (
+          {isEn ? (
+            <>
+              {tab === "start" && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">1. Configure API Key &amp; Provider</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Open <strong>API Keys</strong> in the right setup panel to enter your Gemini key. Choose{" "}
+                      <strong>Google AI Studio</strong> or <strong>Vertex AI Express</strong> (higher RPM), and add multiple keys for automatic failover.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">2. Load Images or Manga Folder</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Drag and drop images or a folder onto the <strong>left panel</strong>, or click{" "}
+                      <strong>Open Folder</strong> / <strong>Open Images</strong>. Supports PNG, JPG, WebP, BMP, TIFF.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">3. OCR &amp; Translation Settings</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Set <strong>Source Lang</strong>, <strong>Target Lang</strong> (Vietnamese or English),{" "}
+                      <strong>Reading Dir</strong> (RTL default for Japanese/English/Vietnamese manga),{" "}
+                      <strong>Keep SFX</strong>, and <strong>Trans. Mode</strong> (Translate After or Translate Before).
+                    </p>
+                  </div>
+                </div>
+              )}
+              {tab === "edit" && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">Two-way Image &amp; Text Editing</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Click any box on the image to jump to its dialogue line (Ctrl/Shift+Click to select multiple lines). Drag the row number to reorder, or click the ✕ button on a selected box to delete it.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">Page &amp; Region Re-OCR</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Use <strong>Re-OCR</strong> for the current page, or switch to <strong>Region Re-OCR</strong> to mark missed speech bubbles or stylized SFX. When the chapter already has translations, cropped regions are auto-translated in context.
+                    </p>
+                  </div>
+                </div>
+              )}
+              {tab === "export" && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">Saved Chapters &amp; Text-Only Mode</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Progress saves automatically after each page. Reopen anytime from <strong>Saved Chapters</strong> or any exported <code>.txt</code> file. Missing source folders open in text-only mode and can be re-attached later.
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">Selective Export (.txt) &amp; Furigana</div>
+                    <p style={{ color: "var(--text-muted)" }}>
+                      Click the gear icon in Edit Mode to pick which files to export (Source, Translation, Interleaved <code>_bilingual.txt</code>), customize line prefixes, toggle Furigana export, or auto-open the output folder on Close.
+                    </p>
+                  </div>
+                </div>
+              )}
+              {tab === "shortcuts" && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-lg border space-y-1.5" style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}>
+                    <div className="font-semibold">Edit Mode Shortcuts</div>
+                    <div className="space-y-1 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <div>F1 — {t("header.helpTooltip")}</div>
+                      <div>Ctrl+S — {t("edit.saveDraftTitle")}</div>
+                      <div>Ctrl+Shift+S — {t("edit.exportAsTitle")}</div>
+                      <div>Ctrl+G — {t("viewer.pickPage")}</div>
+                      <div>Ctrl+T — {t("edit.toggleLangTitle")}</div>
+                      <div>Ctrl+Z / Ctrl+Y — {t("edit.undo")} / {t("edit.redo")}</div>
+                      <div>Ctrl+Up / Ctrl+Down — {t("edit.moveUp")} / {t("edit.moveDown")}</div>
+                      <div>Ctrl+Delete — {t("edit.deleteRow")}</div>
+                      <div>Esc — {t("edit.collapseMulti")}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : tab === "start" && (
             <div className="space-y-3">
               <div
                 className="p-3 rounded-lg border space-y-1.5"
@@ -149,7 +231,8 @@ export function HelpModal({ open, onClose }: Props) {
             </div>
           )}
 
-          {tab === "edit" && (
+          {/* existing Vietnamese tabs stay intact until closing brace */}
+          {!isEn && tab === "edit" && (
             <div className="space-y-3">
               <div
                 className="p-3 rounded-lg border space-y-1.5"
@@ -196,7 +279,7 @@ export function HelpModal({ open, onClose }: Props) {
             </div>
           )}
 
-          {tab === "export" && (
+          {!isEn && tab === "export" && (
             <div className="space-y-3">
               <div
                 className="p-3 rounded-lg border space-y-1.5"
@@ -246,7 +329,7 @@ export function HelpModal({ open, onClose }: Props) {
             </div>
           )}
 
-          {tab === "shortcuts" && (
+          {!isEn && tab === "shortcuts" && (
             <div className="space-y-3">
               <div
                 className="rounded-lg border overflow-hidden"
@@ -309,7 +392,7 @@ export function HelpModal({ open, onClose }: Props) {
             className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           >
-            Đóng
+            {t("common.close")}
           </button>
         </div>
       </div>

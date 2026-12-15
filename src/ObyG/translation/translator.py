@@ -13,14 +13,18 @@ from ObyG.infra.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, RATE_LIMIT_
 from ObyG.workspace.config import (
     DEFAULT_HONORIFICS_MODE,
     DEFAULT_RATE_PAUSE_SEC,
+    DEFAULT_TARGET_LANGUAGE,
     HONORIFICS_KEEP,
     SOURCE_LANG_AUTO,
     SOURCE_LANG_EN,
     SOURCE_LANG_JP,
     SOURCE_LANG_KO,
+    SOURCE_LANG_VI,
     SOURCE_LANG_ZH,
+    TARGET_LANG_EN,
     normalize_honorifics_mode,
     normalize_source_language,
+    normalize_target_language,
 )
 from ObyG.infra.error_log import log_api_error
 from ObyG.infra.gemini_client import (
@@ -47,8 +51,86 @@ _SOURCE_LANG_TRANSLATION_META: dict[str, tuple[str, str]] = {
     SOURCE_LANG_EN: ("tiếng Anh", "comic/manga"),
     SOURCE_LANG_ZH: ("tiếng Trung", "manhua"),
     SOURCE_LANG_KO: ("tiếng Hàn", "manhwa"),
+    SOURCE_LANG_VI: ("tiếng Việt", "truyện tranh"),
     SOURCE_LANG_AUTO: ("ngôn ngữ gốc trên ảnh", "truyện tranh"),
 }
+
+_SOURCE_LANG_EN_META: dict[str, tuple[str, str]] = {
+    SOURCE_LANG_JP: ("Japanese", "manga"),
+    SOURCE_LANG_EN: ("English", "comic/manga"),
+    SOURCE_LANG_ZH: ("Chinese", "manhua"),
+    SOURCE_LANG_KO: ("Korean", "manhwa"),
+    SOURCE_LANG_VI: ("Vietnamese", "comic"),
+    SOURCE_LANG_AUTO: ("the detected source language", "comic"),
+}
+
+
+def _build_en_translation_system_prompt(
+    lang: str,
+    mode: str,
+    custom_context: str,
+    global_brief: str,
+) -> str:
+    lang_en, comic_kind = _SOURCE_LANG_EN_META.get(lang, ("Japanese", "manga"))
+    ruby_clause = (
+        "4. If the text contains furigana notation like `漢字《かんじ》`, understand the base word and translate into natural English (do not leave Japanese characters or 《》 marks unless a proper noun requires romanization).\n"
+        if lang == SOURCE_LANG_JP
+        else "4. Preserve meaning, nuance, and character/place proper nouns naturally in English.\n"
+    )
+    parts = [
+        f"You are a professional {comic_kind} translator, translating from {lang_en} into natural, expressive, comic-appropriate English.\n\n"
+        "MANDATORY RULES:\n"
+        "1. READ ALL LINES FIRST: Read through all provided pages/lines (and any reference context) from start to finish to grasp the plot, character relationships, tone, and register before translating.\n"
+        "2. Keep plot continuity, character voice, and consistent pronouns/addressing across pages.\n"
+        "3. EXACT 1-TO-1 MAPPING per page and line:\n"
+        "   - Each input page has `page_index` and a `lines` list of N lines.\n"
+        "   - Output MUST return the exact same `page_index` and a `lines` list of EXACTLY N English strings in the exact same order.\n"
+        "   - NEVER merge 2 lines into 1, NEVER split 1 line into 2, NEVER omit or add lines.\n"
+        f"{ruby_clause}"
+        "5. Keep short exclamations, ellipses `...`, or cries concise and natural for speech bubbles.\n"
+        "6. END PUNCTUATION: Normal dialogue or narration sentences MUST end with a period `.` if they do not already end with punctuation. Preserve existing `?`, `!`, `...`, `…` (or `?!`, `!?`). Do NOT add trailing periods to `[SFX] ...` lines, standalone proper nouns, signs, or short titles.\n"
+        "7. If an input line starts with `[SFX] `, translate it into a natural English sound effect and KEEP the `[SFX] ` prefix at the start. Do not add `[SFX] ` to lines without it.\n"
+        '8. Return ONLY valid JSON matching `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` with no extra prose.'
+    ]
+    if lang == SOURCE_LANG_JP:
+        if mode == HONORIFICS_KEEP:
+            parts.append(
+                "JAPANESE HONORIFICS RULE: KEEP Japanese honorific suffixes attached to names "
+                "(-san, -kun, -chan, -sama, -sensei, -senpai, -kouhai...) in romanized form (e.g., Tanaka-san, Sato-kun)."
+            )
+        else:
+            parts.append(
+                "JAPANESE HONORIFICS RULE: DROP Japanese honorific suffixes (-san, -kun, -chan, -sama, -sensei, -senpai...) "
+                "and localize naturally into English (e.g., Mr., Miss, senior, teacher, or plain name depending on relationship)."
+            )
+    elif lang == SOURCE_LANG_KO:
+        if mode == HONORIFICS_KEEP:
+            parts.append(
+                "KOREAN HONORIFICS RULE: KEEP familiar Korean honorifics (-nim, oppa, hyung, unnie, noona, sunbae, ahjussi...) "
+                "in romanized form where appropriate."
+            )
+        else:
+            parts.append(
+                "KOREAN HONORIFICS RULE: Localize Korean honorifics (-nim, oppa, hyung, unnie, noona, sunbae...) "
+                "into natural English forms of address matching character relationships."
+            )
+    elif lang == SOURCE_LANG_ZH:
+        parts.append(
+            "CHINESE ADDRESSING RULE: Choose natural, consistent English addressing matching the setting (modern vs historical/xianxia)."
+        )
+    elif lang == SOURCE_LANG_AUTO:
+        parts.append(
+            "AUTO-DETECTED SOURCE RULE: Accurately detect the source language of each line, preserve register/politeness, and translate naturally into English."
+        )
+    else:
+        parts.append(
+            "SOURCE ADDRESSING RULE: Translate dialogue naturally matching character relationships and comic pacing."
+        )
+    if custom_context.strip():
+        parts.append("USER-PROVIDED CONTEXT (follow character names, terms, and tone):\n" + custom_context.strip())
+    if global_brief.strip():
+        parts.append("FULL-FILE CONTEXT SUMMARY:\n" + global_brief.strip())
+    return "\n\n".join(parts)
 
 
 def build_translation_system_prompt(
@@ -56,9 +138,14 @@ def build_translation_system_prompt(
     custom_context: str = "",
     global_brief: str = "",
     source_language: str = SOURCE_LANG_JP,
+    target_language: str = DEFAULT_TARGET_LANGUAGE,
 ) -> str:
-    """Build the system instruction for comic translation adapted to source_language & honorifics."""
+    """Build the system instruction for comic translation adapted to source/target language & honorifics."""
     lang = normalize_source_language(source_language)
+    target = normalize_target_language(target_language)
+    mode = normalize_honorifics_mode(honorifics_mode)
+    if target == TARGET_LANG_EN:
+        return _build_en_translation_system_prompt(lang, mode, custom_context, global_brief)
     lang_vi, comic_kind = _SOURCE_LANG_TRANSLATION_META.get(lang, ("tiếng Nhật", "manga"))
     ruby_clause = (
         "4. Nếu văn bản có chứa ký hiệu furigana dạng `漢字《かんじ》`, hãy hiểu nghĩa từ gốc và dịch sang tiếng Việt tự nhiên (không giữ lại chữ Nhật hay dấu 《》 trừ tên riêng phiên âm khi cần).\n"
@@ -307,11 +394,23 @@ def _summarize_full_chapter_context(
     all_pages: list[int],
     custom_context: str = "",
     source_language: str = SOURCE_LANG_JP,
+    target_language: str = DEFAULT_TARGET_LANGUAGE,
 ) -> str:
     """Read all pages in the file once and produce a concise global context brief."""
     lang = normalize_source_language(source_language)
-    lang_vi, comic_kind = _SOURCE_LANG_TRANSLATION_META.get(lang, ("tiếng Nhật", "manga"))
-    summary_prompt = GLOBAL_CONTEXT_SUMMARY_PROMPT.replace("manga", comic_kind).replace("tiếng Nhật", lang_vi)
+    target = normalize_target_language(target_language)
+    if target == TARGET_LANG_EN:
+        lang_en, comic_kind = _SOURCE_LANG_EN_META.get(lang, ("Japanese", "manga"))
+        summary_prompt = (
+            f"You are a professional {comic_kind} editor. Read all {lang_en} lines below and summarize concisely in English (max ~400 words) for the translator:\n"
+            "1. Main plot and setting.\n"
+            "2. Characters, roles/genders, and consistent addressing rules.\n"
+            "3. Special terms, place/skill names, and overall tone.\n"
+            "Return plain text summary only, no JSON."
+        )
+    else:
+        lang_vi, comic_kind = _SOURCE_LANG_TRANSLATION_META.get(lang, ("tiếng Nhật", "manga"))
+        summary_prompt = GLOBAL_CONTEXT_SUMMARY_PROMPT.replace("manga", comic_kind).replace("tiếng Nhật", lang_vi)
     pages_dump = [
         {
             "page_index": p,
@@ -361,7 +460,9 @@ def translate_chapter(
     on_log: Callable[[str], None] | None = None,
     max_retries: int = 3,
     source_language: str = SOURCE_LANG_JP,
+    target_language: str = DEFAULT_TARGET_LANGUAGE,
     initial_context_tail: Sequence[tuple[str, str]] | None = None,
+    ui_language: str = "vi",
 ) -> TranslationResult:
     """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
     chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
@@ -424,16 +525,23 @@ def translate_chapter(
                 classified = classify_api_error(exc, redact_keys)
                 log_api_error(classified, model=model, page=page_label, api_key=redact_keys)
 
+                err_msg = classified.message(ui_language)
                 if classified.kind in PER_KEY_FATAL_KINDS:
-                    newly_disabled, remaining = key_pool.disable_key(slot.key, classified.message_vi)
+                    newly_disabled, remaining = key_pool.disable_key(slot.key, err_msg)
                     if newly_disabled and on_log is not None:
-                        on_log(
-                            f"🔑 Dịch ({page_label}): {slot.label} gặp lỗi ({classified.message_vi}) — "
-                            + (f"chuyển sang key khác (còn {remaining} key)" if remaining > 0 else "hết key khả dụng")
-                        )
+                        if ui_language == "en":
+                            on_log(
+                                f"🔑 Translate ({page_label}): {slot.label} failed ({err_msg}) — "
+                                + (f"switching key ({remaining} left)" if remaining > 0 else "no keys left")
+                            )
+                        else:
+                            on_log(
+                                f"🔑 Dịch ({page_label}): {slot.label} gặp lỗi ({err_msg}) — "
+                                + (f"chuyển sang key khác (còn {remaining} key)" if remaining > 0 else "hết key khả dụng")
+                            )
                     if newly_disabled and remaining > 0 and on_key_disabled is not None:
                         try:
-                            on_key_disabled(slot.key, classified.message_vi, key_pool.first_enabled_key())
+                            on_key_disabled(slot.key, err_msg, key_pool.first_enabled_key())
                         except Exception:
                             pass
                     if remaining == 0:
@@ -445,9 +553,15 @@ def translate_chapter(
                     first_ep = key_pool.pause_key(slot.key, wait_sec)
                     if first_ep and on_log is not None:
                         if key_pool.enabled_count() > 1:
-                            on_log(f"⏸️ Dịch ({page_label}): {slot.label} bị 429 — chuyển sang key khác")
+                            if ui_language == "en":
+                                on_log(f"⏸️ Translate ({page_label}): {slot.label} hit 429 — switching key")
+                            else:
+                                on_log(f"⏸️ Dịch ({page_label}): {slot.label} bị 429 — chuyển sang key khác")
                         else:
-                            on_log(f"⏸️ Dịch ({page_label}): {classified.message_vi} — chờ {wait_sec:.0f}s")
+                            if ui_language == "en":
+                                on_log(f"⏸️ Translate ({page_label}): {err_msg} — waiting {wait_sec:.0f}s")
+                            else:
+                                on_log(f"⏸️ Dịch ({page_label}): {err_msg} — chờ {wait_sec:.0f}s")
                     if attempt < max_retries + 2:
                         attempt += 1
                         continue
@@ -457,7 +571,10 @@ def translate_chapter(
                     attempt += 1
                     wait_sec = min(15.0, float(2 ** attempt))
                     if on_log is not None:
-                        on_log(f"⚠️ Dịch ({page_label}) lỗi tạm thời ({classified.message_vi}) — thử lại sau {int(wait_sec)}s")
+                        if ui_language == "en":
+                            on_log(f"⚠️ Translate ({page_label}) transient error ({err_msg}) — retrying in {int(wait_sec)}s")
+                        else:
+                            on_log(f"⚠️ Dịch ({page_label}) lỗi tạm thời ({err_msg}) — thử lại sau {int(wait_sec)}s")
                     if not _wait_interruptible(wait_sec):
                         raise RuntimeError("Translation cancelled")
                     continue
@@ -477,7 +594,11 @@ def translate_chapter(
                     cancelled=True,
                 )
             if on_status is not None:
-                on_status("Đang đọc toàn bộ file để tổng hợp ngữ cảnh...")
+                on_status(
+                    "Reading full chapter to build context..."
+                    if ui_language == "en"
+                    else "Đang đọc toàn bộ file để tổng hợp ngữ cảnh..."
+                )
             all_non_empty = [p for ch in chunks for p in ch]
             try:
                 global_brief = _call_with_failover(
@@ -490,6 +611,7 @@ def translate_chapter(
                         all_pages=all_non_empty,
                         custom_context=custom_context,
                         source_language=source_language,
+                        target_language=target_language,
                     ),
                     "translate-global-brief",
                 )
@@ -516,7 +638,7 @@ def translate_chapter(
                         failed_pages=failed_pages,
                         mismatched_pages=mismatched_pages,
                         cancelled=bool(cancel_event is not None and cancel_event.is_set()),
-                        error_message=format_friendly_api_error(exc, redact_keys),
+                        error_message=format_friendly_api_error(exc, redact_keys, ui_language=ui_language),
                     )
                 global_brief = ""
 
@@ -525,6 +647,7 @@ def translate_chapter(
             custom_context=custom_context,
             global_brief=global_brief,
             source_language=source_language,
+            target_language=target_language,
         )
 
         for chunk_idx, chunk_pages in enumerate(chunks):
@@ -584,7 +707,7 @@ def translate_chapter(
                 for remaining in chunks[chunk_idx:]:
                     failed_pages.update(remaining)
                 if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
-                    friendly = format_friendly_api_error(exc, redact_keys)
+                    friendly = format_friendly_api_error(exc, redact_keys, ui_language=ui_language)
                 else:
                     friendly = _sanitize_error_message(exc, redact_keys) or str(exc)
                 return TranslationResult(

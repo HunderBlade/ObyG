@@ -17,6 +17,7 @@ import { useDesktopBridge } from "./hooks/useDesktopBridge";
 import { useEditSession, type EditSession } from "./hooks/useEditSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
+import { I18nProvider } from "./lib/i18n";
 import {
   getSoundEnabled,
   playNotificationSound,
@@ -25,7 +26,7 @@ import {
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.3", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.6", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -186,14 +187,17 @@ export default function App() {
   };
 
   const currentFile = snapshot.files[snapshot.current_img_index];
+  const uiLang = snapshot.config.ui_language ?? "vi";
 
   return (
+    <I18nProvider lang={uiLang}>
     <div className="h-screen flex flex-col overflow-hidden">
       <HeaderBar
         isEditMode={snapshot.is_edit_mode}
         fileCount={snapshot.files.length}
         currentPageName={currentFile?.name}
         theme={snapshot.config.theme}
+        uiLanguage={uiLang}
         soundEnabled={soundEnabled}
         connState={connState}
         disabled={isBusy}
@@ -205,6 +209,9 @@ export default function App() {
         buildSha={updateState?.local_build.build_sha ?? DEFAULT_UPDATE_STATE.local_build.build_sha}
         onToggleTheme={() =>
           updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
+        }
+        onToggleUiLanguage={() =>
+          updateConfig({ ui_language: uiLang === "vi" ? "en" : "vi" })
         }
         onToggleSound={() => {
           const next = !soundEnabled;
@@ -275,6 +282,7 @@ export default function App() {
               hasAnyTranslation={snapshot.has_any_translation}
               translationEnabled={snapshot.translation_policy?.enabled ?? true}
               sourceLanguage={snapshot.config.source_language ?? "jp"}
+              targetLanguage={snapshot.config.target_language ?? "vi"}
               fontPx={snapshot.config.editor_font_px ?? 14}
               viewMode={snapshot.config.translation_view_mode}
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
@@ -354,6 +362,7 @@ export default function App() {
           currentPageIndex={snapshot.current_img_index}
           defaultScope={snapshot.has_any_translation ? "page" : "chapter"}
           sourceLanguage={snapshot.config.source_language ?? "jp"}
+          defaultTargetLanguage={snapshot.config.target_language ?? "vi"}
           honorificsMode={snapshot.config.honorifics_mode}
           models={snapshot.models}
           defaultModel={snapshot.config.translation_model || snapshot.config.model}
@@ -397,5 +406,6 @@ export default function App() {
         />
       )}
     </div>
+    </I18nProvider>
   );
 }

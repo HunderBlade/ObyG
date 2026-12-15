@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { FileOutput, X } from "lucide-react";
 import type { AppConfig, BilingualLineItem } from "../../api/types";
+import { useI18n } from "../../lib/i18n";
 
 interface Props {
   config: AppConfig;
@@ -60,8 +61,10 @@ export function ExportSettingsModal({
   onClose,
   onSave,
 }: Props) {
+  const { t } = useI18n();
   const initialFlags = resolveInitialExportFlags(config);
   const sourceSuffix = SOURCE_SUFFIX_BY_LANG[config.source_language || "jp"] || "_jap";
+  const targetSuffix = config.target_language === "en" ? "_en" : "_vi";
   const [includeSource, setIncludeSource] = useState<boolean>(initialFlags.source);
   const [includeVi, setIncludeVi] = useState<boolean>(initialFlags.vi);
   const [includeBilingual, setIncludeBilingual] = useState<boolean>(initialFlags.bilingual);
@@ -88,7 +91,7 @@ export function ExportSettingsModal({
     let num = 0;
     for (const item of source) {
       const jp = ((exportFurigana ? item.ruby_text || item.text : item.text) || "").trim();
-      const vi = (item.vi_text || "").trim() || "(Bản dịch tiếng Việt...)";
+      const vi = (item.vi_text || "").trim() || t("exportModal.samplePlaceholder");
       if (!jp && !vi) continue;
       num += 1;
       const numPrefix = includeNumbers ? `${num}. ` : "";
@@ -140,7 +143,7 @@ export function ExportSettingsModal({
         >
           <div className="flex items-center gap-2 font-semibold text-sm">
             <FileOutput className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>Cài đặt xuất file &amp; Typeset so le</span>
+            <span>{t("exportModal.title")}</span>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
             <X className="w-4 h-4" />
@@ -149,25 +152,25 @@ export function ExportSettingsModal({
 
         <div className="p-4 space-y-3.5 overflow-y-auto text-xs">
           <div>
-            <label className="block font-medium mb-1.5">Các file sẽ xuất khi chương có bản dịch</label>
+            <label className="block font-medium mb-1.5">{t("exportModal.filesLabel")}</label>
             <div className="grid grid-cols-3 gap-2">
               {[
                 {
                   checked: includeSource,
                   onChange: setIncludeSource,
-                  label: "File gốc",
+                  label: t("exportModal.sourceFile"),
                   desc: `${sourceSuffix}.txt`,
                 },
                 {
                   checked: includeVi,
                   onChange: setIncludeVi,
-                  label: "File bản dịch",
-                  desc: "_vi.txt",
+                  label: t("exportModal.targetFile"),
+                  desc: `${targetSuffix}.txt`,
                 },
                 {
                   checked: includeBilingual,
                   onChange: setIncludeBilingual,
-                  label: "File so le",
+                  label: t("exportModal.bilingualFile"),
                   desc: "_bilingual.txt",
                 },
               ].map((opt) => (
@@ -196,11 +199,11 @@ export function ExportSettingsModal({
             </div>
             {noneSelected && (
               <div className="text-[11px] mt-1.5" style={{ color: "var(--danger)" }}>
-                Chọn ít nhất 1 file để xuất.
+                {t("exportModal.noneError")}
               </div>
             )}
             <div className="text-[11px] mt-1.5" style={{ color: "var(--text-muted)" }}>
-              Chương chưa dịch sẽ xuất 1 file gốc (<span className="font-mono">&lt;tên&gt;{sourceSuffix}.txt</span>). Chương đã lưu trong app luôn giữ đầy đủ cả bản gốc và bản dịch để mở lại.
+              {t("exportModal.note", { suffix: sourceSuffix })}
             </div>
           </div>
 
@@ -208,7 +211,7 @@ export function ExportSettingsModal({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="font-medium">Ký hiệu dòng Nhật</label>
+                  <label className="font-medium">{t("exportModal.jpPrefix")}</label>
                   <div className="flex gap-1 text-[10px]">
                     {["// ", "[JP] ", ""].map((preset) => (
                       <button
@@ -218,7 +221,7 @@ export function ExportSettingsModal({
                         className="px-1.5 py-0.5 rounded border cursor-pointer"
                         style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
                       >
-                        {preset || "Trống"}
+                        {preset || t("common.empty")}
                       </button>
                     ))}
                   </div>
@@ -227,7 +230,7 @@ export function ExportSettingsModal({
                   type="text"
                   value={jpPrefix}
                   onChange={(e) => setJpPrefix(e.target.value)}
-                  placeholder="Ví dụ: // "
+                  placeholder={t("exportModal.prefixPlaceholder")}
                   className="w-full px-2.5 py-1.5 rounded-lg border outline-none selectable font-mono"
                   style={{
                     background: "var(--bg-input)",
@@ -239,7 +242,7 @@ export function ExportSettingsModal({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="font-medium">Ký hiệu dòng Việt</label>
+                  <label className="font-medium">{t("exportModal.viPrefix")}</label>
                   <div className="flex gap-1 text-[10px]">
                     {["", "-> ", "[VI] "].map((preset) => (
                       <button
@@ -249,7 +252,7 @@ export function ExportSettingsModal({
                         className="px-1.5 py-0.5 rounded border cursor-pointer"
                         style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
                       >
-                        {preset || "Trống"}
+                        {preset || t("common.empty")}
                       </button>
                     ))}
                   </div>
@@ -258,7 +261,7 @@ export function ExportSettingsModal({
                   type="text"
                   value={viPrefix}
                   onChange={(e) => setViPrefix(e.target.value)}
-                  placeholder="(trống)"
+                  placeholder={`(${t("common.empty").toLowerCase()})`}
                   className="w-full px-2.5 py-1.5 rounded-lg border outline-none selectable font-mono"
                   style={{
                     background: "var(--bg-input)",
@@ -271,11 +274,11 @@ export function ExportSettingsModal({
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="font-medium">Ngăn cách giữa các cặp thoại</label>
+                <label className="font-medium">{t("exportModal.pairSep")}</label>
                 <div className="flex gap-1 text-[10px]">
                   {[
-                    { v: "blank", label: "Dòng trống" },
-                    { v: "none", label: "Không" },
+                    { v: "blank", label: t("exportModal.sepBlank") },
+                    { v: "none", label: t("exportModal.sepNone") },
                     { v: "---", label: "---" },
                     { v: "===", label: "===" },
                   ].map((opt) => (
@@ -298,7 +301,7 @@ export function ExportSettingsModal({
                 type="text"
                 value={pairSep}
                 onChange={(e) => setPairSep(e.target.value)}
-                placeholder="blank, none, hoặc ký hiệu tự nhập (vd: ---)"
+                placeholder={t("exportModal.sepPlaceholder")}
                 className="w-full px-2.5 py-1.5 rounded-lg border outline-none selectable font-mono"
                 style={{
                   background: "var(--bg-input)",
@@ -314,7 +317,7 @@ export function ExportSettingsModal({
                 checked={includeNumbers}
                 onChange={(e) => setIncludeNumbers(e.target.checked)}
               />
-              <span>Đánh số thứ tự bong bóng (1., 2., ...)</span>
+              <span>{t("exportModal.lineNumbers")}</span>
             </label>
           </div>
 
@@ -329,9 +332,9 @@ export function ExportSettingsModal({
               onChange={(e) => setExportFurigana(e.target.checked)}
             />
             <div>
-              <div className="font-medium">Xuất kèm Furigana (漢字《かんじ》)</div>
+              <div className="font-medium">{t("exportModal.furigana")}</div>
               <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                Áp dụng cho file tiếng Nhật (.txt, _jap.txt) và dòng Nhật trong _bilingual.txt. Chương đã lưu vẫn giữ nguyên furigana.
+                {t("exportModal.furiganaDesc")}
               </div>
             </div>
           </label>
@@ -347,16 +350,16 @@ export function ExportSettingsModal({
               onChange={(e) => setOpenFolderOnClose(e.target.checked)}
             />
             <div>
-              <div className="font-medium">Mở thư mục chứa file sau khi đóng Edit Mode</div>
+              <div className="font-medium">{t("exportModal.openFolder")}</div>
               <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                Tự mở thư mục chứa file .txt vừa xuất khi bạn bấm Đóng (không mở nếu chưa xuất file .txt).
+                {t("exportModal.openFolderDesc")}
               </div>
             </div>
           </label>
 
           <div>
             <div className="font-medium mb-1" style={{ color: "var(--text-muted)" }}>
-              Xem trước file so le (_bilingual.txt)
+              {t("exportModal.preview")}
             </div>
             <pre
               className="p-2.5 rounded-lg border font-mono text-[11px] leading-5 overflow-x-auto max-h-40 whitespace-pre-wrap selectable"
@@ -381,7 +384,7 @@ export function ExportSettingsModal({
             className="px-3 py-1.5 rounded-lg border text-xs cursor-pointer"
             style={{ borderColor: "var(--border)" }}
           >
-            Hủy
+            {t("common.cancel")}
           </button>
           <button
             type="button"
@@ -390,7 +393,7 @@ export function ExportSettingsModal({
             className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           >
-            {saving ? "Đang lưu..." : "Lưu cài đặt"}
+            {saving ? t("common.saving") : t("exportModal.save")}
           </button>
         </div>
       </div>

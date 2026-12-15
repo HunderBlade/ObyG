@@ -136,6 +136,16 @@ class TestLocalServerApi(unittest.TestCase):
         finally:
             self.state.unsubscribe(sub_q)
 
+    def test_ui_language_updates_idle_status_and_new_logs(self) -> None:
+        self.assertEqual(self.state.status_text, "Sẵn sàng xử lý")
+        self.state.update_config({"ui_language": "en"})
+        self.assertEqual(self.state.status_text, "Ready")
+        snap = self.state.load_paths([str(self.img_dir)])
+        self.assertEqual(snap["status_text"], "Ready")
+        self.assertTrue(any("Loaded 3 files." in line for line in snap["logs"]))
+        self.state.update_config({"ui_language": "vi"})
+        self.assertEqual(self.state.status_text, "Sẵn sàng xử lý")
+
     def test_desktop_module_imports_and_jsbridge_init(self) -> None:
         from ObyG.desktop import JsBridge
 

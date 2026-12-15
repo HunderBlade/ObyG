@@ -77,6 +77,25 @@ class TranslationPolicyTests(unittest.TestCase):
         self.assertFalse(auto_cfg.include_sfx)
         self.assertEqual(auto_cfg.prompt_mode, "manga_jp_en")
 
+    def test_target_language_policy_en_vs_vi(self) -> None:
+        p_en_en = resolve_translation_policy(
+            TRANSLATION_MODE_BEFORE, PROMPT_MODE_MANGA_JP_EN, source_language="en", target_language="en"
+        )
+        self.assertFalse(p_en_en.enabled)
+        self.assertFalse(p_en_en.auto_after_ocr)
+
+        p_vi_en = resolve_translation_policy(
+            TRANSLATION_MODE_BEFORE, PROMPT_MODE_MANGA_VI, source_language="vi", target_language="en"
+        )
+        self.assertTrue(p_vi_en.enabled)
+        self.assertTrue(p_vi_en.auto_after_ocr)
+
+        p_jp_en = resolve_translation_policy(
+            TRANSLATION_MODE_AFTER, PROMPT_MODE_MANGA_JP_EN, source_language="jp", target_language="en"
+        )
+        self.assertTrue(p_jp_en.enabled)
+        self.assertFalse(p_jp_en.auto_after_ocr)
+
 
 if __name__ == "__main__":
     unittest.main()

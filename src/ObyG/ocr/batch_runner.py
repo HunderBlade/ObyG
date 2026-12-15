@@ -109,10 +109,13 @@ def format_progress_status(
     total: int,
     active_threads: int,
     eta_sec: float | None,
+    ui_language: str = "vi",
 ) -> str:
     """Format progress bar status label with percentage and ETA."""
     pct = int(round((completed / total) * 100)) if total > 0 else 100
     eta_str = format_duration(eta_sec) if eta_sec is not None else "--"
+    if ui_language == "en":
+        return f"Processing {completed}/{total} ({active_threads} threads) — {pct}% | ETA: {eta_str}"
     return f"Processing {completed}/{total} ({active_threads} luồng) — {pct}% | ETA: {eta_str}"
 
 
@@ -156,6 +159,7 @@ class OcrBatchRunner:
         checkpoint_source_dir: str | Path | None = None,
         checkpoint_chapter_name: str | None = None,
         backup_checkpoint_file: Path | None = None,
+        ui_language: str = "vi",
     ) -> None:
         self._image_files = list(image_files)
         if page_keys is not None and len(page_keys) == len(self._image_files):
@@ -177,6 +181,7 @@ class OcrBatchRunner:
         )
         self._checkpoint_source_dir = checkpoint_source_dir
         self._checkpoint_chapter_name = checkpoint_chapter_name
+        self._ui_language = "en" if ui_language == "en" else "vi"
         self._initial_completed_pages = dict(initial_completed_pages or {})
         self._request_delay = max(0.0, float(request_delay))
         self._max_retry_delay = max(0.1, float(max_retry_delay))
@@ -456,9 +461,12 @@ class OcrBatchRunner:
                 self._pending.clear()
                 self._desired_workers = 0
                 notify_cb = self._on_fatal_error
-        friendly = format_friendly_api_error(exc, self._redact_keys(self._config))
+        friendly = format_friendly_api_error(exc, self._redact_keys(self._config), ui_language=self._ui_language)
         self._pause_event.set()
-        self._log(f"\n❌ Lỗi nghiêm trọng (FATAL): {friendly}")
+        if self._ui_language == "en":
+            self._log(f"\n❌ Fatal error (FATAL): {friendly}")
+        else:
+            self._log(f"\n❌ Lỗi nghiêm trọng (FATAL): {friendly}")
         if notify_cb is not None:
             notify_cb(exc)
         self._done_event.set()
@@ -488,7 +496,12 @@ class OcrBatchRunner:
                 try:
                     slot = self._key_pool.acquire(cfg_snapshot.model, self._limiter_wait)
                 except AllKeysExhaustedError as exc:
-                    raise FatalOcrError("Tất cả API Key đã bị vô hiệu hóa hoặc hết quota ngày.") from exc
+                    msg = (
+                        "All API keys are disabled or have exhausted daily quota."
+                        if self._ui_language == "en"
+                        else "Tất cả API Key đã bị vô hiệu hóa hoặc hết quota ngày."
+                    )
+                    raise FatalOcrError(msg) from exc
                 if slot is None:
                     return None, attempt, False, True
                 call_cfg = replace(cfg_snapshot, api_key=slot.key)
@@ -506,7 +519,8 @@ class OcrBatchRunner:
 
                 if self._key_pool is not None and slot is not None and classified.kind in PER_KEY_FATAL_KINDS:
                     self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, 0.0)
-                    newly_disabled, remaining = self._key_pool.disable_key(slot.key, classified.message_vi)
+                    err_msg = classified.message(self._ui_language)
+                    newly_disabled, remaining = self._key_pool.disable_key(slot.key, err_msg)
                     if classified.kind == ApiErrorKind.QUOTA_DAILY:
                         log_event(
                             "key_disabled_daily_quota",
@@ -521,15 +535,21 @@ class OcrBatchRunner:
                     if newly_disabled:
                         current_elapsed = self._elapsed_sec()
                         prefix = f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
-                        self._log(
-                            f"{prefix}🔑 {slot.label} gặp lỗi ({classified.message_vi}) — "
-                            f"vô hiệu hóa key này và chuyển sang key khác (còn {remaining} key)"
-                        )
+                        if self._ui_language == "en":
+                            self._log(
+                                f"{prefix}🔑 {slot.label} failed ({err_msg}) — "
+                                f"disabled key, switching to another ({remaining} left)"
+                            )
+                        else:
+                            self._log(
+                                f"{prefix}🔑 {slot.label} gặp lỗi ({err_msg}) — "
+                                f"vô hiệu hóa key này và chuyển sang key khác (còn {remaining} key)"
+                            )
                         if self._on_key_disabled is not None:
                             try:
                                 self._on_key_disabled(
                                     slot.key,
-                                    classified.message_vi,
+                                    err_msg,
                                     self._key_pool.first_enabled_key(),
                                 )
                             except Exception:
@@ -552,15 +572,24 @@ class OcrBatchRunner:
                 if exhausted:
                     self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, 0.0)
                     current_elapsed = self._elapsed_sec()
-                    self._log(
-                        f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
-                        f"❌ Bỏ qua {log_label} sau {attempt} lần retry "
-                        f"({classified.message_vi})"
-                    )
+                    err_msg = classified.message(self._ui_language)
+                    if self._ui_language == "en":
+                        self._log(
+                            f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                            f"❌ Skipped {log_label} after {attempt} retries "
+                            f"({err_msg})"
+                        )
+                    else:
+                        self._log(
+                            f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                            f"❌ Bỏ qua {log_label} sau {attempt} lần retry "
+                            f"({err_msg})"
+                        )
                     return None, attempt, True, False
                 attempt += 1
                 current_elapsed = self._elapsed_sec()
                 prefix = f"[{log_page_index + 1:03d}/{self._total:03d} | {format_duration(current_elapsed)}] "
+                err_msg = classified.message(self._ui_language)
                 if classified.is_rate_limit:
                     if self._key_pool is not None and slot is not None:
                         wait_time = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
@@ -568,15 +597,27 @@ class OcrBatchRunner:
                         self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, wait_time)
                         if first_in_episode:
                             if self._key_pool.enabled_count() > 1:
-                                self._log(
-                                    f"{prefix}⏸️ {slot.label}: {classified.message_vi} — tạm nghỉ riêng key này "
-                                    f"{wait_time:.0f}s, chuyển sang key khác ({log_label})"
-                                )
+                                if self._ui_language == "en":
+                                    self._log(
+                                        f"{prefix}⏸️ {slot.label}: {err_msg} — cooling down key for "
+                                        f"{wait_time:.0f}s, switching key ({log_label})"
+                                    )
+                                else:
+                                    self._log(
+                                        f"{prefix}⏸️ {slot.label}: {err_msg} — tạm nghỉ riêng key này "
+                                        f"{wait_time:.0f}s, chuyển sang key khác ({log_label})"
+                                    )
                             else:
-                                self._log(
-                                    f"{prefix}⏸️ {classified.message_vi} — tạm dừng {wait_time:.0f}s "
-                                    f"rồi tiếp tục ({log_label})"
-                                )
+                                if self._ui_language == "en":
+                                    self._log(
+                                        f"{prefix}⏸️ {err_msg} — pausing {wait_time:.0f}s "
+                                        f"before resuming ({log_label})"
+                                    )
+                                else:
+                                    self._log(
+                                        f"{prefix}⏸️ {err_msg} — tạm dừng {wait_time:.0f}s "
+                                        f"rồi tiếp tục ({log_label})"
+                                    )
                         continue
                     if self._rate_limiter is not None:
                         wait_time = classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC
@@ -587,19 +628,31 @@ class OcrBatchRunner:
                         first_in_episode = self._rate_limiter.pause_all(wait_time)
                     self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, wait_time)
                     if first_in_episode:
-                        self._log(
-                            f"{prefix}⏸️ {classified.message_vi} — tạm dừng mọi luồng {wait_time:.0f}s "
-                            f"rồi tiếp tục ({log_label})"
-                        )
+                        if self._ui_language == "en":
+                            self._log(
+                                f"{prefix}⏸️ {err_msg} — pausing all threads {wait_time:.0f}s "
+                                f"before resuming ({log_label})"
+                            )
+                        else:
+                            self._log(
+                                f"{prefix}⏸️ {err_msg} — tạm dừng mọi luồng {wait_time:.0f}s "
+                                f"rồi tiếp tục ({log_label})"
+                            )
                     if self._rate_limiter is None:
                         self._interruptible_sleep(wait_time)
                     continue
                 wait_time = retry_delay_sec(overload_attempts if is_overload else attempt, self._max_retry_delay)
                 self._log_api_failure(exc, dummy_task, cfg_snapshot, attempt, wait_time)
-                self._log(
-                    f"{prefix}⚠️ Lỗi OCR {log_label} — retry lần {attempt} sau {wait_time}s "
-                    f"({classified.message_vi})"
-                )
+                if self._ui_language == "en":
+                    self._log(
+                        f"{prefix}⚠️ OCR error {log_label} — retry #{attempt} in {wait_time}s "
+                        f"({err_msg})"
+                    )
+                else:
+                    self._log(
+                        f"{prefix}⚠️ Lỗi OCR {log_label} — retry lần {attempt} sau {wait_time}s "
+                        f"({err_msg})"
+                    )
                 self._interruptible_sleep(wait_time)
 
     def _worker_loop(self) -> None:
@@ -627,10 +680,16 @@ class OcrBatchRunner:
                     self._on_page_started(task)
 
                 start_elapsed = self._elapsed_sec()
-                self._log(
-                    f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
-                    f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
-                )
+                if self._ui_language == "en":
+                    self._log(
+                        f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
+                        f"⏳ Running OCR on {task.filename}..."
+                    )
+                else:
+                    self._log(
+                        f"[{task.page_index + 1:03d}/{self._total:03d} | {format_duration(start_elapsed)}] "
+                        f"⏳ Đang thực hiện OCR ảnh {task.filename}..."
+                    )
                 single_items, single_attempts, single_failed, single_aborted = self._run_with_retries(
                     task.page_index,
                     task.filename,
@@ -742,13 +801,22 @@ class OcrBatchRunner:
                     if self._on_page_completed is not None:
                         self._on_page_completed(res)
                     plain_text = "\n".join(item["text"] for item in res.items)
-                    retry_note = f" (sau {res.attempts} lần retry)" if res.attempts > 0 else ""
-                    no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
-                    if not res.failed:
-                        self._log(
-                            f"[{res.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
-                            f"✓ Đã hoàn tất OCR ảnh {res.filename}{retry_note}{no_text_note}"
-                        )
+                    if self._ui_language == "en":
+                        retry_note = f" (after {res.attempts} retries)" if res.attempts > 0 else ""
+                        no_text_note = " [Empty page]" if not plain_text.strip() else ""
+                        if not res.failed:
+                            self._log(
+                                f"[{res.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
+                                f"✓ Completed OCR for {res.filename}{retry_note}{no_text_note}"
+                            )
+                    else:
+                        retry_note = f" (sau {res.attempts} lần retry)" if res.attempts > 0 else ""
+                        no_text_note = " [Trang không có chữ]" if not plain_text.strip() else ""
+                        if not res.failed:
+                            self._log(
+                                f"[{res.page_index + 1:03d}/{self._total:03d} | {format_duration(end_elapsed)}] "
+                                f"✓ Đã hoàn tất OCR ảnh {res.filename}{retry_note}{no_text_note}"
+                            )
 
                 if self._on_progress is not None:
                     self._on_progress(completed_now, self._total, active_now)
@@ -776,14 +844,24 @@ class OcrBatchRunner:
                             1 for r in results_snapshot.values()
                             if not any(str(it.get("text", "")).strip() for it in r.items)
                         )
-                        self._log(
-                            f"[DONE | {format_duration(end_elapsed)}] ✅ Hoàn tất lô: "
-                            f"{len(results_snapshot)}/{self._total} trang "
-                            f"| Retry: {total_retries} | Trang trống: {empty_pages}"
-                        )
-                        failed_names = [r.filename for _, r in sorted(results_snapshot.items()) if r.failed]
-                        if failed_names:
-                            self._log(f"❌ Trang lỗi cần Re-OCR thủ công ({len(failed_names)}): {', '.join(failed_names)}")
+                        if self._ui_language == "en":
+                            self._log(
+                                f"[DONE | {format_duration(end_elapsed)}] ✅ Batch complete: "
+                                f"{len(results_snapshot)}/{self._total} pages "
+                                f"| Retries: {total_retries} | Empty pages: {empty_pages}"
+                            )
+                            failed_names = [r.filename for _, r in sorted(results_snapshot.items()) if r.failed]
+                            if failed_names:
+                                self._log(f"❌ Failed pages needing manual Re-OCR ({len(failed_names)}): {', '.join(failed_names)}")
+                        else:
+                            self._log(
+                                f"[DONE | {format_duration(end_elapsed)}] ✅ Hoàn tất lô: "
+                                f"{len(results_snapshot)}/{self._total} trang "
+                                f"| Retry: {total_retries} | Trang trống: {empty_pages}"
+                            )
+                            failed_names = [r.filename for _, r in sorted(results_snapshot.items()) if r.failed]
+                            if failed_names:
+                                self._log(f"❌ Trang lỗi cần Re-OCR thủ công ({len(failed_names)}): {', '.join(failed_names)}")
                     any_failed = any(r.failed for r in (results_snapshot or {}).values())
                     if self._checkpoint_file is not None and self._clear_on_complete and not any_failed:
                         with self._checkpoint_done:

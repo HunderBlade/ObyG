@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   SourceLanguage,
+  TargetLanguage,
   TranslationViewMode,
 } from "../../api/types";
 import type { EditSession } from "../../hooks/useEditSession";
+import { useI18n } from "../../lib/i18n";
 import { renderRubySegments } from "../../lib/ruby";
 import {
   deleteRows,
@@ -28,6 +30,7 @@ interface Props {
   hasAnyTranslation: boolean;
   translationEnabled?: boolean;
   sourceLanguage?: SourceLanguage;
+  targetLanguage?: TargetLanguage;
   fontPx: number;
   viewMode: TranslationViewMode;
   onOpenTranslateModal: () => void;
@@ -71,6 +74,7 @@ export function EditPanel({
   hasAnyTranslation,
   translationEnabled = true,
   sourceLanguage = "jp",
+  targetLanguage = "vi",
   fontPx,
   viewMode,
   onOpenTranslateModal,
@@ -90,6 +94,7 @@ export function EditPanel({
     scheduleTypingCommit,
     commitItems: onItemsChange,
   } = session;
+  const { t } = useI18n();
   const items = editPage?.items ?? [];
   const confirmOpen = useConfirmOpen();
   const canUndo = editPage?.can_undo ?? false;
@@ -422,6 +427,7 @@ export function EditPanel({
         hasAnyTranslation={hasAnyTranslation}
         translationEnabled={translationEnabled}
         sourceLanguage={sourceLanguage}
+        targetLanguage={targetLanguage}
         fontPx={fontPx}
         viewMode={viewMode}
         isTranslating={isTranslating}
@@ -443,7 +449,7 @@ export function EditPanel({
       >
         {items.length === 0 ? (
           <div className="py-16 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            Chưa có dòng thoại nào. Bấm + để thêm hoặc Khoanh vùng Re-OCR.
+            {t("edit.emptyPage")}
           </div>
         ) : (
           items.map((item, idx) => {
@@ -470,12 +476,12 @@ export function EditPanel({
                   }}
                   className={`cursor-text break-words rounded selectable ${extraClass}`}
                   style={{ fontSize: `${fontPx}px`, lineHeight: 1.65 }}
-                  title="Bấm để sửa văn bản tiếng Nhật"
+                  title={t("edit.rubyClickTitle")}
                 >
                   {item.ruby_text || item.text ? (
                     renderRubySegments(item.ruby_text || item.text || "")
                   ) : (
-                    <span style={{ color: "var(--text-muted)" }}>Text mới...</span>
+                    <span style={{ color: "var(--text-muted)" }}>{t("edit.srcPlaceholder")}</span>
                   )}
                 </div>
               ) : (
@@ -486,7 +492,7 @@ export function EditPanel({
                   fontPx={fontPx}
                   viewMode={effectiveView}
                   value={item.text}
-                  placeholder="Text mới..."
+                  placeholder={t("edit.srcPlaceholder")}
                   onFocus={() => {
                     setFocusField("text");
                     if (activeSelection.length > 1 || !isPrimary) onSelectRow(idx);
@@ -569,7 +575,7 @@ export function EditPanel({
                           ? "var(--accent)"
                           : "var(--text-muted)",
                   }}
-                  title="Kéo để sắp xếp • Ctrl+Click chọn nhiều • Shift+Click chọn dải"
+                  title={t("edit.rowSelectTitle")}
                 >
                   {item.id}
                 </div>
@@ -584,7 +590,7 @@ export function EditPanel({
                       fontPx={fontPx}
                       viewMode={effectiveView}
                       value={item.vi_text || ""}
-                      placeholder="Bản dịch..."
+                      placeholder={t("edit.tgtPlaceholder")}
                       onFocus={() => {
                         setFocusField("vi_text");
                         if (activeSelection.length > 1 || !isPrimary) onSelectRow(idx);
@@ -604,7 +610,7 @@ export function EditPanel({
                       fontPx={fontPx}
                       viewMode={effectiveView}
                       value={item.vi_text || ""}
-                      placeholder="Bản dịch tiếng Việt..."
+                      placeholder={t("edit.tgtPlaceholder")}
                       onFocus={() => {
                         setFocusField("vi_text");
                         if (activeSelection.length > 1 || !isPrimary) onSelectRow(idx);
@@ -626,7 +632,7 @@ export function EditPanel({
                     fontPx={fontPx}
                     viewMode={effectiveView}
                     value={item.vi_text || ""}
-                    placeholder="Bản dịch tiếng Việt..."
+                    placeholder={t("edit.tgtPlaceholder")}
                     onFocus={() => {
                       setFocusField("vi_text");
                       if (activeSelection.length > 1 || !isPrimary) onSelectRow(idx);
@@ -676,7 +682,7 @@ export function EditPanel({
               return (
                 <>
                   <span className="font-semibold shrink-0" style={{ color: "var(--accent)" }}>
-                    Di chuyển dòng thoại #{rowItem?.id ?? rowIdx + 1}
+                    {t("edit.dragSingle", { id: rowItem?.id ?? rowIdx + 1 })}
                   </span>
                   {shortPreview && (
                     <span className="truncate" style={{ color: "var(--text-muted)" }}>
@@ -689,7 +695,7 @@ export function EditPanel({
           ) : (
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-semibold" style={{ color: "var(--accent)" }}>
-                Di chuyển {dragState.draggedIndices.length} dòng thoại
+                {t("edit.dragMulti", { count: dragState.draggedIndices.length })}
               </span>
               <span className="flex items-center gap-1">
                 {dragState.draggedIndices.slice(0, 4).map((idx) => (

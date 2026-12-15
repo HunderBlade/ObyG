@@ -80,7 +80,7 @@ class ServerAppState:
         self._job_meta = JobSnapshot(kind=JobKind.IDLE)
         self._active_key_pool: ApiKeyPool | None = None
         self.progress_ratio: float = 0.0
-        self.status_text: str = "Sẵn sàng xử lý"
+        self.status_text: str = "Ready" if self._config.ui_language == "en" else "Sẵn sàng xử lý"
 
         self._runner: OcrBatchRunner | None = None
         self._translate_cancel_event: threading.Event | None = None
@@ -105,6 +105,10 @@ class ServerAppState:
         self._translation = TranslationService(self)
         self._edit = EditService(self)
         self._updater = UpdateService(self)
+
+    @property
+    def is_en(self) -> bool:
+        return self._config.ui_language == "en"
 
     @property
     def image_files(self) -> list[Path]:
@@ -295,6 +299,8 @@ class ServerAppState:
             "check_update": bool(cfg.check_update),
             "checkpoint_storage_mode": cfg.checkpoint_storage_mode,
             "theme": cfg.theme,
+            "ui_language": cfg.ui_language,
+            "target_language": cfg.target_language,
             "edit_split_ratio": cfg.edit_split_ratio,
         }
 
@@ -303,6 +309,7 @@ class ServerAppState:
             self._config.translation_mode,
             self._config.prompt_mode,
             source_language=self._config.source_language,
+            target_language=self._config.target_language,
         )
         return {"enabled": policy.enabled, "auto_after_ocr": policy.auto_after_ocr}
 
@@ -372,12 +379,19 @@ class ServerAppState:
             }
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        status_changed: str | None = None
         with self._lock:
+            old_lang = self._config.ui_language
             new_cfg = apply_config_patch(self._config, patch)
             self._config = new_cfg
             save_config(self._config_file, new_cfg)
+            if new_cfg.ui_language != old_lang and self.status_text in ("Sẵn sàng xử lý", "Ready"):
+                self.status_text = "Ready" if new_cfg.ui_language == "en" else "Sẵn sàng xử lý"
+                status_changed = self.status_text
             data = self._serialize_config()
         self.publish("config", data)
+        if status_changed is not None:
+            self.publish("progress", {"status_text": status_changed})
         return data
 
     # ------------------------------------------------------------------
@@ -425,7 +439,7 @@ class ServerAppState:
                     "label": r.label,
                     "ok": r.ok,
                     "kind": str(r.error_kind) if r.error_kind is not None else None,
-                    "detail": r.message_vi,
+                    "detail": (r.message_en or r.message_vi) if cfg.ui_language == "en" else r.message_vi,
                 }
                 for idx, r in enumerate(ordered_results)
             ],
@@ -471,10 +485,16 @@ class ServerAppState:
             self._last_translation_settings.clear()
             self._job_meta = JobSnapshot(kind=JobKind.IDLE)
             self.progress_ratio = 0.0
-            self.status_text = "Sẵn sàng xử lý"
+            is_en = self.is_en
+            self.status_text = "Ready" if is_en else "Sẵn sàng xử lý"
             self._media.clear()
             self.media_revision += 1
-        self.log(f"📁 Loaded {len(extracted)} files.", clear=True)
+        self.log(
+            f"📁 Loaded {len(extracted)} files."
+            if is_en
+            else f"📁 Đã nạp {len(extracted)} ảnh.",
+            clear=True,
+        )
         snap = self.get_snapshot()
         self.publish("state", snap)
         return snap
@@ -528,6 +548,7 @@ class ServerAppState:
         honorifics_mode: str | None = None,
         model: str | None = None,
         thinking: str | None = None,
+        target_language: str | None = None,
         enter_edit_after: bool = False,
     ) -> dict[str, Any]:
         return self._translation.start_translation(
@@ -537,6 +558,7 @@ class ServerAppState:
             honorifics_mode=honorifics_mode,
             model=model,
             thinking=thinking,
+            target_language=target_language,
             enter_edit_after=enter_edit_after,
         )
 

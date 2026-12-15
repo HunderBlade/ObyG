@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, X } from "lucide-react";
+import { useI18n } from "../../lib/i18n";
 
 export interface ConfirmOptions {
   title: string;
@@ -32,6 +33,7 @@ export function useConfirmOpen(): boolean {
 }
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [pending, setPending] = useState<PendingConfirm | null>(null);
   const pendingRef = useRef<PendingConfirm | null>(null);
 
@@ -124,7 +126,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={() => settle(false)}
                 className="p-1 rounded hover:opacity-75 cursor-pointer shrink-0"
-                aria-label="Đóng"
+                aria-label={t("common.close")}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -148,7 +150,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                   color: "var(--text-main)",
                 }}
               >
-                {pending.options.cancelText ?? "Hủy"}
+                {pending.options.cancelText ?? t("common.cancel")}
               </button>
               <button
                 type="button"
@@ -159,7 +161,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                   color: isDanger ? "#ffffff" : "var(--on-accent)",
                 }}
               >
-                {pending.options.confirmText ?? "Xác nhận"}
+                {pending.options.confirmText ?? t("common.confirm")}
               </button>
             </div>
           </div>

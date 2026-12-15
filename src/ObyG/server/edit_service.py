@@ -235,6 +235,7 @@ class EditService:
             files = list(s.image_files)
             export_furi = bool(s._config.export_furigana)
             source_lang = s._config.source_language
+            target_lang = s._config.target_language
             include_source = bool(s._config.export_include_source)
             include_vi = bool(s._config.export_include_vi)
             include_bilingual = bool(s._config.export_include_bilingual)
@@ -254,7 +255,11 @@ class EditService:
             }
         has_trans = has_any_translation(results)
         jp_text = format_chapter_export_text(files, results, field="text")
-        src_path, vi_path = derive_bilingual_export_paths(dest, source_language=source_lang)
+        src_path, vi_path = derive_bilingual_export_paths(
+            dest,
+            source_language=source_lang,
+            target_language=target_lang,
+        )
         written: list[str] = []
         if has_trans:
             if include_source:
@@ -292,7 +297,8 @@ class EditService:
         if dest is None:
             raise ValueError("Chưa có đường dẫn xuất file.")
         written = self.export_to_path(dest)
-        s.log(f"💾 Đã lưu nháp: {', '.join(Path(p).name for p in written)}")
+        names = ", ".join(Path(p).name for p in written)
+        s.log(f"💾 Saved draft: {names}" if s.is_en else f"💾 Đã lưu nháp: {names}")
         return {"paths": written}
 
     def export_chapter(self, dest_path: str | None = None) -> dict[str, Any]:
@@ -301,7 +307,8 @@ class EditService:
         if dest is None:
             raise ValueError("Chưa có đường dẫn xuất file.")
         written = self.export_to_path(dest)
-        s.log(f"✅ Đã xuất file: {', '.join(Path(p).name for p in written)}")
+        names = ", ".join(Path(p).name for p in written)
+        s.log(f"✅ Exported: {names}" if s.is_en else f"✅ Đã xuất file: {names}")
         return {"paths": written}
 
     @staticmethod
@@ -413,7 +420,7 @@ class EditService:
             work_dir=opened.work_dir,
             cp_file=opened.primary_file,
             backup_file=opened.backup_file,
-            status_message="Đã mở lại Edit Mode ({count} trang)",
+            status_message="Reopened Edit Mode ({count} pages)" if s.is_en else "Đã mở lại Edit Mode ({count} trang)",
         )
 
     def reopen_exported_txt(self, txt_path: str) -> dict[str, Any]:
@@ -427,11 +434,18 @@ class EditService:
             pair_separator=cfg.export_pair_separator,
             include_line_numbers=bool(cfg.export_include_line_numbers),
         )
-        status_message = (
-            "Đã dựng Chương đã lưu từ file .txt ({count} trang)"
-            if opened.reconstructed
-            else "Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)"
-        )
+        if s.is_en:
+            status_message = (
+                "Rebuilt Saved Chapter from .txt ({count} pages)"
+                if opened.reconstructed
+                else "Reopened Edit Mode from .txt + checkpoint ({count} pages)"
+            )
+        else:
+            status_message = (
+                "Đã dựng Chương đã lưu từ file .txt ({count} trang)"
+                if opened.reconstructed
+                else "Đã mở lại Edit Mode từ .txt + checkpoint ({count} trang)"
+            )
         snap = self._load_checkpoint_into_state(
             opened.checkpoint,
             work_dir=opened.work_dir,
@@ -445,7 +459,11 @@ class EditService:
             for w in opened.warnings:
                 s.log(f"⚠️ {w}")
             with s._lock:
-                s.status_text = f"Đã mở lại ({len(s.ocr_results)} trang) — {opened.warnings[0]}"
+                s.status_text = (
+                    f"Reopened ({len(s.ocr_results)} pages) — {opened.warnings[0]}"
+                    if s.is_en
+                    else f"Đã mở lại ({len(s.ocr_results)} trang) — {opened.warnings[0]}"
+                )
             snap = s.get_snapshot()
             s.publish("state", snap)
         return snap
@@ -465,7 +483,11 @@ class EditService:
             s.active_work_dir = folder
             s.output_file = build_default_export_path(new_images)
             s.folder_output_path = folder_export_path([str(folder)], new_images)
-            s.status_text = f"Đã gắn thư mục ảnh ({has_img_count}/{total_count} trang có ảnh)"
+            s.status_text = (
+                f"Attached image folder ({has_img_count}/{total_count} pages have images)"
+                if s.is_en
+                else f"Đã gắn thư mục ảnh ({has_img_count}/{total_count} trang có ảnh)"
+            )
 
         self.persist_checkpoint()
         snap = s.get_snapshot()
