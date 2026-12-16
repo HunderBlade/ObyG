@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import threading
 import traceback
-from typing import Literal
+from typing import Any, Literal
 import urllib.request
 
 import webview
@@ -39,6 +40,9 @@ class JsBridge:
     @property
     def should_force_close(self) -> bool:
         return self._force_close
+
+    def force_close(self) -> None:
+        self._force_close = True
 
     def confirm_close(self) -> None:
         self._force_close = True
@@ -263,11 +267,42 @@ def _destroy_window_icons(handles: list[int]) -> None:
         pass
 
 
+def _patch_pywebview_winforms_on_close(winforms_module: Any = None) -> bool:
+    """Guard pywebview BrowserForm.on_close against duplicate WM_CLOSE KeyError."""
+    if winforms_module is None:
+        if not sys.platform.startswith("win"):
+            return False
+        try:
+            import webview.platforms.winforms as winforms_module
+        except Exception:
+            return False
+
+    browser_view = getattr(winforms_module, "BrowserView", None)
+    browser_form = getattr(browser_view, "BrowserForm", None)
+    orig = getattr(browser_form, "on_close", None)
+    if orig is None:
+        return False
+    if getattr(orig, "_obyg_idempotent", False):
+        return True
+
+    def _safe_on_close(self: Any, *args: Any, **kwargs: Any) -> Any:
+        instances = getattr(browser_view, "instances", None)
+        uid = getattr(self, "uid", None)
+        if isinstance(instances, dict) and uid not in instances:
+            return None
+        return orig(self, *args, **kwargs)
+
+    _safe_on_close._obyg_idempotent = True  # type: ignore[attr-defined]
+    browser_form.on_close = _safe_on_close
+    return True
+
+
 def main() -> None:
     if "--smoke-test" in sys.argv[1:]:
         raise SystemExit(run_smoke_test())
 
     _set_windows_app_id()
+    _patch_pywebview_winforms_on_close()
     state = ServerAppState()
     server = ObyGLocalServer(state=state)
     server.start()
@@ -282,7 +317,24 @@ def main() -> None:
         min_size=(1020, 660),
     )
     bridge.attach(window)
-    state.set_exit_handler(window.destroy)
+
+    exit_requested = threading.Event()
+
+    def _request_app_exit() -> None:
+        if exit_requested.is_set():
+            return
+        exit_requested.set()
+        bridge.force_close()
+        try:
+            server.stop()
+        except Exception:
+            pass
+        try:
+            window.destroy()
+        except Exception:
+            pass
+
+    state.set_exit_handler(_request_app_exit)
 
     def _on_drop(event) -> None:
         files = (event or {}).get("dataTransfer", {}).get("files", []) or []

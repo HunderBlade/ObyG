@@ -46,6 +46,32 @@ class TestDesktopSmoke(unittest.TestCase):
                 self.assertNotEqual(hicon, 0, f"Windows LoadImageW failed for {size}x{size} icon")
                 ctypes.windll.user32.DestroyIcon(hicon)
 
+    def test_patch_pywebview_winforms_on_close_prevents_double_close_keyerror(self) -> None:
+        from types import SimpleNamespace
+        from ObyG.desktop import _patch_pywebview_winforms_on_close
+
+        class _FakeBrowserView:
+            instances: dict[str, object] = {}
+
+            class BrowserForm:
+                def __init__(self, uid: str) -> None:
+                    self.uid = uid
+
+                def on_close(self, *_: object) -> None:
+                    del _FakeBrowserView.instances[self.uid]
+
+        fake_mod = SimpleNamespace(BrowserView=_FakeBrowserView)
+        form = _FakeBrowserView.BrowserForm("master")
+        _FakeBrowserView.instances["master"] = form
+
+        self.assertTrue(_patch_pywebview_winforms_on_close(fake_mod))
+        self.assertTrue(_patch_pywebview_winforms_on_close(fake_mod))
+
+        form.on_close()
+        self.assertNotIn("master", _FakeBrowserView.instances)
+        # Duplicate WM_CLOSE must be a safe no-op rather than raising KeyError('master')
+        form.on_close()
+
 
 if __name__ == "__main__":
     unittest.main()

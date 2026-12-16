@@ -144,7 +144,7 @@ class UpdateService:
                 exit_fn = s._on_request_exit
             self.publish_update_state()
             if exit_fn is not None:
-                timer = threading.Timer(0.4, exit_fn)
+                timer = threading.Timer(0.15, exit_fn)
                 timer.daemon = True
                 timer.start()
         except UpdateCancelledError:
