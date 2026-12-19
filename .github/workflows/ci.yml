@@ -96,15 +96,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Set up official signed Python 3.11
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
-      - name: Set up Python 3.11 & sync build dependencies
-        run: |
-          uv python install 3.11
-          uv sync --locked --extra build
+      - name: Sync build dependencies with signed Python 3.11
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          UV_PYTHON_DOWNLOADS: never
+        run: uv sync --locked --extra build --no-python-downloads --python "${{ steps.setup-python.outputs.python-path }}"
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
@@ -121,13 +128,22 @@ jobs:
 
       - name: Build Windows app directory (PyInstaller --onedir)
         shell: pwsh
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          UV_PYTHON_DOWNLOADS: never
         run: |
-          uv run pyinstaller packaging/ObyG.spec --clean --noconfirm
+          uv run --no-python-downloads --python "${{ steps.setup-python.outputs.python-path }}" pyinstaller packaging/ObyG.spec --clean --noconfirm
           if ($LASTEXITCODE -ne 0) {
             throw "PyInstaller failed with exit code $LASTEXITCODE."
           }
           if (-not (Test-Path "$PWD\dist\ObyG\ObyG.exe")) {
             throw "dist/ObyG/ObyG.exe not found after PyInstaller build."
+          }
+          foreach ($rel in @("dist\ObyG\_internal\python311.dll", "dist\ObyG\_internal\_ctypes.pyd")) {
+            $sig = Get-AuthenticodeSignature (Join-Path $PWD $rel)
+            if ($sig.Status -ne "Valid") {
+              throw "Expected valid Authenticode signature on $rel, got $($sig.Status) ($($sig.StatusMessage))."
+            }
           }
 
       - name: Smoke-test packaged ObyG.exe

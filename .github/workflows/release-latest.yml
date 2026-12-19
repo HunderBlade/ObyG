@@ -83,15 +83,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up official signed Python 3.11
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
-      - name: Set up Python 3.11 & sync locked build dependencies
-        run: |
-          uv python install 3.11
-          uv sync --locked --extra build
+      - name: Sync locked build dependencies with signed Python 3.11
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          UV_PYTHON_DOWNLOADS: never
+        run: uv sync --locked --extra build --no-python-downloads --python "${{ steps.setup-python.outputs.python-path }}"
 
       - name: Set up Node.js 24 & build desktop frontend
         uses: actions/setup-node@v7
@@ -109,8 +116,11 @@ jobs:
       - name: Compute unified build metadata
         id: meta
         shell: pwsh
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          UV_PYTHON_DOWNLOADS: never
         run: |
-          $version = (uv run python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['version'])").Trim()
+          $version = (uv run --no-python-downloads --python "${{ steps.setup-python.outputs.python-path }}" python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text('utf-8'))['project']['version'])").Trim()
           if ([string]::IsNullOrWhiteSpace($version)) {
             throw "Failed to read project.version from pyproject.toml."
           }
@@ -146,13 +156,22 @@ jobs:
 
       - name: Build Windows app directory (PyInstaller --onedir)
         shell: pwsh
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+          UV_PYTHON_DOWNLOADS: never
         run: |
-          uv run pyinstaller packaging/ObyG.spec --clean --noconfirm
+          uv run --no-python-downloads --python "${{ steps.setup-python.outputs.python-path }}" pyinstaller packaging/ObyG.spec --clean --noconfirm
           if ($LASTEXITCODE -ne 0) {
             throw "PyInstaller failed with exit code $LASTEXITCODE."
           }
           if (-not (Test-Path "$PWD\dist\ObyG\ObyG.exe")) {
             throw "dist/ObyG/ObyG.exe not found after PyInstaller build."
+          }
+          foreach ($rel in @("dist\ObyG\_internal\python311.dll", "dist\ObyG\_internal\_ctypes.pyd")) {
+            $sig = Get-AuthenticodeSignature (Join-Path $PWD $rel)
+            if ($sig.Status -ne "Valid") {
+              throw "Expected valid Authenticode signature on $rel, got $($sig.Status) ($($sig.StatusMessage))."
+            }
           }
 
       - name: Smoke-test packaged ObyG.exe
@@ -177,29 +196,68 @@ jobs:
 
       - name: Build Windows Installer (ObyG-Setup.exe & SHA-stamped copy)
         shell: pwsh
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
-            if ($cmd) {
-              $iscc = $cmd.Source
-            } else {
-              choco install innosetup -y --no-progress
+          $signtool = $null
+          $pfxPath = $null
+          $canSign = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)
+          if ($canSign) {
+            $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -like "*\x64\signtool.exe" } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) {
+              throw "signtool.exe not found on runner while signing secrets are configured."
+            }
+            $pfxPath = Join-Path $env:RUNNER_TEMP "obyg-signing.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+          }
+
+          try {
+            if ($canSign) {
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 "$PWD\dist\ObyG\ObyG.exe"
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to sign dist\ObyG\ObyG.exe (exit $LASTEXITCODE)."
+              }
+            }
+
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) {
+                $iscc = $cmd.Source
+              } else {
+                choco install innosetup -y --no-progress
+              }
+            }
+            if (-not (Test-Path $iscc)) {
+              throw "ISCC.exe not found after Inno Setup installation."
+            }
+            $version = "${{ steps.meta.outputs.version }}"
+            $shaAsset = "${{ steps.meta.outputs.sha_asset }}"
+            & $iscc "/DMyAppVersion=$version" "packaging\ObyG.iss"
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC.exe failed with exit code $LASTEXITCODE."
+            }
+            if (-not (Test-Path "$PWD\dist\ObyG-Setup.exe")) {
+              throw "dist/ObyG-Setup.exe not found after Inno Setup build."
+            }
+
+            if ($canSign) {
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 "$PWD\dist\ObyG-Setup.exe"
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to sign dist\ObyG-Setup.exe (exit $LASTEXITCODE)."
+              }
+            }
+
+            Copy-Item -Path "$PWD\dist\ObyG-Setup.exe" -Destination "$PWD\dist\$shaAsset" -Force
+          } finally {
+            if ($pfxPath -and (Test-Path $pfxPath)) {
+              Remove-Item -Force $pfxPath
             }
           }
-          if (-not (Test-Path $iscc)) {
-            throw "ISCC.exe not found after Inno Setup installation."
-          }
-          $version = "${{ steps.meta.outputs.version }}"
-          $shaAsset = "${{ steps.meta.outputs.sha_asset }}"
-          & $iscc "/DMyAppVersion=$version" "packaging\ObyG.iss"
-          if ($LASTEXITCODE -ne 0) {
-            throw "ISCC.exe failed with exit code $LASTEXITCODE."
-          }
-          if (-not (Test-Path "$PWD\dist\ObyG-Setup.exe")) {
-            throw "dist/ObyG-Setup.exe not found after Inno Setup build."
-          }
-          Copy-Item -Path "$PWD\dist\ObyG-Setup.exe" -Destination "$PWD\dist\$shaAsset" -Force
 
       - name: Generate update_manifest.json
         shell: pwsh
