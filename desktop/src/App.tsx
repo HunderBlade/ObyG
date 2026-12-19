@@ -26,7 +26,7 @@ import {
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.6", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.7", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,

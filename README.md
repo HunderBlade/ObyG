@@ -6,7 +6,8 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
-![Release](https://img.shields.io/github/v/release/HunderBlade/ObyG?label=Release)
+[![Release](https://img.shields.io/github/v/release/HunderBlade/ObyG?label=Release)](https://github.com/HunderBlade/ObyG/releases/latest)
+[![Download Windows](https://img.shields.io/badge/Download-Windows%20Installer-0078D6?logo=windows&logoColor=white)](https://github.com/HunderBlade/ObyG/releases/latest/download/ObyG-Setup.exe)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
@@ -14,6 +15,27 @@
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 A Windows desktop app for batch comic/manga OCR and translation powered by **Google Gemini**. Built with a bilingual **English / Vietnamese** UI (**React + TypeScript + Edge WebView2 via `pywebview`**) over a local HTTP/SSE bridge — featuring local ONNX text-region detection, multi-threaded batching, automatic **Saved Chapters** checkpoints, and side-by-side bilingual editing.
+
+---
+
+## Download & Installation (Windows)
+
+> **Direct download:** **[Download `ObyG-Setup.exe` (Latest)](https://github.com/HunderBlade/ObyG/releases/latest/download/ObyG-Setup.exe)** · **[Latest Release Notes](https://github.com/HunderBlade/ObyG/releases/latest)** · **[All Releases](https://github.com/HunderBlade/ObyG/releases)**
+
+### Requirements
+- **Windows 10 / 11 (64-bit)** (Microsoft Edge WebView2 Runtime is pre-installed on Windows 11 and modern Windows 10).
+- A **Google Gemini API key** (from [Google AI Studio](https://aistudio.google.com/apikey) or Vertex AI Express).
+
+### Installation Steps
+1. Open the **[GitHub Releases](https://github.com/HunderBlade/ObyG/releases)** page (or go straight to **[Latest Release](https://github.com/HunderBlade/ObyG/releases/latest)**).
+2. Under **Assets**, download **`ObyG-Setup.exe`** (rolling latest build) — or pick a pinned `vX.Y.Z` release if you want a fixed version.
+3. Run **`ObyG-Setup.exe`** and follow the installer prompts.
+   - If Windows SmartScreen shows *"Windows protected your PC"* (unsigned indie build), click **More info** → **Run anyway**.
+4. Launch **ObyG** from the Start Menu or Desktop shortcut, then enter your Gemini API key in the Setup screen.
+
+### Updating
+- ObyG checks for updates automatically and lets you download and install new releases directly inside the app.
+- User data and encrypted API keys are preserved in `%LOCALAPPDATA%\ObyG\ObyG_Data\` across updates.
 
 ---
 
@@ -34,13 +56,6 @@ A Windows desktop app for batch comic/manga OCR and translation powered by **Goo
   - Automatic per-page checkpoints (stored in app data or in the OCR folder with an app backup), reopen from **Saved Chapters** (two-step delete confirmation) or exported `.txt` files, including text-only mode and folder re-attachment.
   - Independent export checkboxes (**Source**, **Translation `_vi.txt` / `_en.txt`**, **Interleaved `_bilingual.txt`**) with customizable typesetting prefixes, unified `<name>_<lang>.txt` naming for untranslated chapters, and optional **Open output folder on Close**.
   - API keys stored on disk are encrypted with **Windows DPAPI** (`PBKDF2-HMAC` fallback off Windows).
-
----
-
-## Download (Windows)
-
-- Download the latest installer (`ObyG-Setup.exe`) from **[GitHub Releases](https://github.com/HunderBlade/ObyG/releases/latest)**.
-- In-app update checking and installation are built in.
 
 ---
 

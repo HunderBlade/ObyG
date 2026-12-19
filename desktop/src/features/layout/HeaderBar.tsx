@@ -58,7 +58,7 @@ export function HeaderBar({
     : connState === "reconnecting" || connState === "bootstrapping"
     ? "var(--warning)"
     : "var(--danger)";
-  const cleanVersion = (appVersion || "").replace(/^v/i, "").trim() || "0.5.6";
+  const cleanVersion = (appVersion || "").replace(/^v/i, "").trim() || "0.5.7";
   const shortSha = (buildSha || "").trim().slice(0, 7) || "dev";
   return (
     <header
