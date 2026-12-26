@@ -265,7 +265,7 @@ class EditService:
             if include_source:
                 write_text_atomic(src_path, jp_text)
                 written.append(str(src_path))
-            if include_vi:
+            if include_vi and (not include_source or vi_path != src_path):
                 vi_text = format_chapter_export_text(files, results, field="vi_text")
                 write_text_atomic(vi_path, vi_text)
                 written.append(str(vi_path))

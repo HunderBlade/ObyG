@@ -93,7 +93,7 @@ def ocr_page(
                     if debug_dir is not None:
                         save_raw_response(debug_dir, image_path, raw_text)
                     band_items, has_invalid = req.parse(raw_text)
-                    if not band_items or not has_invalid:
+                    if not has_invalid:
                         break
                     if box_attempt == 0 and log is not None:
                         log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")

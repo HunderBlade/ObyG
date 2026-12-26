@@ -709,7 +709,7 @@ def translate_chapter(
                 if is_fatal_api_error(exc) or isinstance(exc, AllKeysExhaustedError):
                     friendly = format_friendly_api_error(exc, redact_keys, ui_language=ui_language)
                 else:
-                    friendly = _sanitize_error_message(exc, redact_keys) or str(exc)
+                    friendly = _sanitize_error_message(exc, redact_keys) or "Translation error"
                 return TranslationResult(
                     translations=translations,
                     completed_pages=completed_pages,

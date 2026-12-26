@@ -7,6 +7,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from ObyG.editor.export import has_any_translation
+from ObyG.infra.api_errors import redact_secrets
 from ObyG.infra.gemini_client import create_genai_client
 from ObyG.translation.policy import resolve_translation_policy
 from ObyG.translation.translator import TRANSLATION_CONTEXT_TAIL_LINES, translate_chapter
@@ -104,9 +105,20 @@ class TranslationService:
             cfg = s._ocr.build_runtime_config(model_override=eff_model, thinking_override=eff_thinking)
             if not cfg.api_key:
                 raise ValueError("Chưa nhập API Key.")
+            if scope == "page":
+                if not isinstance(page_index, int) or isinstance(page_index, bool) or page_index not in s.ocr_results:
+                    raise ValueError(
+                        "Invalid page_index for scope='page'."
+                        if s._config.ui_language == "en"
+                        else "page_index không hợp lệ cho chế độ dịch 1 trang."
+                    )
+                target_pages = [page_index]
+            else:
+                target_pages = sorted(s.ocr_results.keys())
             s._workspace.start_translation()
             key_pool = s.build_key_pool()
             s._active_key_pool = key_pool
+            redact_keys = (cfg.api_key, *cfg.ocr_api_keys)
             hon = normalize_honorifics_mode(honorifics_mode or s._config.translation_honorifics)
             if context_text is None:
                 context_text = (
@@ -120,7 +132,11 @@ class TranslationService:
                 "honorifics_mode": hon,
                 "context_text": context_text,
             }
-            target_pages = [page_index] if scope == "page" and page_index is not None else sorted(s.ocr_results.keys())
+            plain_text_snapshots = {
+                p: [str(it.get("text", "")) for it in s.ocr_results[p]]
+                for p in target_pages
+                if p in s.ocr_results
+            }
             snapshot_results = {
                 p: s.doc.with_furigana(p, copy.deepcopy(s.ocr_results[p]))
                 for p in target_pages
@@ -138,10 +154,12 @@ class TranslationService:
         s.publish("state", s.get_snapshot())
 
         def _worker() -> None:
-            from google import genai
-
-            client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
+            client = None
+            crashed = False
             try:
+                from google import genai
+
+                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
                 res = translate_chapter(
                     client=client,
                     model=cfg.model,
@@ -166,6 +184,19 @@ class TranslationService:
                     # event): drop its results instead of overwriting the user's data.
                     if s._translate_cancel_event is cancel_ev:
                         for p, vi_lines in res.translations.items():
+                            snap_texts = plain_text_snapshots.get(p)
+                            cur_items = s.ocr_results.get(p)
+                            if (
+                                snap_texts is not None
+                                and cur_items is not None
+                                and [str(it.get("text", "")) for it in cur_items] != snap_texts
+                            ):
+                                s.log(
+                                    f"⚠️ Page {p + 1} changed during translation; skipped applying stale lines."
+                                    if ui_lang == "en"
+                                    else f"⚠️ Trang {p + 1} đã được sửa trong lúc dịch; bỏ qua ghi đè."
+                                )
+                                continue
                             s.doc.apply_page_translation(p, vi_lines)
                         if res.error_message:
                             if ui_lang == "en":
@@ -204,17 +235,19 @@ class TranslationService:
                         else f"❌ Lỗi dịch: {res.error_message}"
                     )
             except Exception as exc:
+                crashed = True
+                safe_err = redact_secrets(str(exc), redact_keys).strip() or type(exc).__name__
                 s.log(
-                    f"❌ Translation error: {exc}"
+                    f"❌ Translation error: {safe_err}"
                     if ui_lang == "en"
-                    else f"❌ Lỗi dịch: {exc}"
+                    else f"❌ Lỗi dịch: {safe_err}"
                 )
                 with s._lock:
                     if s._translate_cancel_event is cancel_ev:
                         s.status_text = (
-                            f"Translation error: {exc}"
+                            f"Translation error: {safe_err}"
                             if ui_lang == "en"
-                            else f"Lỗi dịch: {exc}"
+                            else f"Lỗi dịch: {safe_err}"
                         )
             finally:
                 if hasattr(client, "close"):
@@ -234,7 +267,8 @@ class TranslationService:
                         s._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 if owner:
                     s._edit.persist_checkpoint()
-                    s.publish("job_done", {"kind": "translate", "snapshot": s.get_snapshot()})
+                    done_kind = "translate_error" if crashed else "translate"
+                    s.publish("job_done", {"kind": done_kind, "snapshot": s.get_snapshot()})
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"started": True}

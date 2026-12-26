@@ -15,6 +15,8 @@ import threading
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+from ObyG.infra.api_errors import redact_secrets
+from ObyG.infra.error_log import log_event
 from ObyG.server.state import ServerAppState
 from ObyG.workspace.state import InvalidStateTransitionError
 
@@ -90,7 +92,7 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
     def _is_valid_host(self) -> bool:
         host = (self.headers.get("Host") or "").strip().lower()
         if not host:
-            return True
+            return False
         port = self.server.obyg.port
         return host in {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
 
@@ -120,11 +122,17 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw_length = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise ValueError(f"Invalid Content-Length header: {raw_length!r}") from exc
         if length <= 0:
             return {}
         if length > MAX_JSON_BODY_BYTES:
@@ -152,8 +160,13 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             status = HTTPStatus.CONFLICT if map_runtime_conflict else HTTPStatus.BAD_REQUEST
             self._send_json(status, {"error": str(exc)})
-        except Exception as exc:
+        except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            cfg = self.server.obyg.state._config
+            safe_detail = redact_secrets(str(exc), (cfg.api_key, *cfg.ocr_api_keys))
+            log_event("http_api_error", path=self.path, error=type(exc).__name__, detail=safe_detail)
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": safe_detail})
 
     def _serve_static(self, raw_path: str) -> None:
         dist = self.server.obyg.dist_dir.resolve()
@@ -182,6 +195,8 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
 
         obyg = self.server.obyg

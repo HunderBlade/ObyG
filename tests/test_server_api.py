@@ -146,6 +146,58 @@ class TestLocalServerApi(unittest.TestCase):
         self.state.update_config({"ui_language": "vi"})
         self.assertEqual(self.state.status_text, "Sẵn sàng xử lý")
 
+    def test_security_headers_and_error_status_mapping(self) -> None:
+        from unittest.mock import patch
+
+        req = urllib.request.Request(
+            f"{self.server.base_url}/api/state",
+            headers={"X-ObyG-Token": "test-secret-token"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+
+        with patch.object(self.state, "get_snapshot", side_effect=KeyError("boom")):
+            req500 = urllib.request.Request(
+                f"{self.server.base_url}/api/state",
+                headers={"X-ObyG-Token": "test-secret-token"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req500, timeout=5)
+            self.assertEqual(ctx.exception.code, 500)
+            ctx.exception.close()
+
+    def test_empty_host_rejected_and_500_redacts_api_key(self) -> None:
+        import http.client
+        from unittest.mock import patch
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
+        try:
+            conn.putrequest("GET", "/api/state", skip_host=True)
+            conn.putheader("X-ObyG-Token", "test-secret-token")
+            conn.putheader("Host", "")
+            conn.endheaders()
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 403)
+        finally:
+            conn.close()
+
+        secret = "AIzaTestLeakSecretKey1234567890"
+        self.state.update_config({"api_key": secret})
+        with patch.object(self.state, "get_snapshot", side_effect=KeyError(f"boom {secret}")):
+            req500 = urllib.request.Request(
+                f"{self.server.base_url}/api/state",
+                headers={"X-ObyG-Token": "test-secret-token"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req500, timeout=5)
+            body = ctx.exception.read().decode("utf-8")
+            self.assertEqual(ctx.exception.code, 500)
+            self.assertNotIn(secret, body)
+            self.assertIn("***", body)
+            ctx.exception.close()
+
     def test_desktop_module_imports_and_jsbridge_init(self) -> None:
         from ObyG.desktop import JsBridge
 

@@ -18,6 +18,7 @@ import { useEditSession, type EditSession } from "./hooks/useEditSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
 import { I18nProvider } from "./lib/i18n";
+import { deriveOptimisticTranslationPolicy } from "./lib/translationPolicy";
 import {
   getSoundEnabled,
   playNotificationSound,
@@ -26,7 +27,7 @@ import {
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.7", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.8", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -165,13 +166,10 @@ export default function App() {
     const cfg = await api.updateConfig(patch);
     setSnapshot((prev) => {
       if (!prev) return prev;
-      const effectiveLang = cfg.source_language ?? (cfg.prompt_mode === "manga_vi" ? "vi" : "jp");
-      const enabled = effectiveLang !== "vi";
-      const auto_after_ocr = enabled && cfg.translation_mode === "before";
       return {
         ...prev,
         config: cfg,
-        translation_policy: { enabled, auto_after_ocr },
+        translation_policy: deriveOptimisticTranslationPolicy(cfg),
       };
     });
   };

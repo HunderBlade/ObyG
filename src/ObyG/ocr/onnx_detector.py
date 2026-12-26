@@ -482,7 +482,12 @@ def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
     ra = a.bubble_box if a.bubble_box is not None else a.rect
     rb = b.bubble_box if b.bubble_box is not None else b.rect
     # b is strictly above a with horizontal overlap (same vertical column)
-    if rb[3] <= ra[1] + 8.0 and min(ra[2], rb[2]) > max(ra[0], rb[0]):
+    if (
+        rb[3] <= ra[1] + 8.0
+        and rb[1] < ra[1]
+        and rb[3] < ra[3]
+        and min(ra[2], rb[2]) > max(ra[0], rb[0])
+    ):
         return True
     # b is strictly above a by a clear vertical gap (upper row before lower row)
     row_h = max(ra[3] - ra[1], rb[3] - rb[1])

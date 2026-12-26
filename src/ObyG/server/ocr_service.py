@@ -235,18 +235,6 @@ class OcrService:
             prev_primary, _ = s._checkpoint_store.resolve_existing(root_dir)
             prev_summary = load_checkpoint_summary(prev_primary) if prev_primary is not None else None
             preserved_chapter_name = prev_summary.chapter_name if prev_summary is not None else None
-            clear_checkpoint(cp_file)
-            if backup_file is not None:
-                clear_checkpoint(backup_file)
-            s.active_checkpoint_file = cp_file
-            s.active_backup_checkpoint_file = backup_file
-            s.active_work_dir = root_dir
-            if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
-                s._checkpoint_store.register_external(cp_file)
-            s._pending_chapter_name = preserved_chapter_name
-            s.doc.reset_for_ocr()
-            if s._workspace.phase == WorkspacePhase.EDITING:
-                s._workspace.phase = WorkspacePhase.READY
             s.progress_ratio = 0.0
             s._job_meta = JobSnapshot(kind=JobKind.OCR_RUNNING, progress_ratio=0.0, total=len(files))
             ui_lang = s._config.ui_language
@@ -360,8 +348,26 @@ class OcrService:
                     s.doc.ensure_page_history(0)
             s._edit.persist_checkpoint()
             if should_auto_translate:
-                s.start_translation(scope="chapter", enter_edit_after=True)
-                s.publish("job_done", {"kind": "ocr_to_translate", "snapshot": s.get_snapshot()})
+                try:
+                    s.start_translation(scope="chapter", enter_edit_after=True)
+                    s.publish("job_done", {"kind": "ocr_to_translate", "snapshot": s.get_snapshot()})
+                except Exception as exc:
+                    with s._lock:
+                        s._workspace.phase = WorkspacePhase.EDITING
+                        if s.image_files:
+                            s.current_img_index = 0
+                            s.doc.ensure_page_history(0)
+                        s.status_text = (
+                            f"Auto-translation skipped: {exc}"
+                            if ui_lang == "en"
+                            else f"Bỏ qua tự động dịch: {exc}"
+                        )
+                    s.log(
+                        f"⚠️ Could not start auto-translation: {exc}"
+                        if ui_lang == "en"
+                        else f"⚠️ Không thể bắt đầu tự động dịch: {exc}"
+                    )
+                    s.publish("job_done", {"kind": "ocr", "snapshot": s.get_snapshot()})
             else:
                 s.publish("job_done", {"kind": "ocr", "snapshot": s.get_snapshot()})
 
@@ -417,8 +423,29 @@ class OcrService:
         with s._lock:
             if s._workspace.job != JobKind.OCR_RUNNING:
                 return {"started": False}
+            clear_checkpoint(cp_file)
+            if backup_file is not None:
+                clear_checkpoint(backup_file)
+            s.active_checkpoint_file = cp_file
+            s.active_backup_checkpoint_file = backup_file
+            s.active_work_dir = root_dir
+            if s._config.checkpoint_storage_mode == CHECKPOINT_STORAGE_OCR_FOLDER:
+                s._checkpoint_store.register_external(cp_file)
+            s._pending_chapter_name = preserved_chapter_name
+            s.doc.reset_for_ocr()
+            if s._workspace.phase == WorkspacePhase.EDITING:
+                s._workspace.phase = WorkspacePhase.READY
             s._runner = runner
-        runner.start()
+        try:
+            runner.start()
+        except Exception:
+            with s._lock:
+                s._workspace.finish_ocr(enter_edit=False)
+                if s._runner is runner:
+                    s._runner = None
+                s._active_key_pool = None
+                s._job_meta = JobSnapshot(kind=JobKind.IDLE)
+            raise
         return {"started": True}
 
     def pause_ocr(self) -> dict[str, Any]:

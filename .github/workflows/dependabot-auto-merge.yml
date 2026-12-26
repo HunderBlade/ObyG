@@ -25,6 +25,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WF_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -78,6 +79,7 @@ jobs:
 
           event_name = os.environ.get("EVENT_NAME", "")
           head_branch = os.environ.get("HEAD_BRANCH", "")
+          head_sha = os.environ.get("HEAD_SHA", "")
           wf_conclusion = os.environ.get("WF_CONCLUSION", "")
           gh_repo = os.environ["GH_REPO"]
 
@@ -86,13 +88,16 @@ jobs:
               "--repo", gh_repo,
               "--state", "open",
               "--author", "app/dependabot",
-              "--json", "number,url,title,headRefName,baseRefName,commits,comments,statusCheckRollup",
+              "--json", "number,url,title,headRefName,headRefOid,baseRefName,commits,comments,statusCheckRollup",
           ]).stdout
           prs = json.loads(raw or "[]")
           matched = [
               pr for pr in prs
               if pr.get("baseRefName") == "main"
-              and (event_name != "workflow_run" or pr.get("headRefName") == head_branch)
+              and (
+                  event_name != "workflow_run"
+                  or (pr.get("headRefName") == head_branch and pr.get("headRefOid") == head_sha)
+              )
           ]
           if not matched:
               print("No matching open Dependabot PR.")

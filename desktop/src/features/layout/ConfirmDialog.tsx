@@ -32,6 +32,14 @@ export function useConfirmOpen(): boolean {
   return useContext(ConfirmOpenContext);
 }
 
+export function shouldConfirmOnEnter(
+  key: string,
+  target: { closest?: (selector: string) => unknown } | null | undefined,
+): boolean {
+  if (key !== "Enter") return false;
+  return !target?.closest?.("button");
+}
+
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const [pending, setPending] = useState<PendingConfirm | null>(null);
@@ -64,6 +72,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         e.stopPropagation();
         settle(false);
       } else if (e.key === "Enter") {
+        const target = e.target instanceof HTMLElement ? e.target : document.activeElement;
+        if (!shouldConfirmOnEnter(e.key, target instanceof HTMLElement ? target : null)) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         settle(true);
