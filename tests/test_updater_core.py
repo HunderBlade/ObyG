@@ -81,3 +81,39 @@ def test_is_update_available_prevents_downgrade() -> None:
         download_url="https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup.exe",
     )
     assert is_update_available(local, older) is False
+
+
+def test_check_for_update_rejects_oversized_manifest() -> None:
+    from ObyG.infra.updater import MAX_MANIFEST_BYTES, check_for_update
+
+    oversized = b"{" + (b"a" * (MAX_MANIFEST_BYTES + 10)) + b"}"
+    res = check_for_update(
+        force_in_dev=True,
+        opener=lambda req, timeout=8.0: _FakeResp(oversized),
+    )
+    assert res.status == "error"
+    assert "kích thước" in res.error_message
+
+
+def test_download_update_file_rejects_oversized_stream(tmp_path, monkeypatch) -> None:
+    import ObyG.infra.updater as updater
+
+    monkeypatch.setattr(updater, "MAX_INSTALLER_BYTES", 1024)
+    dest = tmp_path / "ObyG-Setup-abc.exe"
+    oversized = b"x" * 2048
+    url = "https://github.com/HunderBlade/ObyG/releases/download/latest/ObyG-Setup-abc.exe"
+
+    class _StreamResp(_FakeResp):
+        def __init__(self, payload: bytes) -> None:
+            super().__init__(payload)
+            self.headers = {}
+
+    with pytest.raises(updater.UpdateError, match="kích thước"):
+        updater.download_update_file(
+            url,
+            dest,
+            expected_sha256="a" * 64,
+            opener=lambda req, timeout=20.0: _StreamResp(oversized),
+        )
+    assert not dest.exists()
+    assert not dest.with_name(f"{dest.name}.part").exists()

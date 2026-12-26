@@ -157,3 +157,14 @@ ObyG/
 ├── GLOSSARY.md             # Thuật ngữ miền
 └── tests/                  # Bộ kiểm thử Python (pytest)
 ```
+
+---
+
+## Chính sách ký mã (Code Signing Policy)
+
+Dự án hướng tới sử dụng dịch vụ ký mã miễn phí của [SignPath.io](https://about.signpath.io/), chứng chỉ do [SignPath Foundation](https://signpath.org/) cấp (đang chờ nộp/duyệt hồ sơ).
+
+- **Người đóng góp & duyệt mã (Committers & Reviewers):** `HunderBlade`
+- **Người phê duyệt ký (Approvers):** `HunderBlade`
+- **Toàn vẹn bản build:** Mọi bản phát hành Windows (`ObyG.exe` và `ObyG-Setup.exe`) đều được build hoàn toàn trên GitHub-hosted runner từ repository công khai này qua [`.github/workflows/release-latest.yml`](.github/workflows/release-latest.yml).
+- **Chính sách quyền riêng tư:** ObyG chạy cục bộ trên máy người dùng, không thu thập telemetry, và chỉ gửi ảnh/văn bản trực tiếp tới endpoint Google Gemini API bằng API key do chính người dùng cung cấp.

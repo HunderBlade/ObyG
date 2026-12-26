@@ -431,7 +431,11 @@ class ServerAppState:
         by_key = {r.key: r for r in results}
         ordered_results = [by_key[k] for k in new_keys if k in by_key]
         if keys is None and new_keys and new_keys != target_keys:
-            self.update_config({"api_key": new_keys[0], "ocr_api_keys": new_keys[1:]})
+            with self._lock:
+                current_pool = list(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+                should_reorder = current_pool == target_keys
+            if should_reorder:
+                self.update_config({"api_key": new_keys[0], "ocr_api_keys": new_keys[1:]})
         return {
             "results": [
                 {

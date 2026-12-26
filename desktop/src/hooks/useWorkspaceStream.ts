@@ -78,7 +78,14 @@ export function useWorkspaceStream({
         : snap;
       snapshotRef.current = nextSnap;
       setSnapshot(nextSnap);
-      if (snap.is_edit_mode && !shouldPreserveEditPage?.()) {
+      const sameEditPage = Boolean(
+        prevSnap?.is_edit_mode &&
+          snap.is_edit_mode &&
+          sameChapterFiles(prevSnap, snap) &&
+          prevSnap.media_revision === snap.media_revision &&
+          prevSnap.job?.kind === snap.job?.kind,
+      );
+      if (snap.is_edit_mode && !shouldPreserveEditPage?.() && !sameEditPage) {
         void loadEditPage(preservedIndex);
       }
     });
@@ -121,14 +128,17 @@ export function useWorkspaceStream({
       const data = safeParseJson<{ kind: string; snapshot: WorkspaceSnapshot }>((ev as MessageEvent).data);
       if (!data) return;
       const { kind, snapshot: snap } = data;
+      const prevSnap = snapshotRef.current;
+      const sameChapter = Boolean(prevSnap && sameChapterFiles(prevSnap, snap));
+      snapshotRef.current = snap;
       setSnapshot(snap);
-      if (snap.is_edit_mode) {
+      if (snap.is_edit_mode && !(sameChapter && shouldPreserveEditPage?.())) {
         onEditSyncChange("clean");
         void loadEditPage(snap.current_img_index);
       }
       if (kind === "ocr" || kind === "translate") {
         playNotificationSound("success");
-      } else if (kind === "ocr_error") {
+      } else if (kind === "ocr_error" || kind === "translate_error") {
         playNotificationSound("error");
       }
     });

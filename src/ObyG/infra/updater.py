@@ -23,6 +23,8 @@ from ObyG.workspace.config import resolve_data_dir
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DOWNLOAD_CHUNK_BYTES = 65536
+MAX_MANIFEST_BYTES = 128 * 1024
+MAX_INSTALLER_BYTES = 512 * 1024 * 1024
 
 
 class UpdateError(Exception):
@@ -204,7 +206,9 @@ def check_for_update(
     open_fn = opener if opener is not None else urllib.request.urlopen
     try:
         with open_fn(req, timeout=timeout_sec) as resp:
-            raw_bytes = resp.read()
+            raw_bytes = resp.read(MAX_MANIFEST_BYTES + 1)
+        if len(raw_bytes) > MAX_MANIFEST_BYTES:
+            raise UpdateError(f"Manifest vượt quá giới hạn kích thước ({MAX_MANIFEST_BYTES} bytes).")
         raw_text = raw_bytes.decode("utf-8")
         manifest = parse_update_manifest(raw_text)
     except HTTPError as exc:
@@ -289,6 +293,10 @@ def download_update_file(
                 total_bytes = int(total_header) if total_header is not None else 0
             except (TypeError, ValueError):
                 total_bytes = 0
+            if total_bytes > MAX_INSTALLER_BYTES:
+                raise UpdateError(
+                    f"Tệp bộ cài vượt quá giới hạn kích thước ({MAX_INSTALLER_BYTES} bytes)."
+                )
 
             downloaded = 0
             with open(part_path, "wb") as out:
@@ -298,6 +306,10 @@ def download_update_file(
                     chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
                     if not chunk:
                         break
+                    if downloaded + len(chunk) > MAX_INSTALLER_BYTES:
+                        raise UpdateError(
+                            f"Tệp bộ cài vượt quá giới hạn kích thước ({MAX_INSTALLER_BYTES} bytes)."
+                        )
                     out.write(chunk)
                     downloaded += len(chunk)
                     if on_progress is not None:

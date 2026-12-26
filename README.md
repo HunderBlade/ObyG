@@ -156,3 +156,14 @@ ObyG/
 ├── GLOSSARY.md             # Domain glossary
 └── tests/                  # Python test suite (pytest)
 ```
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (application pending approval).
+
+- **Committers and Reviewers:** `HunderBlade`
+- **Approvers:** `HunderBlade`
+- **Build Integrity:** All Windows release binaries (`ObyG.exe` and `ObyG-Setup.exe`) are built strictly from this public repository on GitHub-hosted runners via [`.github/workflows/release-latest.yml`](.github/workflows/release-latest.yml).
+- **Privacy Policy:** ObyG runs locally on your machine, does not collect telemetry, and only sends images/text directly to the Google Gemini API endpoint using the API key you provide.

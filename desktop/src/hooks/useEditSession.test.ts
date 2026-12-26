@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { EditSessionController } from "./useEditSession";
+import { shouldConfirmOnEnter } from "../features/layout/ConfirmDialog";
+import { deriveOptimisticTranslationPolicy } from "../lib/translationPolicy";
+import { EditSessionController, isStaleEditAction } from "./useEditSession";
 
 describe("EditSessionController", () => {
   it("flushes pending typing before subsequent edit command on same page", async () => {
@@ -139,5 +141,59 @@ describe("EditSessionController", () => {
     await vi.advanceTimersByTimeAsync(450);
     await expect(ctrl.flushTyping(0, async () => {})).resolves.toBeUndefined();
     vi.useRealTimers();
+  });
+});
+
+describe("adversarial review guards", () => {
+  it("detects stale async edit actions when page or sequence changed", () => {
+    expect(isStaleEditAction(0, 0, 3, 3)).toBe(false);
+    expect(isStaleEditAction(0, 1, 3, 3)).toBe(true);
+    expect(isStaleEditAction(0, 0, 3, 4)).toBe(true);
+  });
+
+  it("does not confirm dialog on Enter when focus is inside a button", () => {
+    const buttonTarget = { closest: (sel: string) => (sel === "button" ? {} : null) };
+    const divTarget = { closest: () => null };
+    expect(shouldConfirmOnEnter("Enter", buttonTarget)).toBe(false);
+    expect(shouldConfirmOnEnter("Enter", divTarget)).toBe(true);
+    expect(shouldConfirmOnEnter("Escape", divTarget)).toBe(false);
+  });
+
+  it("derives optimistic translation policy from both source and target languages", () => {
+    expect(
+      deriveOptimisticTranslationPolicy({
+        source_language: "jp",
+        target_language: "vi",
+        prompt_mode: "manga_jp",
+        translation_mode: "before",
+      }),
+    ).toEqual({ enabled: true, auto_after_ocr: true });
+
+    expect(
+      deriveOptimisticTranslationPolicy({
+        source_language: "en",
+        target_language: "en",
+        prompt_mode: "manga_en",
+        translation_mode: "before",
+      }),
+    ).toEqual({ enabled: false, auto_after_ocr: false });
+
+    expect(
+      deriveOptimisticTranslationPolicy({
+        source_language: "vi",
+        target_language: "vi",
+        prompt_mode: "manga_vi",
+        translation_mode: "after",
+      }),
+    ).toEqual({ enabled: false, auto_after_ocr: false });
+
+    expect(
+      deriveOptimisticTranslationPolicy({
+        source_language: "vi",
+        target_language: "en",
+        prompt_mode: "manga_vi",
+        translation_mode: "after",
+      }),
+    ).toEqual({ enabled: true, auto_after_ocr: false });
   });
 });

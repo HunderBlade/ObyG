@@ -750,6 +750,10 @@ def _encrypt_secret(secret: str) -> str:
     protected = _dpapi_protect(raw)
     if protected is not None:
         return "dpapi:" + base64.b64encode(protected).decode("ascii")
+    if sys.platform == "win32":
+        from ObyG.infra.error_log import log_event
+
+        log_event("dpapi_protect_fallback", reason="falling back to enc1 obfuscation")
     salt = os.urandom(16)
     masked = _xor_keystream(raw, salt)
     return "enc1:" + base64.b64encode(salt + masked).decode("ascii")
@@ -906,7 +910,7 @@ def _keep_text(value: Any, current: str) -> str:
 # field name -> coercer(value, current_config). Every AppConfig field except the
 # coupled api_key/ocr_api_keys pair must have an entry (enforced by tests).
 _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
-    "model": lambda v, c: str(v or c.model).strip(),
+    "model": lambda v, c: (str(v).strip() or c.model) if v is not None else c.model,
     "thinking_level": lambda v, c: normalize_thinking_level(v) if isinstance(v, str) and v.strip() else c.thinking_level,
     "translation_model": lambda v, c: normalize_optional_model(v),
     "translation_thinking_level": lambda v, c: normalize_optional_thinking_level(v),
@@ -1024,7 +1028,10 @@ def write_text_atomic(path: Path, text: str, encoding: str = "utf-8") -> None:
     with _ATOMIC_WRITE_LOCK:
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file.write_text(text, encoding=encoding)
+            with open(tmp_file, "w", encoding=encoding) as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_file, target)
         except OSError:
             try:

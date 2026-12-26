@@ -327,6 +327,8 @@ def _parse_crop_response(
         if not isinstance(entry, dict):
             continue
         crop_id = entry.get("id")
+        if isinstance(crop_id, bool):
+            continue
         is_sfx = bool(entry.get("is_sfx"))
 
         if crop_id == 0:

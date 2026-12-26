@@ -159,6 +159,15 @@ interface UseEditSessionOptions {
   transport?: EditSessionTransport;
 }
 
+export function isStaleEditAction(
+  targetPage: number,
+  currentPage: number,
+  seq: number,
+  latestSeq: number,
+): boolean {
+  return currentPage !== targetPage || latestSeq !== seq;
+}
+
 export function useEditSession({
   snapshot,
   setSnapshot,
@@ -357,36 +366,56 @@ export function useEditSession({
 
   const undo = useCallback(async () => {
     await flushTyping();
-    editSeqRef.current += 1;
-    const p = await transport.undoPage(currentPageIdx);
-    setEditPage(p);
-    applySingleSelection(p.items.length, p.selected_row ?? 0);
-    setEditSync("dirty");
-  }, [applySingleSelection, currentPageIdx, flushTyping, transport]);
+    const targetPage = currentPageIdxRef.current;
+    const seq = ++editSeqRef.current;
+    try {
+      const p = await transport.undoPage(targetPage);
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setEditPage(p);
+      applySingleSelection(p.items.length, p.selected_row ?? 0);
+      setEditSync("dirty");
+    } catch {
+      playNotificationSound("error");
+    }
+  }, [applySingleSelection, flushTyping, transport]);
 
   const redo = useCallback(async () => {
     await flushTyping();
-    editSeqRef.current += 1;
-    const p = await transport.redoPage(currentPageIdx);
-    setEditPage(p);
-    applySingleSelection(p.items.length, p.selected_row ?? 0);
-    setEditSync("dirty");
-  }, [applySingleSelection, currentPageIdx, flushTyping, transport]);
+    const targetPage = currentPageIdxRef.current;
+    const seq = ++editSeqRef.current;
+    try {
+      const p = await transport.redoPage(targetPage);
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setEditPage(p);
+      applySingleSelection(p.items.length, p.selected_row ?? 0);
+      setEditSync("dirty");
+    } catch {
+      playNotificationSound("error");
+    }
+  }, [applySingleSelection, flushTyping, transport]);
 
   const resetPage = useCallback(async () => {
     await flushTyping();
-    editSeqRef.current += 1;
-    const p = await transport.resetPage(currentPageIdx);
-    setEditPage(p);
-    applySingleSelection(p.items.length, 0);
-    setEditSync("dirty");
-  }, [applySingleSelection, currentPageIdx, flushTyping, transport]);
+    const targetPage = currentPageIdxRef.current;
+    const seq = ++editSeqRef.current;
+    try {
+      const p = await transport.resetPage(targetPage);
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setEditPage(p);
+      applySingleSelection(p.items.length, 0);
+      setEditSync("dirty");
+    } catch {
+      playNotificationSound("error");
+    }
+  }, [applySingleSelection, flushTyping, transport]);
 
   const reocrPage = useCallback(async () => {
     await flushTyping();
-    editSeqRef.current += 1;
+    const targetPage = currentPageIdxRef.current;
+    const seq = ++editSeqRef.current;
     try {
-      const res = await transport.reocrPage(currentPageIdx);
+      const res = await transport.reocrPage(targetPage);
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
       setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
       applySingleSelection(res.items.length, 0);
       setEditSync("dirty");
@@ -394,14 +423,16 @@ export function useEditSession({
     } catch {
       playNotificationSound("error");
     }
-  }, [applySingleSelection, currentPageIdx, flushTyping, transport]);
+  }, [applySingleSelection, flushTyping, transport]);
 
   const reocrRegions = useCallback(
     async (regions: number[][]) => {
       await flushTyping();
-      editSeqRef.current += 1;
+      const targetPage = currentPageIdxRef.current;
+      const seq = ++editSeqRef.current;
       try {
-        const res = await transport.reocrPage(currentPageIdx, regions);
+        const res = await transport.reocrPage(targetPage, regions);
+        if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
         setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
         setEditSync("dirty");
         playNotificationSound("success");
@@ -409,7 +440,7 @@ export function useEditSession({
         playNotificationSound("error");
       }
     },
-    [currentPageIdx, flushTyping, transport],
+    [flushTyping, transport],
   );
 
   const saveDraft = useCallback(async () => {
