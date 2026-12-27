@@ -18,6 +18,7 @@ from ObyG.infra.image_utils import (
 )
 from ObyG.ocr.local_ocr_pipeline import (
     build_local_ocr_requests,
+    deduplicate_band_items,
     local_detector_supported,
     save_raw_response,
 )
@@ -88,6 +89,7 @@ def ocr_page(
             all_items: list[dict[str, Any]] = []
             for req in requests:
                 band_items: list[dict[str, Any]] = []
+                has_invalid = False
                 for box_attempt in range(2):
                     raw_text = generate(req.contents, req.schema)
                     if debug_dir is not None:
@@ -97,7 +99,11 @@ def ocr_page(
                         break
                     if box_attempt == 0 and log is not None:
                         log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
+                if has_invalid:
+                    raise ValueError(f"{image_path.name}: Invalid JSON response from OCR model")
                 all_items.extend(band_items)
+            if len(requests) > 1:
+                all_items = deduplicate_band_items(all_items)
             return build_edit_items_from_parsed(all_items)
 
     from google.genai import types

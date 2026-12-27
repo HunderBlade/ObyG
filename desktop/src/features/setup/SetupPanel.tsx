@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  Check,
   Copy,
   Edit3,
   FileText,
@@ -28,6 +29,7 @@ interface Props {
   onUpdateConfig: (patch: Partial<AppConfig>) => Promise<void>;
   onOpenApiKeysModal: () => void;
   onSnapshotChange: (snap: WorkspaceSnapshot) => void;
+  onEnteredEditMode?: (snap: WorkspaceSnapshot) => void;
 }
 
 export function SetupPanel({
@@ -35,6 +37,7 @@ export function SetupPanel({
   onUpdateConfig,
   onOpenApiKeysModal,
   onSnapshotChange,
+  onEnteredEditMode,
 }: Props) {
   const {
     config,
@@ -53,15 +56,50 @@ export function SetupPanel({
   const { t } = useI18n();
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [error, setError] = useState("");
+  const [copiedLogs, setCopiedLogs] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [contextDraft, setContextDraft] = useState(config.translation_context_text ?? "");
+  const [apiKeyDraft, setApiKeyDraft] = useState(config.api_key);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setApiKeyDraft(config.api_key);
+  }, [config.api_key]);
+
+  useEffect(() => {
+    setContextDraft(config.translation_context_text ?? "");
+  }, [config.translation_context_text]);
+
+  const safeUpdateConfig = (patch: Partial<AppConfig>) => {
+    void onUpdateConfig(patch).catch((e) => {
+      setError(e instanceof Error ? e.message : String(e));
+    });
+  };
 
   const handlePickContextFile = async () => {
-    const res = await window.pywebview?.api?.pick_context_file();
-    if (res && res.content) {
-      setContextDraft(res.content);
-      await onUpdateConfig({ translation_context_text: res.content, translation_context_enabled: true });
+    try {
+      setError("");
+      const res = await window.pywebview?.api?.pick_context_file();
+      if (res?.error) {
+        setError(res.error);
+        return;
+      }
+      if (res && res.content) {
+        setContextDraft(res.content);
+        await onUpdateConfig({ translation_context_text: res.content, translation_context_enabled: true });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
+
   const activeModel = models.find((m) => m.name === config.model);
   const thinkingLevels = activeModel?.thinking_levels?.length
     ? activeModel.thinking_levels
@@ -88,9 +126,9 @@ export function SetupPanel({
   const isVertexProvider = config.api_mode === "Vertex AI Express";
 
   const handlePickFolder = async () => {
-    const paths = await window.pywebview?.api?.pick_folder();
-    if (!paths?.length) return;
     try {
+      const paths = await window.pywebview?.api?.pick_folder();
+      if (!paths?.length) return;
       setError("");
       const snap = await api.loadFiles(paths);
       onSnapshotChange(snap);
@@ -100,9 +138,9 @@ export function SetupPanel({
   };
 
   const handlePickImages = async () => {
-    const paths = await window.pywebview?.api?.pick_images();
-    if (!paths?.length) return;
     try {
+      const paths = await window.pywebview?.api?.pick_images();
+      if (!paths?.length) return;
       setError("");
       const snap = await api.loadFiles(paths);
       onSnapshotChange(snap);
@@ -128,8 +166,15 @@ export function SetupPanel({
   const handleStart = async () => {
     setError("");
     try {
+      const patch: Partial<AppConfig> = {};
       if (apiKeyDraft !== config.api_key) {
-        await onUpdateConfig({ api_key: apiKeyDraft });
+        patch.api_key = apiKeyDraft;
+      }
+      if (contextDraft !== (config.translation_context_text ?? "")) {
+        patch.translation_context_text = contextDraft;
+      }
+      if (Object.keys(patch).length > 0) {
+        await onUpdateConfig(patch);
       }
       await api.startOcr();
     } catch (e) {
@@ -141,60 +186,100 @@ export function SetupPanel({
     setError("");
     try {
       const snap = await api.enterEditMode(0);
-      onSnapshotChange(snap);
+      if (onEnteredEditMode) {
+        onEnteredEditMode(snap);
+      } else {
+        onSnapshotChange(snap);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const [apiKeyDraft, setApiKeyDraft] = useState(config.api_key);
-  useEffect(() => {
-    setApiKeyDraft(config.api_key);
-  }, [config.api_key]);
-
   const commitApiKey = () => {
     if (apiKeyDraft !== config.api_key) {
-      void onUpdateConfig({ api_key: apiKeyDraft });
+      safeUpdateConfig({ api_key: apiKeyDraft });
     }
   };
 
+  const handleCopyLogs = async () => {
+    try {
+      await navigator.clipboard.writeText(logs.join("\n"));
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      setCopiedLogs(true);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedLogs(false);
+      }, 1800);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const fieldClass =
+    "w-full min-w-0 px-2.5 py-1.5 rounded-lg border text-xs transition-colors disabled:opacity-50";
+  const fieldStyle = {
+    background: "var(--bg-panel)",
+    borderColor: "var(--border)",
+    color: "var(--text-main)",
+  };
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-y-auto">
-      {/* Input Picker Row */}
-      <div className="flex items-center justify-between gap-2">
+    <div className="flex-1 min-h-0 flex flex-col p-4 gap-4 overflow-y-auto" style={{ background: "var(--bg-main)" }}>
+      {/* Input Picker Bar */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={is_running}
             onClick={handlePickFolder}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           >
-            <FolderOpen className="w-3.5 h-3.5" /> {t("setup.pickFolder")}
+            <FolderOpen className="w-4 h-4" /> {t("setup.pickFolder")}
           </button>
           <button
             type="button"
             disabled={is_running}
             onClick={handlePickImages}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50"
-            style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+            className="obyg-btn flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors"
+            style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-main)" }}
           >
-            <ImagePlus className="w-3.5 h-3.5" /> {t("setup.pickImages")}
+            <ImagePlus className="w-4 h-4" /> {t("setup.pickImages")}
           </button>
         </div>
-        <span className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>
+        <span
+          className="text-xs font-medium px-2.5 py-1 rounded-full border tabular-nums"
+          style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}
+        >
           {t("setup.imageCount", { count: files.length })}
         </span>
       </div>
 
-      {/* Config Card */}
-      <div
-        className="p-3 rounded-xl border space-y-2.5 text-xs"
-        style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}
+      {files.length === 0 && (
+        <p className="text-xs -mt-2" style={{ color: "var(--text-muted)" }}>
+          {t("setup.emptyFolderHint")}
+        </p>
+      )}
+
+      {/* Section 1: API & Models */}
+      <section
+        aria-label={t("setup.sectionApi")}
+        className="p-4 rounded-xl border space-y-3 text-xs"
+        style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
+        <h2 className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+          {t("setup.sectionApi")}
+        </h2>
+
         <div className="flex items-center gap-2 min-w-0">
-          <label className="w-24 shrink-0 font-medium whitespace-nowrap">API Key</label>
+          <label htmlFor="setup-api-key" className="w-24 shrink-0 font-medium whitespace-nowrap">
+            {t("setup.apiKey")}
+          </label>
           <input
+            id="setup-api-key"
             type="password"
             disabled={is_running}
             value={apiKeyDraft}
@@ -206,15 +291,15 @@ export function SetupPanel({
               }
             }}
             placeholder="AIza..."
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border outline-none selectable"
-            style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border selectable text-xs"
+            style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
           />
           <button
             type="button"
             disabled={is_running}
             onClick={onOpenApiKeysModal}
-            className="shrink-0 whitespace-nowrap flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50"
-            style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
+            className="obyg-btn shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer disabled:opacity-50 transition-colors tabular-nums"
+            style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
             title={t("setup.keysManageTooltip")}
           >
             <KeyRound className="w-3.5 h-3.5" />
@@ -225,13 +310,16 @@ export function SetupPanel({
         </div>
 
         <div className="flex items-center gap-2 min-w-0">
-          <label className="w-24 shrink-0 font-medium whitespace-nowrap">{t("setup.ocrModel")}</label>
+          <label htmlFor="setup-ocr-model" className="w-24 shrink-0 font-medium whitespace-nowrap">
+            {t("setup.ocrModel")}
+          </label>
           <select
+            id="setup-ocr-model"
             disabled={is_running}
             value={config.model}
-            onChange={(e) => onUpdateConfig({ model: e.target.value })}
-            className="flex-1 min-w-0 w-full px-2.5 py-1.5 rounded-lg border outline-none"
-            style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+            onChange={(e) => safeUpdateConfig({ model: e.target.value })}
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border text-xs"
+            style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
           >
             {models.map((m: ModelOption) => (
               <option key={m.name} value={m.name}>
@@ -243,23 +331,27 @@ export function SetupPanel({
             type="button"
             disabled={is_running || refreshingModels}
             onClick={handleRefreshModels}
-            className="shrink-0 p-1.5 rounded-lg border cursor-pointer disabled:opacity-50"
-            style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
+            className="obyg-btn shrink-0 p-1.5 rounded-lg border cursor-pointer disabled:opacity-50 transition-colors"
+            style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
             title={t("setup.refreshModelsTooltip")}
+            aria-label={t("setup.refreshModelsTooltip")}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingModels ? "animate-spin" : ""}`} />
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-24 shrink-0 font-medium whitespace-nowrap">Thinking</label>
+            <label htmlFor="setup-thinking" className="w-24 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.thinking")}
+            </label>
             <select
+              id="setup-thinking"
               disabled={is_running || (activeModel && !activeModel.supports_thinking)}
               value={config.thinking_level}
-              onChange={(e) => onUpdateConfig({ thinking_level: e.target.value })}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              onChange={(e) => safeUpdateConfig({ thinking_level: e.target.value })}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
             >
               {thinkingLevels.map((lvl) => (
                 <option key={lvl} value={lvl}>
@@ -269,13 +361,16 @@ export function SetupPanel({
             </select>
           </div>
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-20 shrink-0 font-medium whitespace-nowrap">{t("setup.threads")}</label>
+            <label htmlFor="setup-threads" className="w-20 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.threads")}
+            </label>
             <select
+              id="setup-threads"
               disabled={is_running}
               value={config.num_threads}
-              onChange={(e) => onUpdateConfig({ num_threads: Number(e.target.value) })}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              onChange={(e) => safeUpdateConfig({ num_threads: Number(e.target.value) })}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
             >
               {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => (
                 <option key={n} value={n}>
@@ -286,15 +381,18 @@ export function SetupPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-24 shrink-0 font-medium whitespace-nowrap">{t("setup.translateModel")}</label>
+            <label htmlFor="setup-tr-model" className="w-24 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.translateModel")}
+            </label>
             <select
+              id="setup-tr-model"
               disabled={is_running || translationDisabled}
               value={translationModel}
-              onChange={(e) => onUpdateConfig({ translation_model: e.target.value })}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              onChange={(e) => safeUpdateConfig({ translation_model: e.target.value })}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
               title={
                 translationDisabled
                   ? t("setup.translationDisabledTooltip")
@@ -313,17 +411,20 @@ export function SetupPanel({
             </select>
           </div>
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-20 shrink-0 font-medium whitespace-nowrap">Thinking</label>
+            <label htmlFor="setup-tr-thinking" className="w-20 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.thinking")}
+            </label>
             <select
+              id="setup-tr-thinking"
               disabled={
                 is_running ||
                 translationDisabled ||
                 (activeTranslationModel && !activeTranslationModel.supports_thinking)
               }
               value={translationThinking}
-              onChange={(e) => onUpdateConfig({ translation_thinking_level: e.target.value })}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              onChange={(e) => safeUpdateConfig({ translation_thinking_level: e.target.value })}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
               title={t("setup.translateThinkingTooltip")}
             >
               <option value="">{t("setup.sameAsOcrThinking")}</option>
@@ -335,19 +436,33 @@ export function SetupPanel({
             </select>
           </div>
         </div>
+      </section>
 
-        <div className="grid grid-cols-2 gap-2">
+      {/* Section 2: Language & Translation Policy */}
+      <section
+        aria-label={t("setup.sectionLang")}
+        className="p-4 rounded-xl border space-y-3 text-xs"
+        style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
+      >
+        <h2 className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+          {t("setup.sectionLang")}
+        </h2>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-24 shrink-0 font-medium whitespace-nowrap">{t("setup.sourceLang")}</label>
+            <label htmlFor="setup-src-lang" className="w-24 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.sourceLang")}
+            </label>
             <select
+              id="setup-src-lang"
               disabled={is_running}
               value={sourceLanguage}
               onChange={(e) =>
-                onUpdateConfig({ source_language: e.target.value as SourceLanguage })
+                safeUpdateConfig({ source_language: e.target.value as SourceLanguage })
               }
               title={t("setup.sourceLangTooltip")}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
             >
               <option value="jp">{t("setup.lang.jp")}</option>
               <option value="en">{t("setup.lang.en")}</option>
@@ -358,15 +473,18 @@ export function SetupPanel({
             </select>
           </div>
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-20 shrink-0 font-medium whitespace-nowrap">{t("setup.readingDir")}</label>
+            <label htmlFor="setup-dir" className="w-20 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.readingDir")}
+            </label>
             <select
+              id="setup-dir"
               disabled={is_running}
               value={readingDirection}
               onChange={(e) =>
-                onUpdateConfig({ reading_direction: e.target.value as ReadingDirection })
+                safeUpdateConfig({ reading_direction: e.target.value as ReadingDirection })
               }
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
             >
               <option value="rtl">{t("setup.rtl")}</option>
               <option value="ltr">{t("setup.ltr")}</option>
@@ -374,30 +492,36 @@ export function SetupPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-24 shrink-0 font-medium whitespace-nowrap">{t("setup.targetLang")}</label>
+            <label htmlFor="setup-tgt-lang" className="w-24 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.targetLang")}
+            </label>
             <select
+              id="setup-tgt-lang"
               disabled={is_running}
               value={targetLanguage}
               onChange={(e) =>
-                onUpdateConfig({ target_language: e.target.value as TargetLanguage })
+                safeUpdateConfig({ target_language: e.target.value as TargetLanguage })
               }
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
             >
               <option value="vi">{t("setup.targetLang.vi")}</option>
               <option value="en">{t("setup.targetLang.en")}</option>
             </select>
           </div>
           <div className="flex items-center gap-2 min-w-0">
-            <label className="w-20 shrink-0 font-medium whitespace-nowrap">{t("setup.translateMode")}</label>
+            <label htmlFor="setup-tr-mode" className="w-20 shrink-0 font-medium whitespace-nowrap">
+              {t("setup.translateMode")}
+            </label>
             <select
+              id="setup-tr-mode"
               disabled={is_running || translationDisabled}
               value={config.translation_mode}
-              onChange={(e) => onUpdateConfig({ translation_mode: e.target.value })}
-              className="flex-1 min-w-0 w-full px-2 py-1.5 rounded-lg border outline-none disabled:opacity-50"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              onChange={(e) => safeUpdateConfig({ translation_mode: e.target.value })}
+              className={fieldClass}
+              style={{ ...fieldStyle, background: "var(--bg-input)" }}
               title={translationDisabled ? t("setup.translationDisabledTooltip") : t("setup.translateModeTooltip")}
             >
               <option value="after">{t("setup.translateAfter")}</option>
@@ -406,49 +530,52 @@ export function SetupPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="flex items-center gap-2 font-medium cursor-pointer pl-1 min-w-0">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+          <label className="flex items-center gap-2 font-medium cursor-pointer min-w-0 py-1">
             <input
               type="checkbox"
               disabled={is_running}
               checked={includeSfx}
-              onChange={(e) => onUpdateConfig({ include_sfx: e.target.checked })}
+              onChange={(e) => safeUpdateConfig({ include_sfx: e.target.checked })}
             />
             <span className="truncate">{t("setup.keepSfx")}</span>
           </label>
-          <div />
+          {showHonorifics ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <label htmlFor="setup-honorifics" className="w-20 shrink-0 font-medium whitespace-nowrap">
+                {t("setup.honorifics")}
+              </label>
+              <select
+                id="setup-honorifics"
+                disabled={is_running}
+                value={config.honorifics_mode}
+                onChange={(e) => safeUpdateConfig({ honorifics_mode: e.target.value })}
+                className={fieldClass}
+                style={{ ...fieldStyle, background: "var(--bg-input)" }}
+              >
+                <option value="drop">
+                  {targetLanguage === "en" ? t("setup.honorifics.dropEn") : t("setup.honorifics.dropVi")}
+                </option>
+                <option value="keep">
+                  {sourceLanguage === "ko"
+                    ? t("setup.honorifics.keepKo")
+                    : t("setup.honorifics.keepJp")}
+                </option>
+              </select>
+            </div>
+          ) : (
+            <div />
+          )}
         </div>
 
-        {showHonorifics && (
-          <div className="flex items-center gap-2 min-w-0">
-            <label className="w-24 shrink-0 font-medium whitespace-nowrap">{t("setup.honorifics")}</label>
-            <select
-              disabled={is_running}
-              value={config.honorifics_mode}
-              onChange={(e) => onUpdateConfig({ honorifics_mode: e.target.value })}
-              className="flex-1 min-w-0 w-full px-2.5 py-1.5 rounded-lg border outline-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
-            >
-              <option value="drop">
-                {targetLanguage === "en" ? t("setup.honorifics.dropEn") : t("setup.honorifics.dropVi")}
-              </option>
-              <option value="keep">
-                {sourceLanguage === "ko"
-                  ? t("setup.honorifics.keepKo")
-                  : t("setup.honorifics.keepJp")}
-              </option>
-            </select>
-          </div>
-        )}
-
-        <div className="space-y-1.5">
+        <div className="pt-2 border-t space-y-2" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-2 font-medium cursor-pointer">
               <input
                 type="checkbox"
                 disabled={is_running}
                 checked={Boolean(config.translation_context_enabled)}
-                onChange={(e) => onUpdateConfig({ translation_context_enabled: e.target.checked })}
+                onChange={(e) => safeUpdateConfig({ translation_context_enabled: e.target.checked })}
               />
               {t("setup.contextLabel")}
             </label>
@@ -456,10 +583,10 @@ export function SetupPanel({
               type="button"
               disabled={is_running}
               onClick={handlePickContextFile}
-              className="ml-auto flex items-center gap-1 text-[11px] cursor-pointer disabled:opacity-50"
+              className="ml-auto flex items-center gap-1 text-xs font-medium cursor-pointer disabled:opacity-50 hover:opacity-80"
               style={{ color: "var(--accent)" }}
             >
-              <FileText className="w-3 h-3" /> {t("setup.loadTxt")}
+              <FileText className="w-3.5 h-3.5" /> {t("setup.loadTxt")}
             </button>
           </div>
           {config.translation_context_enabled && (
@@ -467,19 +594,20 @@ export function SetupPanel({
               rows={3}
               disabled={is_running}
               value={contextDraft}
+              aria-label={t("setup.contextLabel")}
               onChange={(e) => setContextDraft(e.target.value)}
               onBlur={() => {
                 if (contextDraft !== config.translation_context_text) {
-                  void onUpdateConfig({ translation_context_text: contextDraft });
+                  safeUpdateConfig({ translation_context_text: contextDraft });
                 }
               }}
               placeholder={t("setup.contextPlaceholder")}
-              className="w-full p-2 rounded-lg border outline-none selectable resize-none"
-              style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
+              className="w-full p-2.5 rounded-lg border selectable resize-none text-xs"
+              style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)", lineHeight: 1.5 }}
             />
           )}
         </div>
-      </div>
+      </section>
 
       {/* Action Buttons */}
       <div className="flex items-center gap-2 flex-wrap">
@@ -488,7 +616,7 @@ export function SetupPanel({
             type="button"
             disabled={allowed_actions ? !allowed_actions.start_ocr : files.length === 0}
             onClick={handleStart}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-40 cursor-pointer transition-colors"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           >
             <Play className="w-3.5 h-3.5" /> {t("setup.startOcr")}
@@ -497,7 +625,7 @@ export function SetupPanel({
           <>
             <button
               type="button"
-              onClick={() => (is_paused ? api.resumeOcr() : api.pauseOcr())}
+              onClick={() => void (is_paused ? api.resumeOcr() : api.pauseOcr()).catch((e) => setError(e instanceof Error ? e.message : String(e)))}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               style={{ background: "var(--accent)", color: "var(--on-accent)" }}
             >
@@ -506,9 +634,9 @@ export function SetupPanel({
             </button>
             <button
               type="button"
-              onClick={() => api.cancelOcr()}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer"
-              style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+              onClick={() => void api.cancelOcr().catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+              className="obyg-btn flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer"
+              style={{ borderColor: "var(--danger)", color: "var(--danger)", background: "var(--bg-panel)" }}
             >
               <Square className="w-3.5 h-3.5" /> {t("common.cancel")}
             </button>
@@ -518,9 +646,9 @@ export function SetupPanel({
         {is_translating && (
           <button
             type="button"
-            onClick={() => api.cancelTranslation()}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer"
-            style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+            onClick={() => void api.cancelTranslation().catch((e) => setError(e instanceof Error ? e.message : String(e)))}
+            className="obyg-btn flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer"
+            style={{ borderColor: "var(--danger)", color: "var(--danger)", background: "var(--bg-panel)" }}
           >
             <Square className="w-3.5 h-3.5" /> {t("edit.cancelTranslate")}
           </button>
@@ -530,8 +658,8 @@ export function SetupPanel({
           type="button"
           disabled={!can_reopen_checkpoint || is_running}
           onClick={handleReopenEdit}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium disabled:opacity-40 cursor-pointer"
-          style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+          className="obyg-btn flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium disabled:opacity-40 cursor-pointer transition-colors"
+          style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-main)" }}
         >
           <Edit3 className="w-3.5 h-3.5" /> {t("setup.reopenEdit")}
         </button>
@@ -552,8 +680,8 @@ export function SetupPanel({
               });
           return (
             <span
-              className="text-[11px] px-2 py-1 rounded-md border"
-              style={{ borderColor: "var(--border)", background: "var(--bg-input)", color: "var(--text-muted)" }}
+              className="text-xs px-2.5 py-1 rounded-full border tabular-nums"
+              style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text-muted)" }}
             >
               {summary}
             </span>
@@ -562,18 +690,22 @@ export function SetupPanel({
       </div>
 
       {error && (
-        <div className="text-xs px-2.5 py-1.5 rounded-lg border" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>
+        <div
+          role="alert"
+          className="text-xs px-3 py-2 rounded-lg border"
+          style={{ borderColor: "var(--danger)", background: "var(--bg-panel)", color: "var(--danger)" }}
+        >
           {error}
         </div>
       )}
 
       {/* Progress */}
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <div className="flex items-center justify-between text-xs">
           <span style={{ color: "var(--text-muted)" }}>{status_text}</span>
-          <span className="font-semibold">{Math.round(progress_ratio * 100)}%</span>
+          <span className="font-semibold tabular-nums">{Math.round(progress_ratio * 100)}%</span>
         </div>
-        <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--bg-input)" }}>
+        <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--bg-panel)" }}>
           <div
             className="h-full transition-all duration-200"
             style={{ width: `${Math.round(progress_ratio * 100)}%`, background: "var(--accent)" }}
@@ -583,33 +715,37 @@ export function SetupPanel({
 
       {/* Log Console */}
       <div
-        className="flex-1 min-h-[120px] flex flex-col rounded-xl border overflow-hidden"
-        style={{ background: "var(--bg-input)", borderColor: "var(--border)" }}
+        className="flex-1 min-h-[140px] flex flex-col rounded-xl border overflow-hidden"
+        style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
-        <div className="px-3 py-1.5 border-b flex items-center justify-between text-[11px]" style={{ borderColor: "var(--border)" }}>
+        <div
+          className="px-3.5 py-2 border-b flex items-center justify-between text-xs"
+          style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+        >
           <span className="font-semibold" style={{ color: "var(--text-muted)" }}>
             {t("setup.logs")}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => navigator.clipboard.writeText(logs.join("\n"))}
+              onClick={() => void handleCopyLogs()}
               className="flex items-center gap-1 cursor-pointer hover:opacity-80"
-              style={{ color: "var(--text-muted)" }}
+              style={{ color: copiedLogs ? "var(--success)" : "var(--text-muted)" }}
             >
-              <Copy className="w-3 h-3" /> {t("setup.copyLogs")}
+              {copiedLogs ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLogs ? t("setup.copied") : t("setup.copyLogs")}
             </button>
             <button
               type="button"
-              onClick={() => api.clearLogs()}
+              onClick={() => void api.clearLogs().catch((e) => setError(e instanceof Error ? e.message : String(e)))}
               className="flex items-center gap-1 cursor-pointer hover:opacity-80"
               style={{ color: "var(--text-muted)" }}
             >
-              <Trash2 className="w-3 h-3" /> {t("setup.clearLogs")}
+              <Trash2 className="w-3.5 h-3.5" /> {t("setup.clearLogs")}
             </button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-2.5 font-mono text-[11px] space-y-0.5 selectable">
+        <div className="flex-1 overflow-y-auto p-3 font-mono text-xs space-y-0.5 selectable">
           {logs.map((line, i) => {
             const color = line.includes("❌") || line.includes("Lỗi") || line.includes("Error") || line.includes("FATAL")
               ? "var(--danger)"
@@ -619,7 +755,7 @@ export function SetupPanel({
               ? "var(--success)"
               : "var(--text-main)";
             return (
-              <div key={i} style={{ color }} className="whitespace-pre-wrap break-words">
+              <div key={i} style={{ color }} className="whitespace-pre-wrap break-words leading-relaxed">
                 {line}
               </div>
             );

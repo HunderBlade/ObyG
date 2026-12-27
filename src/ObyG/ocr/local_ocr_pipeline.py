@@ -32,7 +32,7 @@ from ObyG.ocr.onnx_detector import (
     pad_box_for_furigana,
 )
 from ObyG.ocr.prompts import (
-    CropOcrItem,
+    CropOcrResponse,
     _clean_ocr_text_value,
     build_crop_ocr_prompt,
     format_sfx_text,
@@ -42,7 +42,7 @@ from ObyG.ocr.prompts import (
 
 CLEAN_IMAGE_MIN_SIDE = 1024
 CLEAN_JPEG_QUALITY = 88
-MARKED_IMAGE_MAX_SIDE = 1024
+MARKED_IMAGE_MAX_SIDE = 1280
 MARKED_JPEG_QUALITY = 80
 WEBTOON_GEMINI_BAND_HEIGHT_RATIO = 2.2
 
@@ -164,13 +164,22 @@ def _draw_numbered_boxes(
     placed_badges: list[tuple[int, int, int, int]] = []
 
     scaled_rects: list[tuple[int, int, int, int]] = []
-    for det in boxes:
+    for i, det in enumerate(boxes):
         if pad_furigana:
-            px1, py1, px2, py2 = pad_box_for_furigana(det.rect, orig_w, orig_h, bubble_box=det.bubble_box)
+            neighbor_boxes = [b.rect for j, b in enumerate(boxes) if j != i]
+            px1, py1, px2, py2 = pad_box_for_furigana(
+                det.rect,
+                orig_w,
+                orig_h,
+                bubble_box=det.bubble_box,
+                neighbor_boxes=neighbor_boxes,
+            )
         else:
             px1, py1, px2, py2 = det.rect
-        x1, y1 = max(0, int(round(px1 * scale))), max(0, int(round(py1 * scale)))
-        x2, y2 = min(w - 1, int(round(px2 * scale))), min(h - 1, int(round(py2 * scale)))
+        x1 = max(0, min(w - 1, int(round(px1 * scale))))
+        y1 = max(0, min(h - 1, int(round(py1 * scale))))
+        x2 = max(x1, min(w - 1, int(round(px2 * scale))))
+        y2 = max(y1, min(h - 1, int(round(py2 * scale))))
         scaled_rects.append((x1, y1, x2, y2))
 
     for idx, (x1, y1, x2, y2) in enumerate(scaled_rects, start=1):
@@ -298,6 +307,38 @@ class _StagedCropItem(NamedTuple):
     payload: dict[str, Any]
 
 
+def _strip_json_fences(raw_text: str) -> str:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        nl = text.find("\n")
+        if nl != -1:
+            text = text[nl + 1 :]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+    return text
+
+
+def deduplicate_band_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop duplicate items produced across overlapping Webtoon pad_y bands."""
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        clean_t = strip_sfx_prefix(str(item.get("text", ""))).strip()
+        box = item.get("box_2d")
+        is_dup = False
+        if clean_t and isinstance(box, list) and len(box) == 4:
+            for existing in kept:
+                ex_t = strip_sfx_prefix(str(existing.get("text", ""))).strip()
+                ex_box = existing.get("box_2d")
+                if ex_t == clean_t and isinstance(ex_box, list) and len(ex_box) == 4:
+                    if _boxes_overlap_high(box, ex_box, threshold=0.35):
+                        is_dup = True
+                        break
+        if not is_dup:
+            kept.append(item)
+    return kept
+
+
 def _parse_crop_response(
     raw_text: str,
     boxes: list[DetectedBox],
@@ -311,19 +352,36 @@ def _parse_crop_response(
     reading_direction: str = DEFAULT_READING_DIRECTION,
 ) -> tuple[list[dict[str, Any]], bool]:
     try:
-        parsed = json.loads(raw_text)
+        parsed = json.loads(_strip_json_fences(raw_text))
     except json.JSONDecodeError:
         return [], True
-    if not isinstance(parsed, list):
+
+    raw_reading_order: list[Any] = []
+    raw_rescued: list[Any] = []
+    is_decoupled_dict = isinstance(parsed, dict)
+    if is_decoupled_dict:
+        raw_boxes = parsed.get("boxes")
+        if not isinstance(raw_boxes, list):
+            return [], True
+        ro_val = parsed.get("reading_order")
+        if isinstance(ro_val, list):
+            raw_reading_order = ro_val
+        rs_val = parsed.get("rescued_sfx")
+        if isinstance(rs_val, list):
+            raw_rescued = rs_val
+    elif isinstance(parsed, list):
+        raw_boxes = parsed
+    else:
         return [], True
 
     eff_band_y2 = height if band_y2 is None else band_y2
     staged: list[_StagedCropItem] = []
+    boxed_by_id: dict[int, dict[str, Any]] = {}
     seen_ids: set[int] = set()
     boxed_texts: set[str] = set()
     boxed_coords: list[list[int]] = []
 
-    for entry in parsed:
+    for entry in raw_boxes:
         if not isinstance(entry, dict):
             continue
         crop_id = entry.get("id")
@@ -362,14 +420,30 @@ def _parse_crop_response(
         if include_sfx and is_sfx:
             text = format_sfx_text(text)
         box_2d = _to_box_2d(det, width, height)
+        payload = {"text": text, "box_2d": box_2d}
         boxed_texts.add(clean_key)
         boxed_coords.append(box_2d)
-        staged.append(_StagedCropItem(False, clean_key, {"text": text, "box_2d": box_2d}))
+        boxed_by_id[crop_id] = payload
+        staged.append(_StagedCropItem(False, clean_key, payload))
 
-    boxed_items: list[dict[str, Any]] = []
+    if include_sfx:
+        for entry in raw_rescued:
+            if not isinstance(entry, dict):
+                continue
+            norm_box = normalize_box_2d(entry.get("box_2d"))
+            if norm_box is None:
+                continue
+            text = _clean_ocr_text_value(entry.get("text", ""))
+            clean_key = strip_sfx_prefix(text).strip()
+            if not clean_key:
+                continue
+            full_box = _remap_band_box_2d(norm_box, band_y1, eff_band_y2, height)
+            staged.append(_StagedCropItem(True, clean_key, {"text": format_sfx_text(clean_key), "box_2d": full_box}))
+
     rescued_items: list[dict[str, Any]] = []
     seen_rescued_texts: set[str] = set()
     seen_rescued_boxes: list[list[int]] = []
+    legacy_boxed_items: list[dict[str, Any]] = []
     for item in staged:
         if item.is_rescued:
             if item.clean_key in boxed_texts or item.clean_key in seen_rescued_texts:
@@ -383,20 +457,56 @@ def _parse_crop_response(
             seen_rescued_boxes.append(cand_box)
             rescued_items.append(item.payload)
         else:
-            boxed_items.append(item.payload)
+            legacy_boxed_items.append(item.payload)
+
+    if is_decoupled_dict:
+        ordered_boxed: list[dict[str, Any]] = []
+        used_order: set[int] = set()
+        for raw_id in raw_reading_order:
+            if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+                continue
+            if raw_id in used_order or raw_id not in boxed_by_id:
+                continue
+            used_order.add(raw_id)
+            ordered_boxed.append(boxed_by_id[raw_id])
+        for crop_id in sorted(boxed_by_id):
+            if crop_id not in used_order:
+                ordered_boxed.append(boxed_by_id[crop_id])
+        boxed_items = ordered_boxed
+    else:
+        boxed_items = legacy_boxed_items
 
     if not rescued_items:
         return boxed_items, False
 
     items = list(boxed_items)
     for r_item in rescued_items:
-        r_key = _box_reading_sort_key(r_item["box_2d"], reading_direction)
-        insert_at = len(items)
-        for idx, existing in enumerate(items):
-            if _box_reading_sort_key(existing["box_2d"], reading_direction) > r_key:
-                insert_at = idx
-                break
-        items.insert(insert_at, r_item)
+        if not items:
+            items.append(r_item)
+            continue
+        if is_decoupled_dict:
+            rb = r_item["box_2d"]
+            rcy = (rb[0] + rb[2]) / 2.0
+            rcx = (rb[1] + rb[3]) / 2.0
+            r_key = _box_reading_sort_key(rb, reading_direction)
+            anchor_idx = min(
+                range(len(items)),
+                key=lambda i: (
+                    ((items[i]["box_2d"][0] + items[i]["box_2d"][2]) / 2.0 - rcy) ** 2
+                    + ((items[i]["box_2d"][1] + items[i]["box_2d"][3]) / 2.0 - rcx) ** 2
+                ),
+            )
+            anchor_key = _box_reading_sort_key(items[anchor_idx]["box_2d"], reading_direction)
+            insert_at = anchor_idx if r_key < anchor_key else anchor_idx + 1
+            items.insert(insert_at, r_item)
+        else:
+            r_key = _box_reading_sort_key(r_item["box_2d"], reading_direction)
+            insert_at = len(items)
+            for idx, existing in enumerate(items):
+                if _box_reading_sort_key(existing["box_2d"], reading_direction) > r_key:
+                    insert_at = idx
+                    break
+            items.insert(insert_at, r_item)
     return items, False
 
 
@@ -538,7 +648,7 @@ def build_local_ocr_requests(
         requests.append(
             LocalOcrRequest(
                 contents=contents,
-                schema=list[CropOcrItem],
+                schema=CropOcrResponse,
                 parse=_make_parser(orig_band_boxes, by1, by2),
                 boxes=orig_band_boxes,
             )

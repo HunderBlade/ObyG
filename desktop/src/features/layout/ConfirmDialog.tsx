@@ -44,13 +44,22 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const [pending, setPending] = useState<PendingConfirm | null>(null);
   const pendingRef = useRef<PendingConfirm | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const settle = useCallback((confirmed: boolean) => {
     const current = pendingRef.current;
     if (!current) return;
     pendingRef.current = null;
     setPending(null);
+    const prev = previousFocusRef.current;
+    previousFocusRef.current = null;
     current.resolve(confirmed);
+    if (prev && prev.isConnected) {
+      window.requestAnimationFrame(() => prev.focus());
+    }
   }, []);
 
   const confirm = useCallback<ConfirmFn>((options) => {
@@ -66,6 +75,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!pending) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const targetBtn =
+      pending.options.variant === "danger" ? cancelBtnRef.current : confirmBtnRef.current;
+    const raf = window.requestAnimationFrame(() => {
+      targetBtn?.focus();
+    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -73,6 +89,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         settle(false);
       } else if (e.key === "Enter") {
         const target = e.target instanceof HTMLElement ? e.target : document.activeElement;
+        const inDialog =
+          target instanceof Node && Boolean(dialogRef.current?.contains(target));
+        if (!inDialog) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (!shouldConfirmOnEnter(e.key, target instanceof HTMLElement ? target : null)) {
           return;
         }
@@ -82,7 +105,10 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [pending, settle]);
 
   useEffect(() => {
@@ -111,6 +137,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           }}
         >
           <div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="confirm-dialog-title"
@@ -135,6 +162,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 </span>
               </div>
               <button
+                ref={cancelBtnRef}
                 type="button"
                 onClick={() => settle(false)}
                 className="p-1 rounded hover:opacity-75 cursor-pointer shrink-0"
@@ -153,6 +181,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
             >
               <button
+                ref={cancelBtnRef}
                 type="button"
                 onClick={() => settle(false)}
                 className="px-3 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 cursor-pointer"
@@ -165,12 +194,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 {pending.options.cancelText ?? t("common.cancel")}
               </button>
               <button
+                ref={confirmBtnRef}
                 type="button"
                 onClick={() => settle(true)}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold hover:opacity-90 cursor-pointer"
                 style={{
                   background: isDanger ? "var(--danger)" : "var(--accent)",
-                  color: isDanger ? "#ffffff" : "var(--on-accent)",
+                  color: "var(--on-accent)",
                 }}
               >
                 {pending.options.confirmText ?? t("common.confirm")}

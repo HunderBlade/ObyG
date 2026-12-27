@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveAutoFocusTarget } from "../features/editor/EditPanel";
 import { shouldConfirmOnEnter } from "../features/layout/ConfirmDialog";
 import { deriveOptimisticTranslationPolicy } from "../lib/translationPolicy";
-import { EditSessionController, isStaleEditAction } from "./useEditSession";
+import {
+  EditSessionController,
+  executeGuardedSave,
+  executePageLoad,
+  isStaleEditAction,
+} from "./useEditSession";
 
 describe("EditSessionController", () => {
   it("flushes pending typing before subsequent edit command on same page", async () => {
@@ -18,15 +24,18 @@ describe("EditSessionController", () => {
       },
       async (entry) => {
         committed.push(`timer:${entry.items[0].text}`);
+        return true;
       },
     );
 
-    await ctrl.flushTyping(0, async (entry) => {
+    const ok = await ctrl.flushTyping(0, async (entry) => {
       committed.push(`flush:${entry.items[0].text}`);
+      return true;
     });
 
     // Timer must be cancelled so advancing timers does not double-commit
     await vi.advanceTimersByTimeAsync(1000);
+    expect(ok).toBe(true);
     expect(committed).toEqual(["flush:edited"]);
     vi.useRealTimers();
   });
@@ -42,13 +51,15 @@ describe("EditSessionController", () => {
         selectedRow: 0,
         selectedIndices: [0],
       },
-      async () => {},
+      async () => true,
     );
 
-    await ctrl.flushTyping(1, async (entry) => {
+    const ok = await ctrl.flushTyping(1, async (entry) => {
       committed.push(entry.pageIndex);
+      return true;
     });
 
+    expect(ok).toBe(true);
     expect(committed).toEqual([]);
     ctrl.cancelTyping();
   });
@@ -67,6 +78,7 @@ describe("EditSessionController", () => {
       },
       async () => {
         fired = true;
+        return true;
       },
     );
 
@@ -96,6 +108,7 @@ describe("EditSessionController", () => {
         events.push("start");
         await inflightPromise;
         events.push("done");
+        return true;
       },
     );
 
@@ -106,10 +119,11 @@ describe("EditSessionController", () => {
     const flushPromise = ctrl
       .flushTyping(0, async () => {
         events.push("unexpected-double-commit");
+        return true;
       })
-      .then(() => {
+      .then((ok) => {
         flushResolved = true;
-        events.push("flushed");
+        events.push(`flushed:${ok}`);
       });
 
     await Promise.resolve();
@@ -118,11 +132,11 @@ describe("EditSessionController", () => {
     resolveInflight();
     await flushPromise;
     expect(flushResolved).toBe(true);
-    expect(events).toEqual(["start", "done", "flushed"]);
+    expect(events).toEqual(["start", "done", "flushed:true"]);
     vi.useRealTimers();
   });
 
-  it("does not wedge inflight or reject flushTyping when a debounced save fails", async () => {
+  it("reports false from flushTyping when debounced save fails or throws", async () => {
     vi.useFakeTimers();
     const ctrl = new EditSessionController(450);
 
@@ -139,8 +153,23 @@ describe("EditSessionController", () => {
     );
 
     await vi.advanceTimersByTimeAsync(450);
-    await expect(ctrl.flushTyping(0, async () => {})).resolves.toBeUndefined();
+    await expect(ctrl.flushTyping(0, async () => true)).resolves.toBe(false);
     vi.useRealTimers();
+  });
+
+  it("reports false from flushTyping when onCommit returns false", async () => {
+    const ctrl = new EditSessionController(450);
+    ctrl.scheduleTyping(
+      {
+        pageIndex: 0,
+        items: [{ id: 1, text: "pending-fail" }],
+        selectedRow: 0,
+        selectedIndices: [0],
+      },
+      async () => true,
+    );
+
+    await expect(ctrl.flushTyping(0, async () => false)).resolves.toBe(false);
   });
 });
 
@@ -195,5 +224,131 @@ describe("adversarial review guards", () => {
         translation_mode: "after",
       }),
     ).toEqual({ enabled: true, auto_after_ocr: false });
+  });
+
+  it("handles executePageLoad success, error/retry, and stale response sequencing", async () => {
+    let latestSeq = 1;
+    const payload = {
+      index: 0,
+      items: [{ id: 1, text: "hello", vi_text: "xin chao" }],
+      can_undo: false,
+      can_redo: false,
+    };
+
+    const okOutcome = await executePageLoad(0, 1, () => latestSeq, async () => payload);
+    expect(okOutcome).toEqual({
+      stale: false,
+      editPage: payload,
+      pageLoadError: null,
+      incrementToken: true,
+    });
+
+    latestSeq = 2;
+    const errOutcome = await executePageLoad(
+      0,
+      2,
+      () => latestSeq,
+      async () => {
+        throw new Error("boom");
+      },
+    );
+    expect(errOutcome).toEqual({
+      stale: false,
+      editPage: null,
+      pageLoadError: "boom",
+      incrementToken: false,
+    });
+
+    // Retry recovers cleanly
+    latestSeq = 3;
+    const retryOutcome = await executePageLoad(0, 3, () => latestSeq, async () => payload);
+    expect(retryOutcome.pageLoadError).toBeNull();
+    expect(retryOutcome.editPage).toEqual(payload);
+    expect(retryOutcome.incrementToken).toBe(true);
+
+    // Stale out-of-order response is ignored
+    latestSeq = 5;
+    const staleOutcome = await executePageLoad(0, 4, () => latestSeq, async () => payload);
+    expect(staleOutcome.stale).toBe(true);
+    expect(staleOutcome.incrementToken).toBe(false);
+  });
+
+  it("guards saveDraft with flushTyping and surfaces persistence errors", async () => {
+    const persist = vi.fn(async () => ({ ok: true }));
+
+    const aborted = await executeGuardedSave(async () => false, persist);
+    expect(aborted).toEqual({ ok: false, error: null, abortedOnFlush: true });
+    expect(persist).not.toHaveBeenCalled();
+
+    const succeeded = await executeGuardedSave(async () => true, persist);
+    expect(succeeded).toEqual({ ok: true, error: null });
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    const failed = await executeGuardedSave(async () => true, async () => {
+      throw new Error("disk full");
+    });
+    expect(failed).toEqual({ ok: false, error: "disk full" });
+  });
+
+  it("resolves auto-focus target for row #0 across view modes and furigana", () => {
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: true,
+        viewMode: "interleaved",
+        showViInToggle: false,
+        sourceLanguage: "jp",
+        rubyVisible: true,
+      }),
+    ).toEqual({ field: "vi_text", target: "textarea" });
+
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: true,
+        viewMode: "split3",
+        showViInToggle: false,
+        sourceLanguage: "jp",
+        rubyVisible: false,
+      }),
+    ).toEqual({ field: "vi_text", target: "textarea" });
+
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: false,
+        viewMode: "interleaved",
+        showViInToggle: false,
+        sourceLanguage: "jp",
+        rubyVisible: false,
+      }),
+    ).toEqual({ field: "text", target: "textarea" });
+
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: false,
+        viewMode: "interleaved",
+        showViInToggle: false,
+        sourceLanguage: "jp",
+        rubyVisible: true,
+      }),
+    ).toEqual({ field: "text", target: "ruby" });
+
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: true,
+        viewMode: "toggle",
+        showViInToggle: false,
+        sourceLanguage: "jp",
+        rubyVisible: false,
+      }),
+    ).toEqual({ field: "text", target: "textarea" });
+
+    expect(
+      resolveAutoFocusTarget({
+        hasAnyTranslation: true,
+        viewMode: "toggle",
+        showViInToggle: true,
+        sourceLanguage: "jp",
+        rubyVisible: false,
+      }),
+    ).toEqual({ field: "vi_text", target: "textarea" });
   });
 });

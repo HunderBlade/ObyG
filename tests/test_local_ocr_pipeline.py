@@ -130,9 +130,9 @@ def test_place_label_rect_avoids_overlapping_close_badges() -> None:
     assert ix * iy == 0
 
 
-def test_crop_ocr_prompt_warns_against_numerical_id_order() -> None:
-    assert "NOT the reading order" in CROP_OCR_PROMPT
-    assert "NEVER blindly output `1, 2, 3" in CROP_OCR_PROMPT
+def test_crop_ocr_prompt_decouples_sequential_boxes_from_reading_order() -> None:
+    assert "STRICT SEQUENTIAL `boxes`" in CROP_OCR_PROMPT
+    assert "SEPARATE `reading_order`" in CROP_OCR_PROMPT
 
 
 def test_multilingual_build_local_ocr_requests_and_webtoon_tiling(tmp_path: Path) -> None:
@@ -255,7 +255,7 @@ def test_build_local_ocr_requests_passes_include_sfx_and_rescue_prompt(tmp_path:
     from ObyG.ocr.prompts import build_crop_ocr_prompt
 
     prompt_jp = build_crop_ocr_prompt(source_language="jp", reading_direction="rtl", include_sfx=True)
-    assert '"id": 0' in prompt_jp
+    assert "rescued_sfx" in prompt_jp
     assert "box_2d" in prompt_jp
     assert "sign" in prompt_jp.lower() or "clothing" in prompt_jp.lower()
 
@@ -334,3 +334,107 @@ def test_crop_ocr_prompt_enforces_strict_box_boundary() -> None:
 
     assert "STRICT BOX BOUNDARY" in build_crop_ocr_prompt("jp", "rtl")
     assert "STRICT BOX BOUNDARY" in build_crop_ocr_prompt("en", "ltr")
+    assert "STRICT SEQUENTIAL `boxes`" in build_crop_ocr_prompt("jp", "rtl")
+    assert "reading_order" in build_crop_ocr_prompt("en", "ltr")
+
+
+def test_parse_crop_response_decoupled_dict_preserves_box_binding_and_reading_order() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    # Mirrors boxes 12 (こ), 13 (ボソ floating), 14 (小宮です… speech bubble)
+    b12 = DetectedBox(100.0, 300.0, 140.0, 380.0, 0.9, "text_bubble", bubble_box=(90.0, 290.0, 150.0, 390.0))
+    b13 = DetectedBox(160.0, 420.0, 200.0, 520.0, 0.85, "text_free")
+    b14 = DetectedBox(60.0, 400.0, 140.0, 620.0, 0.95, "text_bubble", bubble_box=(50.0, 390.0, 150.0, 630.0))
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "こ", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "ボソボソ", "ruby": [], "is_sfx": True},
+            {"id": 3, "text": "小宮です…よろしくお願いします…", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 3, 2],
+        "rescued_sfx": [],
+    })
+    items, parse_failed = _parse_crop_response(raw, [b12, b13, b14], 1000, 1000, False, True)
+    assert parse_failed is False
+    assert [it["text"] for it in items] == ["こ", "小宮です…よろしくお願いします…", "[SFX] ボソボソ"]
+    # Verify each text stayed strictly bound to its own ONNX box_2d
+    assert items[0]["box_2d"] == [300, 100, 380, 140]
+    assert items[1]["box_2d"] == [400, 60, 620, 140]
+    assert items[2]["box_2d"] == [420, 160, 520, 200]
+
+
+def test_parse_crop_response_decoupled_reading_order_fallback_and_rescued_sfx() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    b1 = DetectedBox(600.0, 100.0, 800.0, 200.0, 0.9, "text_bubble")
+    b2 = DetectedBox(100.0, 100.0, 300.0, 200.0, 0.9, "text_bubble")
+    # Duplicate, out-of-range, bool, and omitted id=2 in reading_order must not drop b2
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "右", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "左", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 1, 99, True],
+        "rescued_sfx": [
+            {"text": "ザッ", "box_2d": [100, 400, 200, 500]},
+            {"text": "ザッ", "box_2d": [100, 400, 200, 500]},
+        ],
+    })
+    items_sfx, _ = _parse_crop_response(raw, [b1, b2], 1000, 1000, False, True, reading_direction="rtl")
+    assert [it["text"] for it in items_sfx] == ["右", "[SFX] ザッ", "左"]
+
+    items_no_sfx, _ = _parse_crop_response(raw, [b1, b2], 1000, 1000, False, False, reading_direction="rtl")
+    assert [it["text"] for it in items_no_sfx] == ["右", "左"]
+
+
+def test_draw_numbered_boxes_clamps_edge_touching_box_on_downscale() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _draw_numbered_boxes
+
+    canvas = Image.new("RGB", (2000, 3000), (255, 255, 255))
+    edge_box = DetectedBox(1999.5, 100.0, 2000.0, 200.0, 0.9, "text_free")
+    drawn = _draw_numbered_boxes(canvas, [edge_box], max_side=1280, pad_furigana=False)
+    assert drawn.size[1] == 1280
+
+
+def test_parse_crop_response_strips_markdown_json_fences() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    b1 = DetectedBox(100.0, 100.0, 200.0, 200.0, 0.9, "text_bubble")
+    fenced = '```json\n{"boxes": [{"id": 1, "text": "OK", "ruby": [], "is_sfx": false}], "reading_order": [1], "rescued_sfx": []}\n```'
+    items, has_invalid = _parse_crop_response(fenced, [b1], 1000, 1000, False, True)
+    assert has_invalid is False
+    assert [it["text"] for it in items] == ["OK"]
+
+
+def test_parse_crop_response_inserts_rescued_sfx_near_same_panel_anchor() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    r_top = DetectedBox(600.0, 50.0, 900.0, 150.0, 0.9, "text_bubble")
+    r_bot = DetectedBox(600.0, 400.0, 900.0, 500.0, 0.9, "text_bubble")
+    l_top = DetectedBox(100.0, 50.0, 400.0, 150.0, 0.9, "text_bubble")
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "右1", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "右2", "ruby": [], "is_sfx": False},
+            {"id": 3, "text": "左1", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 2, 3],
+        "rescued_sfx": [
+            {"text": "ドン", "box_2d": [200, 100, 300, 350]},
+        ],
+    })
+    items, has_invalid = _parse_crop_response(raw, [r_top, r_bot, l_top], 1000, 1000, False, True, reading_direction="rtl")
+    assert has_invalid is False
+    assert [it["text"] for it in items] == ["右1", "右2", "左1", "[SFX] ドン"]
+
+
+def test_deduplicate_band_items_removes_overlapping_webtoon_duplicates() -> None:
+    from ObyG.ocr.local_ocr_pipeline import deduplicate_band_items
+
+    items = [
+        {"text": "[SFX] ドン", "box_2d": [450, 100, 500, 300]},
+        {"text": "[SFX] ドン", "box_2d": [455, 105, 502, 298]},
+        {"text": "別文字", "box_2d": [600, 100, 650, 300]},
+    ]
+    deduped = deduplicate_band_items(items)
+    assert [it["text"] for it in deduped] == ["[SFX] ドン", "別文字"]

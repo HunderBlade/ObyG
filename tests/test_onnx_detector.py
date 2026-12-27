@@ -403,3 +403,44 @@ def test_detect_page_boxes_runs_parallel_on_cpu_and_sequential_on_dml() -> None:
         boxes_seq = detect_page_boxes(img)
     assert len(boxes_seq) == 1
     assert seq_active["max_concurrent"] == 1
+
+
+def test_pad_box_for_furigana_clamps_floating_sfx_and_neighbors() -> None:
+    # Floating SFX (bubble_box=None) uses tighter padding and clamps against adjacent speech bubble
+    sfx = (160.0, 420.0, 200.0, 520.0)
+    neighbor_bubble = (60.0, 400.0, 150.0, 620.0)
+    padded = pad_box_for_furigana(
+        sfx,
+        page_w=800,
+        page_h=1200,
+        bubble_box=None,
+        neighbor_boxes=[neighbor_bubble],
+    )
+    assert padded[0] >= neighbor_bubble[2] + 1.0
+    assert padded[0] <= sfx[0]
+    assert padded[2] - sfx[2] <= 2.5
+
+
+def test_sort_boxes_reading_order_prefers_bubble_over_adjacent_floating_sfx() -> None:
+    gray = np.full((1200, 800), 255, dtype=np.uint8)
+    # Floating SFX sits slightly right of lower speech bubble in the same vertical band
+    top_bubble = DetectedBox(100.0, 280.0, 145.0, 370.0, 0.9, "text_bubble", bubble_box=(90.0, 270.0, 155.0, 380.0))
+    floating_sfx = DetectedBox(175.0, 410.0, 215.0, 510.0, 0.85, "text_free")
+    lower_bubble = DetectedBox(70.0, 395.0, 145.0, 620.0, 0.95, "text_bubble", bubble_box=(60.0, 385.0, 155.0, 630.0))
+
+    ordered = sort_boxes_reading_order([floating_sfx, lower_bubble, top_bubble], gray, reading_direction="rtl")
+    assert ordered == [top_bubble, lower_bubble, floating_sfx]
+
+
+def test_sort_boxes_reading_order_avoids_cycle_with_floating_sfx_and_bubbles() -> None:
+    gray = np.full((600, 500), 255, dtype=np.uint8)
+    a = DetectedBox(100.0, 150.0, 200.0, 300.0, 0.9, "text_bubble", bubble_box=(100.0, 150.0, 200.0, 300.0))
+    b = DetectedBox(210.0, 10.0, 280.0, 155.0, 0.85, "text_free")
+    c = DetectedBox(210.0, 150.0, 310.0, 300.0, 0.9, "text_bubble", bubble_box=(210.0, 150.0, 310.0, 300.0))
+    d = DetectedBox(100.0, 10.0, 180.0, 155.0, 0.85, "text_free")
+    e = DetectedBox(150.0, 350.0, 250.0, 450.0, 0.9, "text_bubble", bubble_box=(150.0, 350.0, 250.0, 450.0))
+
+    ordered = sort_boxes_reading_order([a, b, c, d, e], gray, reading_direction="rtl")
+    assert ordered[-1] == e
+    assert ordered.index(b) < ordered.index(c)
+    assert ordered.index(d) < ordered.index(a)

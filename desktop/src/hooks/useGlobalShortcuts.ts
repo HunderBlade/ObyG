@@ -98,11 +98,11 @@ export function useGlobalShortcuts({
         } else if (k === "y" || (k === "z" && e.shiftKey)) {
           e.preventDefault();
           void cur.edit.redo().catch(() => {});
-        } else if (e.key === "ArrowLeft") {
+        } else if (e.key === "ArrowLeft" && !e.shiftKey) {
           e.preventDefault();
           if (cur.snapshot.current_img_index > 0)
             void cur.edit.goToPage(cur.snapshot.current_img_index - 1).catch(() => {});
-        } else if (e.key === "ArrowRight") {
+        } else if (e.key === "ArrowRight" && !e.shiftKey) {
           e.preventDefault();
           if (cur.snapshot.current_img_index < cur.snapshot.files.length - 1)
             void cur.edit.goToPage(cur.snapshot.current_img_index + 1).catch(() => {});

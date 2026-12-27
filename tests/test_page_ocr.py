@@ -93,3 +93,33 @@ def test_ocr_regions_multi_batch_fallback_and_sfx_strip(tmp_path: Path) -> None:
     )
     assert call_idx["n"] == 2
     assert [it["text"] for it in items] == ["ドン", "台詞", "バキッ"]
+
+
+def test_ocr_page_local_som_raises_when_json_stays_invalid(tmp_path: Path) -> None:
+    import pytest
+
+    from ObyG.ocr.local_ocr_pipeline import LocalOcrRequest
+
+    img_path = tmp_path / "broken.png"
+    Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
+
+    req = LocalOcrRequest(
+        contents=["prompt"],
+        schema=object,
+        parse=lambda _raw: ([], True),
+        boxes=[],
+    )
+    attempts = {"n": 0}
+
+    def _fake_generate(contents, schema):
+        attempts["n"] += 1
+        return "{broken json"
+
+    with (
+        patch("ObyG.ocr.page_ocr.local_detector_supported", return_value=True),
+        patch("ObyG.ocr.page_ocr.build_local_ocr_requests", return_value=[req]),
+    ):
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            ocr_page(img_path, _cfg(), _fake_generate)
+
+    assert attempts["n"] == 2

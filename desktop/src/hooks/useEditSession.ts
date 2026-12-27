@@ -59,7 +59,8 @@ export interface PendingTypingEdit {
 export class EditSessionController {
   pendingEdit: PendingTypingEdit | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private inflight: Promise<void> | null = null;
+  private inflight: Promise<boolean> | null = null;
+  private lastInflightOk = true;
   private readonly debounceMs: number;
 
   constructor(debounceMs = 450) {
@@ -68,7 +69,7 @@ export class EditSessionController {
 
   scheduleTyping(
     pending: PendingTypingEdit,
-    onFire: (entry: PendingTypingEdit) => Promise<void>,
+    onFire: (entry: PendingTypingEdit) => Promise<boolean>,
   ): void {
     this.pendingEdit = pending;
     if (this.timer !== null) {
@@ -79,8 +80,13 @@ export class EditSessionController {
       const entry = this.pendingEdit;
       this.pendingEdit = null;
       if (entry) {
-        const p = Promise.resolve(onFire(entry))
-          .catch(() => {})
+        const p = Promise.resolve()
+          .then(() => onFire(entry))
+          .catch(() => false)
+          .then((ok) => {
+            this.lastInflightOk = ok;
+            return ok;
+          })
           .finally(() => {
             if (this.inflight === p) {
               this.inflight = null;
@@ -91,22 +97,33 @@ export class EditSessionController {
     }, this.debounceMs);
   }
 
+  async awaitInflight(): Promise<boolean> {
+    if (this.inflight) {
+      return this.inflight;
+    }
+    return this.lastInflightOk;
+  }
+
   async flushTyping(
     activePageIndex: number,
-    onCommit: (entry: PendingTypingEdit) => Promise<void>,
-  ): Promise<void> {
+    onCommit: (entry: PendingTypingEdit) => Promise<boolean>,
+  ): Promise<boolean> {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    let inflightOk = this.lastInflightOk;
     if (this.inflight) {
-      await this.inflight;
+      inflightOk = await this.inflight;
     }
     const entry = this.pendingEdit;
     this.pendingEdit = null;
     if (entry && entry.pageIndex === activePageIndex) {
-      await onCommit(entry);
+      const ok = await onCommit(entry);
+      this.lastInflightOk = ok;
+      return ok;
     }
+    return inflightOk;
   }
 
   cancelTyping(): void {
@@ -115,6 +132,7 @@ export class EditSessionController {
       this.timer = null;
     }
     this.pendingEdit = null;
+    this.lastInflightOk = true;
   }
 }
 
@@ -126,17 +144,24 @@ export interface EditSession {
   rubyVisible: boolean;
   showViInToggle: boolean;
   editSync: EditSyncStatus;
+  lastError: string | null;
+  pageLoadError: string | null;
+  pageLoadToken: number;
+  savedNotice: boolean;
   setEditSync: (status: EditSyncStatus) => void;
-  loadEditPage: (idx: number) => Promise<void>;
+  clearError: () => void;
+  retryLoadPage: () => Promise<void>;
+  loadEditPage: (idx: number) => Promise<boolean>;
   goToPage: (idx: number) => Promise<void>;
   selectRow: (index: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
   clearMultiSelect: () => void;
+  flushTyping: () => Promise<boolean>;
   scheduleTypingCommit: (pageIndex: number, items: BilingualLineItem[], rowIndex: number) => void;
   commitItems: (
     items: BilingualLineItem[],
     selectedRow?: number,
     selectedIndices?: number[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   deleteRowAt: (index: number) => Promise<void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -146,7 +171,7 @@ export interface EditSession {
   saveDraft: () => Promise<void>;
   exportFinal: () => Promise<boolean>;
   saveAndClose: () => Promise<void>;
-  cancelEdit: () => Promise<void>;
+  cancelEdit: (force?: boolean) => Promise<void>;
   toggleBoxOverlay: () => void;
   toggleRuby: () => void;
   toggleLanguage: () => void;
@@ -168,6 +193,55 @@ export function isStaleEditAction(
   return currentPage !== targetPage || latestSeq !== seq;
 }
 
+export interface PageLoadOutcome {
+  stale: boolean;
+  editPage: EditPagePayload | null;
+  pageLoadError: string | null;
+  incrementToken: boolean;
+}
+
+export async function executePageLoad(
+  idx: number,
+  seq: number,
+  getLatestSeq: () => number,
+  getEditPage: (idx: number) => Promise<EditPagePayload>,
+): Promise<PageLoadOutcome> {
+  try {
+    const data = await getEditPage(idx);
+    if (seq !== getLatestSeq()) {
+      return { stale: true, editPage: null, pageLoadError: null, incrementToken: false };
+    }
+    return { stale: false, editPage: data, pageLoadError: null, incrementToken: true };
+  } catch (err) {
+    if (seq !== getLatestSeq()) {
+      return { stale: true, editPage: null, pageLoadError: null, incrementToken: false };
+    }
+    return {
+      stale: false,
+      editPage: null,
+      pageLoadError:
+        (err instanceof Error ? err.message : String(err)) || "Failed to load page",
+      incrementToken: false,
+    };
+  }
+}
+
+export async function executeGuardedSave(
+  flushTyping: () => Promise<boolean>,
+  persist: () => Promise<unknown>,
+): Promise<{ ok: boolean; error: string | null; abortedOnFlush?: boolean }> {
+  const flushed = await flushTyping();
+  if (!flushed) {
+    return { ok: false, error: null, abortedOnFlush: true };
+  }
+  try {
+    await persist();
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export function useEditSession({
   snapshot,
   setSnapshot,
@@ -182,6 +256,40 @@ export function useEditSession({
   const [rubyVisible, setRubyVisible] = useState(false);
   const [showViInToggle, setShowViInToggle] = useState(false);
   const [editSync, setEditSync] = useState<EditSyncStatus>("clean");
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [pageLoadError, setPageLoadError] = useState<string | null>(null);
+  const [pageLoadToken, setPageLoadToken] = useState(0);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSavedNotice = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    setSavedNotice(false);
+  }, []);
+
+  const flashSavedNotice = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+    }
+    setSavedNotice(true);
+    savedTimerRef.current = setTimeout(() => {
+      savedTimerRef.current = null;
+      setSavedNotice(false);
+    }, 2500);
+  }, []);
+
+  const clearError = useCallback(() => setLastError(null), []);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
 
   const controllerRef = useRef<EditSessionController | null>(null);
   if (controllerRef.current === null) {
@@ -229,10 +337,15 @@ export function useEditSession({
       nextSelectedIndices?: number[],
     ) => {
       const seq = ++editSeqRef.current;
+      const targetPage = currentPageIdxRef.current;
       controllerRef.current?.cancelTyping();
+      await controllerRef.current?.awaitInflight();
+      if (seq !== editSeqRef.current || currentPageIdxRef.current !== targetPage) {
+        return false;
+      }
+      clearSavedNotice();
       setEditPage((prev) => (prev ? { ...prev, items } : prev));
       syncSelectionAfterEdit(items.length, nextSelected, nextSelectedIndices);
-      const targetPage = currentPageIdxRef.current;
       try {
         const updated = await transport.updateEditPage(
           targetPage,
@@ -243,26 +356,35 @@ export function useEditSession({
         );
         if (seq === editSeqRef.current && currentPageIdxRef.current === targetPage) {
           setEditPage(updated);
+          setLastError(null);
           setEditSync("dirty");
+          return true;
         }
-      } catch {
+        return false;
+      } catch (err) {
         if (seq === editSeqRef.current) {
-          setEditSync("dirty");
+          setEditSync("error");
+          setLastError(err instanceof Error ? err.message : String(err));
+          playNotificationSound("error");
         }
+        return false;
       }
     },
-    [selectedRowIndex, syncSelectionAfterEdit, transport],
+    [clearSavedNotice, selectedRowIndex, syncSelectionAfterEdit, transport],
   );
 
-  const flushTyping = useCallback(async () => {
-    await controllerRef.current?.flushTyping(currentPageIdx, async (entry) => {
-      await commitItems(entry.items, entry.selectedRow, entry.selectedIndices);
-    });
+  const flushTyping = useCallback(async (): Promise<boolean> => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return true;
+    return ctrl.flushTyping(currentPageIdx, async (entry) =>
+      commitItems(entry.items, entry.selectedRow, entry.selectedIndices),
+    );
   }, [commitItems, currentPageIdx]);
 
   const scheduleTypingCommit = useCallback(
     (pageIndex: number, items: BilingualLineItem[], rowIndex: number) => {
       const seq = ++editSeqRef.current;
+      clearSavedNotice();
       setEditSync("typing");
       setEditPage((prev) => (prev ? { ...prev, items } : prev));
       syncSelectionAfterEdit(items.length, rowIndex, [rowIndex]);
@@ -282,43 +404,62 @@ export function useEditSession({
             );
             if (seq === editSeqRef.current && currentPageIdxRef.current === entry.pageIndex) {
               setEditPage(updated);
-            }
-          } catch {
-            // Keep dirty state so the user is prompted before discarding edits.
-          } finally {
-            if (seq === editSeqRef.current) {
+              setLastError(null);
               setEditSync("dirty");
+              return true;
             }
+            return true;
+          } catch (err) {
+            if (seq === editSeqRef.current) {
+              setEditSync("error");
+              setLastError(err instanceof Error ? err.message : String(err));
+              playNotificationSound("error");
+            }
+            return false;
           }
         },
       );
     },
-    [syncSelectionAfterEdit, transport],
+    [clearSavedNotice, syncSelectionAfterEdit, transport],
   );
 
   const loadEditPage = useCallback(
-    async (idx: number) => {
+    async (idx: number): Promise<boolean> => {
       const seq = ++loadSeqRef.current;
       editSeqRef.current += 1;
-      try {
-        const data = await transport.getEditPage(idx);
-        if (seq !== loadSeqRef.current) return;
-        setEditPage(data);
-        applySingleSelection(data.items.length, 0);
-      } catch {
-        if (seq !== loadSeqRef.current) return;
-        setEditPage(null);
+      setPageLoadError(null);
+      const outcome = await executePageLoad(
+        idx,
+        seq,
+        () => loadSeqRef.current,
+        transport.getEditPage,
+      );
+      if (outcome.stale) return false;
+      setEditPage(outcome.editPage);
+      setPageLoadError(outcome.pageLoadError);
+      if (outcome.editPage) {
+        applySingleSelection(outcome.editPage.items.length, 0);
       }
+      if (outcome.incrementToken) {
+        setPageLoadToken((n) => n + 1);
+      }
+      return true;
     },
     [applySingleSelection, transport],
   );
+
+  const retryLoadPage = useCallback(async () => {
+    await loadEditPage(currentPageIdxRef.current);
+  }, [loadEditPage]);
 
   const goToPage = useCallback(
     async (idx: number) => {
       if (!snapshot) return;
       if (snapshot.is_edit_mode) {
-        await flushTyping();
-        await loadEditPage(idx);
+        const ok = await flushTyping();
+        if (!ok) return;
+        const loaded = await loadEditPage(idx);
+        if (!loaded) return;
       }
       setSnapshot((prev) => (prev ? { ...prev, current_img_index: idx } : prev));
     },
@@ -371,13 +512,17 @@ export function useEditSession({
     try {
       const p = await transport.undoPage(targetPage);
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      clearSavedNotice();
       setEditPage(p);
+      setLastError(null);
       applySingleSelection(p.items.length, p.selected_row ?? 0);
       setEditSync("dirty");
-    } catch {
+    } catch (err) {
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setLastError(err instanceof Error ? err.message : String(err));
       playNotificationSound("error");
     }
-  }, [applySingleSelection, flushTyping, transport]);
+  }, [applySingleSelection, clearSavedNotice, flushTyping, transport]);
 
   const redo = useCallback(async () => {
     await flushTyping();
@@ -386,13 +531,17 @@ export function useEditSession({
     try {
       const p = await transport.redoPage(targetPage);
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      clearSavedNotice();
       setEditPage(p);
+      setLastError(null);
       applySingleSelection(p.items.length, p.selected_row ?? 0);
       setEditSync("dirty");
-    } catch {
+    } catch (err) {
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setLastError(err instanceof Error ? err.message : String(err));
       playNotificationSound("error");
     }
-  }, [applySingleSelection, flushTyping, transport]);
+  }, [applySingleSelection, clearSavedNotice, flushTyping, transport]);
 
   const resetPage = useCallback(async () => {
     await flushTyping();
@@ -401,13 +550,17 @@ export function useEditSession({
     try {
       const p = await transport.resetPage(targetPage);
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      clearSavedNotice();
       setEditPage(p);
+      setLastError(null);
       applySingleSelection(p.items.length, 0);
       setEditSync("dirty");
-    } catch {
+    } catch (err) {
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setLastError(err instanceof Error ? err.message : String(err));
       playNotificationSound("error");
     }
-  }, [applySingleSelection, flushTyping, transport]);
+  }, [applySingleSelection, clearSavedNotice, flushTyping, transport]);
 
   const reocrPage = useCallback(async () => {
     await flushTyping();
@@ -416,14 +569,18 @@ export function useEditSession({
     try {
       const res = await transport.reocrPage(targetPage);
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      clearSavedNotice();
       setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
+      setLastError(null);
       applySingleSelection(res.items.length, 0);
       setEditSync("dirty");
       playNotificationSound("success");
-    } catch {
+    } catch (err) {
+      if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+      setLastError(err instanceof Error ? err.message : String(err));
       playNotificationSound("error");
     }
-  }, [applySingleSelection, flushTyping, transport]);
+  }, [applySingleSelection, clearSavedNotice, flushTyping, transport]);
 
   const reocrRegions = useCallback(
     async (regions: number[][]) => {
@@ -433,45 +590,90 @@ export function useEditSession({
       try {
         const res = await transport.reocrPage(targetPage, regions);
         if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+        clearSavedNotice();
         setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
+        if (
+          res.items.length === 0 ||
+          selectedRowIndex >= res.items.length ||
+          selectedRowIndices.some((i) => i < 0 || i >= res.items.length)
+        ) {
+          applySingleSelection(res.items.length, Math.max(0, res.items.length - 1));
+        }
+        setLastError(null);
         setEditSync("dirty");
         playNotificationSound("success");
-      } catch {
+      } catch (err) {
+        if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
+        setLastError(err instanceof Error ? err.message : String(err));
         playNotificationSound("error");
       }
     },
-    [flushTyping, transport],
+    [applySingleSelection, clearSavedNotice, flushTyping, selectedRowIndex, selectedRowIndices, transport],
   );
 
   const saveDraft = useCallback(async () => {
-    await flushTyping();
-    await transport.saveDraft();
-    setEditSync("clean");
-  }, [flushTyping, transport]);
+    const result = await executeGuardedSave(flushTyping, transport.saveDraft);
+    if (result.abortedOnFlush) return;
+    if (result.ok) {
+      setLastError(null);
+      setEditSync("clean");
+      flashSavedNotice();
+    } else {
+      setEditSync("error");
+      setLastError(result.error);
+      playNotificationSound("error");
+    }
+  }, [flashSavedNotice, flushTyping, transport]);
 
   const exportFinal = useCallback(async () => {
-    await flushTyping();
-    const dest = await transport.pickSaveTxt();
-    if (!dest) return false;
-    await transport.exportFinal(dest);
-    setEditSync("clean");
-    return true;
-  }, [flushTyping, transport]);
+    try {
+      const ok = await flushTyping();
+      if (!ok) return false;
+      const dest = await transport.pickSaveTxt();
+      if (!dest) return false;
+      await transport.exportFinal(dest);
+      setLastError(null);
+      setEditSync("clean");
+      flashSavedNotice();
+      return true;
+    } catch (err) {
+      setEditSync("error");
+      setLastError(err instanceof Error ? err.message : String(err));
+      playNotificationSound("error");
+      return false;
+    }
+  }, [flashSavedNotice, flushTyping, transport]);
 
   const saveAndClose = useCallback(async () => {
     const exported = await exportFinal();
     if (exported) {
-      const snap = await transport.exitEditMode();
-      setSnapshot(snap);
+      try {
+        const snap = await transport.exitEditMode();
+        setSnapshot(snap);
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+        playNotificationSound("error");
+      }
     }
   }, [exportFinal, setSnapshot, transport]);
 
-  const cancelEdit = useCallback(async () => {
-    await flushTyping();
-    setEditSync("clean");
-    const snap = await transport.exitEditMode();
-    setSnapshot(snap);
-  }, [flushTyping, setSnapshot, transport]);
+  const cancelEdit = useCallback(
+    async (force = false) => {
+      try {
+        const ok = await flushTyping();
+        if (!ok && !force) return;
+        const snap = await transport.exitEditMode();
+        clearSavedNotice();
+        setLastError(null);
+        setEditSync("clean");
+        setSnapshot(snap);
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : String(err));
+        playNotificationSound("error");
+      }
+    },
+    [clearSavedNotice, flushTyping, setSnapshot, transport],
+  );
 
   const toggleBoxOverlay = useCallback(() => setShowBoxOverlay((v) => !v), []);
   const toggleRuby = useCallback(() => setRubyVisible((v) => !v), []);
@@ -486,11 +688,18 @@ export function useEditSession({
       rubyVisible,
       showViInToggle,
       editSync,
+      lastError,
+      pageLoadError,
+      pageLoadToken,
+      savedNotice,
       setEditSync,
+      clearError,
+      retryLoadPage,
       loadEditPage,
       goToPage,
       selectRow,
       clearMultiSelect,
+      flushTyping,
       scheduleTypingCommit,
       commitItems,
       deleteRowAt,
@@ -515,10 +724,17 @@ export function useEditSession({
       rubyVisible,
       showViInToggle,
       editSync,
+      lastError,
+      pageLoadError,
+      pageLoadToken,
+      savedNotice,
+      clearError,
+      retryLoadPage,
       loadEditPage,
       goToPage,
       selectRow,
       clearMultiSelect,
+      flushTyping,
       scheduleTypingCommit,
       commitItems,
       deleteRowAt,
