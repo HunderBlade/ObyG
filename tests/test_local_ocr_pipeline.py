@@ -438,3 +438,53 @@ def test_deduplicate_band_items_removes_overlapping_webtoon_duplicates() -> None
     ]
     deduped = deduplicate_band_items(items)
     assert [it["text"] for it in deduped] == ["[SFX] ドン", "別文字"]
+
+
+def test_supports_part_media_resolution() -> None:
+    from ObyG.ocr.local_ocr_pipeline import supports_part_media_resolution
+
+    assert supports_part_media_resolution("gemini-3.5-flash-lite") is True
+    assert supports_part_media_resolution("gemini-4-hydrogen") is True
+    assert supports_part_media_resolution("models/gemini-3.0-flash") is True
+    assert supports_part_media_resolution("gemini-2.5-flash") is False
+    assert supports_part_media_resolution("") is False
+
+
+def test_build_local_ocr_requests_applies_asymmetric_media_resolution_and_dense_size(tmp_path: Path) -> None:
+    from google.genai import types
+
+    img_path = tmp_path / "dense_jp.png"
+    Image.new("RGB", (1800, 2600), color="white").save(img_path)
+    detected = [DetectedBox(100.0, 100.0, 400.0, 300.0, 0.92, "text_bubble")]
+
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=detected):
+        reqs_g3 = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            model="gemini-3.5-flash-lite",
+        )
+        reqs_g25 = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            model="gemini-2.5-flash",
+        )
+
+    img1_part_g3 = reqs_g3[0].contents[1]
+    img2_part_g3 = reqs_g3[0].contents[3]
+    assert img1_part_g3.media_resolution.level == types.PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH
+    assert img2_part_g3.media_resolution.level == types.PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM
+
+    # Clean JP furigana image should be encoded with min side >= 1440
+    import io
+
+    clean_img = Image.open(io.BytesIO(img1_part_g3.inline_data.data))
+    assert min(clean_img.size) >= 1440
+
+    img1_part_g25 = reqs_g25[0].contents[1]
+    img2_part_g25 = reqs_g25[0].contents[3]
+    assert img1_part_g25.media_resolution is None
+    assert img2_part_g25.media_resolution is None

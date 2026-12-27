@@ -74,10 +74,14 @@ def filter_and_sort_models(raw_models: Iterable[Any]) -> list[ModelOption]:
     return prioritized + others
 
 
+DEFAULT_GENAI_TIMEOUT_MS = 90_000
+
+
 def create_genai_client(
     api_key: str,
     api_mode: str = DEFAULT_API_MODE,
     genai_module: Any = None,
+    timeout_ms: int | None = DEFAULT_GENAI_TIMEOUT_MS,
 ) -> Any:
     """Create a google.genai Client routed by explicit api_mode (defaulting to Google AI Studio)."""
     clean_key = api_key.strip() if isinstance(api_key, str) else ""
@@ -85,9 +89,15 @@ def create_genai_client(
         raise ValueError("API key must not be empty.")
     if genai_module is None:
         from google import genai as genai_module
+    kwargs: dict[str, Any] = {"api_key": clean_key}
+    if timeout_ms and timeout_ms > 0:
+        types_mod = getattr(genai_module, "types", None)
+        http_opts_cls = getattr(types_mod, "HttpOptions", None) if types_mod is not None else None
+        if http_opts_cls is not None:
+            kwargs["http_options"] = http_opts_cls(timeout=int(timeout_ms))
     if normalize_api_mode(api_mode) == API_PROVIDER_VERTEX_EXPRESS:
-        return genai_module.Client(vertexai=True, api_key=clean_key)
-    return genai_module.Client(api_key=clean_key)
+        kwargs["vertexai"] = True
+    return genai_module.Client(**kwargs)
 
 
 def fetch_available_models(

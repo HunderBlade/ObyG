@@ -444,3 +444,68 @@ def test_sort_boxes_reading_order_avoids_cycle_with_floating_sfx_and_bubbles() -
     assert ordered[-1] == e
     assert ordered.index(b) < ordered.index(c)
     assert ordered.index(d) < ordered.index(a)
+
+
+def test_compute_spread_tile_slices_and_tiled_detect_page_boxes() -> None:
+    from unittest.mock import patch
+
+    from ObyG.ocr.onnx_detector import compute_spread_tile_slices
+
+    assert compute_spread_tile_slices(800, 1200) == [(0, 800)]
+    assert compute_spread_tile_slices(1000, 1000) == [(0, 1000)]
+
+    slices = compute_spread_tile_slices(2400, 1600)
+    assert len(slices) == 2
+    assert slices[0][0] == 0
+    assert slices[1][1] == 2400
+    assert slices[1][0] < slices[0][1]
+
+    spread_img = Image.new("RGB", (2400, 1600), (255, 255, 255))
+    rt_calls: list[tuple[int, int]] = []
+    yo_calls: list[tuple[int, int]] = []
+
+    def fake_rtdetr(img: Image.Image, **_kwargs: object):
+        rt_calls.append(img.size)
+        return [], [DetectedBox(100.0, 200.0, 260.0, 400.0, 0.9, "text_free")]
+
+    def fake_yolo(img: Image.Image, **_kwargs: object):
+        yo_calls.append(img.size)
+        return [DetectedBox(102.0, 202.0, 258.0, 398.0, 0.88, "text_yolo")]
+
+    with (
+        patch("ObyG.ocr.onnx_detector._should_run_parallel", return_value=False),
+        patch("ObyG.ocr.onnx_detector._run_rtdetr", side_effect=fake_rtdetr),
+        patch("ObyG.ocr.onnx_detector._run_yolo11", side_effect=fake_yolo),
+    ):
+        boxes = detect_page_boxes(spread_img, reading_direction="rtl")
+
+    assert len(rt_calls) == 2
+    assert len(yo_calls) == 2
+    assert len(boxes) == 2
+    # Right-tile box must be shifted by +slices[1][0]
+    assert any(b.x1 >= slices[1][0] for b in boxes)
+    assert any(b.x1 < slices[0][1] for b in boxes)
+
+
+def test_pad_box_for_furigana_preserves_yolo_furigana_while_clamping_neighbors() -> None:
+    box = (200.0, 200.0, 300.0, 400.0)
+    left_neighbor = (50.0, 180.0, 194.0, 420.0)
+    padded_sfx = pad_box_for_furigana(
+        box,
+        page_w=800,
+        page_h=1200,
+        bubble_box=None,
+        kind="text_free",
+    )
+    padded_yolo = pad_box_for_furigana(
+        box,
+        page_w=800,
+        page_h=1200,
+        bubble_box=None,
+        kind="text_yolo",
+        neighbor_boxes=[left_neighbor],
+    )
+    # text_yolo preserves wider furigana margin than floating SFX on unclamped right side
+    assert (padded_yolo[2] - box[2]) > (padded_sfx[2] - box[2])
+    # ...yet still clamps against left neighbor box
+    assert padded_yolo[0] >= left_neighbor[2] + 1.0

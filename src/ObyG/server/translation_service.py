@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
 
 
+REGION_TRANSLATION_CONTEXT_LINES = 10
+REGION_TRANSLATION_MAX_THINKING = "low"
+
+
 def _collect_region_context_tail(
     ocr_results: dict[int, list[dict[str, Any]]],
     page_index: int,
@@ -159,9 +163,8 @@ class TranslationService:
             try:
                 from google import genai
 
-                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
                 res = translate_chapter(
-                    client=client,
+                    client=None,
                     model=cfg.model,
                     thinking_level=cfg.thinking_level,
                     supports_thinking=cfg.supports_thinking,
@@ -324,6 +327,11 @@ class TranslationService:
                 model_override=eff_model,
                 thinking_override=eff_thinking,
             )
+            if cfg.supports_thinking and cfg.thinking_level in ("medium", "high", "xhigh"):
+                cfg = s._ocr.build_runtime_config(
+                    model_override=eff_model,
+                    thinking_override=REGION_TRANSLATION_MAX_THINKING,
+                )
             if not cfg.api_key and not cfg.ocr_api_keys:
                 return new_items
             hon = normalize_honorifics_mode(last.get("honorifics_mode") or s._config.translation_honorifics)
@@ -336,7 +344,11 @@ class TranslationService:
                     else ""
                 )
             key_pool = s.build_key_pool()
-            context_tail = _collect_region_context_tail(s.ocr_results, page_index)
+            context_tail = _collect_region_context_tail(
+                s.ocr_results,
+                page_index,
+                max_lines=REGION_TRANSLATION_CONTEXT_LINES,
+            )
             ui_lang = s._config.ui_language
 
         from google import genai
@@ -348,10 +360,9 @@ class TranslationService:
                 else "Đang tự động dịch vùng vừa khoanh..."
             )
         })
-        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
             res = translate_chapter(
-                client=client,
+                client=None,
                 model=cfg.model,
                 thinking_level=cfg.thinking_level,
                 supports_thinking=cfg.supports_thinking,
@@ -374,12 +385,6 @@ class TranslationService:
             else:
                 s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {exc}")
             return new_items
-        finally:
-            if hasattr(client, "close"):
-                try:
-                    client.close()
-                except Exception:
-                    pass
 
         vi_lines = res.translations.get(page_index)
         if not vi_lines or page_index in res.failed_pages:

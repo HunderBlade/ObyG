@@ -41,10 +41,19 @@ from ObyG.ocr.prompts import (
 
 
 CLEAN_IMAGE_MIN_SIDE = 1024
+CLEAN_IMAGE_DENSE_MIN_SIDE = 1440
 CLEAN_JPEG_QUALITY = 88
 MARKED_IMAGE_MAX_SIDE = 1280
 MARKED_JPEG_QUALITY = 80
 WEBTOON_GEMINI_BAND_HEIGHT_RATIO = 2.2
+
+
+def supports_part_media_resolution(model_name: str) -> bool:
+    """Return True when the Gemini model supports per-Part media_resolution (Gemini 3+/4+)."""
+    clean = str(model_name or "").strip().lower()
+    if clean.startswith("models/"):
+        clean = clean[len("models/") :]
+    return clean.startswith("gemini-3") or clean.startswith("gemini-4")
 
 _BOX_COLOR_PALETTE: tuple[tuple[int, int, int], ...] = (
     (22, 163, 74),   # emerald
@@ -173,6 +182,7 @@ def _draw_numbered_boxes(
                 orig_h,
                 bubble_box=det.bubble_box,
                 neighbor_boxes=neighbor_boxes,
+                kind=det.kind,
             )
         else:
             px1, py1, px2, py2 = det.rect
@@ -577,6 +587,7 @@ def build_local_ocr_requests(
     reading_direction: str = DEFAULT_READING_DIRECTION,
     include_sfx: bool = False,
     furigana: bool | None = None,
+    model: str = "",
 ) -> list[LocalOcrRequest]:
     """Run local ONNX detection and build 2-image Gemini requests (tiled cleanly for tall Webtoons)."""
     lang = normalize_source_language(source_language)
@@ -608,7 +619,11 @@ def build_local_ocr_requests(
             band_img = rgb_image.crop((0, by1, width, by2))
             draw_boxes = [_shift_box_y(b, -float(by1)) for b in orig_band_boxes]
 
-        clean_bytes = _encode_clean_jpeg(band_img, max(target_size, CLEAN_IMAGE_MIN_SIDE))
+        clean_min_side = max(
+            target_size,
+            CLEAN_IMAGE_DENSE_MIN_SIDE if (use_furigana or len(orig_band_boxes) >= 12) else CLEAN_IMAGE_MIN_SIDE,
+        )
+        clean_bytes = _encode_clean_jpeg(band_img, clean_min_side)
         marked_image = _draw_numbered_boxes(
             band_img,
             draw_boxes,
@@ -617,11 +632,26 @@ def build_local_ocr_requests(
         )
         marked_bytes = _encode_marked_image_bytes(marked_image)
 
+        if supports_part_media_resolution(model):
+            img1_part = types.Part.from_bytes(
+                data=clean_bytes,
+                mime_type="image/jpeg",
+                media_resolution=types.PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH,
+            )
+            img2_part = types.Part.from_bytes(
+                data=marked_bytes,
+                mime_type="image/jpeg",
+                media_resolution=types.PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM,
+            )
+        else:
+            img1_part = types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg")
+            img2_part = types.Part.from_bytes(data=marked_bytes, mime_type="image/jpeg")
+
         contents: list[Any] = [
             "Image 1 (clean original page):",
-            types.Part.from_bytes(data=clean_bytes, mime_type="image/jpeg"),
+            img1_part,
             "Image 2 (numbered boxes 1..N):",
-            types.Part.from_bytes(data=marked_bytes, mime_type="image/jpeg"),
+            img2_part,
             prompt,
         ]
 

@@ -108,7 +108,7 @@ class TestAdversarialReviewRegressions(unittest.TestCase):
         events: list[tuple[str, dict]] = []
 
         with patch(
-            "ObyG.server.translation_service.create_genai_client",
+            "ObyG.server.translation_service.translate_chapter",
             side_effect=RuntimeError(f"boom {secret}"),
         ):
             self.state.start_translation(scope="chapter")

@@ -84,6 +84,7 @@ def ocr_page(
             reading_direction=cfg.reading_direction,
             include_sfx=cfg.include_sfx,
             furigana=(cfg.source_language == SOURCE_LANG_JP),
+            model=cfg.model,
         )
         if requests:
             all_items: list[dict[str, Any]] = []

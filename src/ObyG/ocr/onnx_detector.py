@@ -47,6 +47,9 @@ WEBTOON_ASPECT_THRESHOLD = 2.5
 WEBTOON_TILE_HEIGHT_RATIO = 1.5
 WEBTOON_TILE_OVERLAP_RATIO = 0.20
 
+SPREAD_ASPECT_THRESHOLD = 1.2
+SPREAD_TILE_OVERLAP_RATIO = 0.12
+
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, Any] = {}
 _INFER_EXECUTOR: ThreadPoolExecutor | None = None
@@ -455,10 +458,15 @@ def pad_box_for_furigana(
     width_pad_ratio: float = 0.20,
     height_pad_ratio: float = 0.12,
     neighbor_boxes: Sequence[tuple[float, float, float, float]] = (),
+    kind: str = "",
 ) -> tuple[float, float, float, float]:
     """Expand a detected text box slightly so adjacent furigana strokes are preserved without bleeding into neighbors."""
     x1, y1, x2, y2 = box
-    if bubble_box is None:
+    if bubble_box is None and kind == "text_yolo":
+        eff_w_ratio = min(width_pad_ratio, 0.12)
+        eff_h_ratio = min(height_pad_ratio, 0.08)
+        floor_pad = 3.0
+    elif bubble_box is None:
         eff_w_ratio = min(width_pad_ratio, 0.05)
         eff_h_ratio = min(height_pad_ratio, 0.05)
         floor_pad = 2.0
@@ -523,6 +531,19 @@ def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
     # b is strictly above a by a clear vertical gap (upper row before lower row)
     row_h = max(ra[3] - ra[1], rb[3] - rb[1])
     return ra[1] >= rb[3] + 0.5 * row_h
+
+
+def compute_spread_tile_slices(width: int, height: int) -> list[tuple[int, int]]:
+    """Return 2 overlapping horizontal (x1, x2) halves for wide 2-page spreads, or [(0, width)]."""
+    if width <= 0 or height <= 0 or width <= height * SPREAD_ASPECT_THRESHOLD:
+        return [(0, max(0, width))]
+    half = width // 2
+    overlap = max(24, int(round(width * SPREAD_TILE_OVERLAP_RATIO * 0.5)))
+    left_end = min(width, half + overlap)
+    right_start = max(0, half - overlap)
+    if right_start >= left_end:
+        return [(0, width)]
+    return [(0, left_end), (right_start, width)]
 
 
 def compute_webtoon_tile_slices(width: int, height: int) -> list[tuple[int, int]]:
@@ -703,14 +724,15 @@ def detect_page_boxes(
         return b_res, rt_res, yo_res
 
     page_w, page_h = rgb_image.size
-    slices = compute_webtoon_tile_slices(page_w, page_h)
-    if len(slices) <= 1:
+    y_slices = compute_webtoon_tile_slices(page_w, page_h)
+    x_slices = compute_spread_tile_slices(page_w, page_h) if len(y_slices) <= 1 else [(0, page_w)]
+    if len(y_slices) <= 1 and len(x_slices) <= 1:
         bubbles, rtdetr_texts, yolo_texts = _run_pair(rgb_image)
-    else:
+    elif len(y_slices) > 1:
         bubbles = []
         rtdetr_texts = []
         yolo_texts = []
-        for y1, y2 in slices:
+        for y1, y2 in y_slices:
             tile = rgb_image.crop((0, y1, page_w, y2))
             t_bubbles, t_rtdetr, t_yolo = _run_pair(tile)
             offset = float(y1)
@@ -723,6 +745,24 @@ def detect_page_boxes(
             for det in t_yolo:
                 yolo_texts.append(
                     DetectedBox(det.x1, det.y1 + offset, det.x2, det.y2 + offset, det.score, det.kind)
+                )
+    else:
+        bubbles = []
+        rtdetr_texts = []
+        yolo_texts = []
+        for x1, x2 in x_slices:
+            tile = rgb_image.crop((x1, 0, x2, page_h))
+            t_bubbles, t_rtdetr, t_yolo = _run_pair(tile)
+            offset = float(x1)
+            for bx1, by1, bx2, by2, conf in t_bubbles:
+                bubbles.append((bx1 + offset, by1, bx2 + offset, by2, conf))
+            for det in t_rtdetr:
+                rtdetr_texts.append(
+                    DetectedBox(det.x1 + offset, det.y1, det.x2 + offset, det.y2, det.score, det.kind)
+                )
+            for det in t_yolo:
+                yolo_texts.append(
+                    DetectedBox(det.x1 + offset, det.y1, det.x2 + offset, det.y2, det.score, det.kind)
                 )
     merged = merge_and_group_detections(
         bubbles,

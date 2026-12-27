@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from ObyG.infra.api_errors import (
     ApiErrorKind,
     PER_KEY_FATAL_KINDS,
+    RATE_LIMIT_KINDS,
     classify_api_error,
 )
 
@@ -38,6 +39,7 @@ from ObyG.workspace.checkpoints import (
 )
 from ObyG.workspace.config import (
     CHECKPOINT_STORAGE_OCR_FOLDER,
+    DEFAULT_RATE_PAUSE_SEC,
     RuntimeBatchConfig,
     build_ocr_key_pool,
     resolve_request_delay_sec,
@@ -118,12 +120,31 @@ class OcrService:
         keys: list[str],
         contents: Any,
         schema: Any,
+        key_pool: Any = None,
     ) -> str:
         from google import genai
 
         s = self._state
         active_keys = list(keys)
         last_exc: Exception | None = None
+
+        def _order_keys(candidates: list[str]) -> list[str]:
+            if key_pool is None:
+                return list(candidates)
+            now = time.monotonic()
+            healthy: list[str] = []
+            paused: list[str] = []
+            with key_pool._lock:
+                slot_map = {slot.key: slot for slot in key_pool._slots}
+                for k in candidates:
+                    slot = slot_map.get(k)
+                    if slot is not None and slot.disabled:
+                        continue
+                    if slot is not None and slot.pause_until > now:
+                        paused.append(k)
+                    else:
+                        healthy.append(k)
+            return healthy + paused if (healthy or paused) else list(candidates)
 
         for round_idx in range(REOCR_MAX_ROUNDS):
             if not active_keys:
@@ -132,7 +153,7 @@ class OcrService:
                 delay = REOCR_ROUND_BACKOFF_SECS[min(round_idx - 1, len(REOCR_ROUND_BACKOFF_SECS) - 1)]
                 time.sleep(delay)
 
-            for key in list(active_keys):
+            for key in _order_keys(active_keys):
                 attempt_cfg = replace(cfg, api_key=key)
                 client = create_genai_client(key, api_mode=cfg.api_mode, genai_module=genai)
                 try:
@@ -147,6 +168,8 @@ class OcrService:
                         if key in active_keys:
                             active_keys.remove(key)
                         err_msg = classified.message(s._config.ui_language)
+                        if key_pool is not None:
+                            key_pool.disable_key(key, err_msg)
                         if s.is_en:
                             s.log(
                                 f"⚠️ Re-OCR: removed API Key (...{key[-4:]}) on round {round_idx + 1}/{REOCR_MAX_ROUNDS} "
@@ -159,6 +182,8 @@ class OcrService:
                             )
                     else:
                         err_msg = classified.message(s._config.ui_language)
+                        if key_pool is not None and classified.kind in RATE_LIMIT_KINDS:
+                            key_pool.pause_key(key, classified.retry_after_sec or DEFAULT_RATE_PAUSE_SEC)
                         if s.is_en:
                             s.log(
                                 f"⚠️ Re-OCR round {round_idx + 1}/{REOCR_MAX_ROUNDS} (Key ...{key[-4:]}) "
@@ -512,9 +537,12 @@ class OcrService:
             if 0 <= index < len(s.has_page_images) and not s.has_page_images[index]:
                 raise ValueError("Trang này không có ảnh gốc để Re-OCR (chế độ chỉ văn bản).")
             cfg = self.build_runtime_config(model_override=model, thinking_override=thinking)
+            if regions and thinking is None and cfg.supports_thinking:
+                cfg = replace(cfg, thinking_level="minimal")
             keys = build_ocr_key_pool(s._config.api_key, s._config.ocr_api_keys)
             if not keys:
                 raise ValueError("Chưa nhập API Key.")
+            key_pool = s.build_key_pool()
             s._workspace.start_reocr()
             s._job_meta = JobSnapshot(kind=JobKind.REOCR_PAGE, target_page=index)
             img_path = s.image_files[index]
@@ -525,6 +553,7 @@ class OcrService:
             keys,
             contents,
             schema,
+            key_pool=key_pool,
         )
 
         try:

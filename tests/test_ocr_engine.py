@@ -643,7 +643,7 @@ class TestOcrBatchRunner(unittest.TestCase):
                 state.reocr_page(0, regions=[[100, 100, 200, 200]])
 
             self.assertEqual(mock_tr_region.call_args.kwargs["model"], "gemini-2.5-pro")
-            self.assertEqual(mock_tr_region.call_args.kwargs["thinking_level"], "high")
+            self.assertEqual(mock_tr_region.call_args.kwargs["thinking_level"], "low")
             self.assertEqual(state._config.model, "gemini-3.5-flash-lite")
 
             # 3) Selecting a new model/thinking in TranslateModal persists to config
