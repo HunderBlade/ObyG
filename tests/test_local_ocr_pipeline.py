@@ -488,3 +488,234 @@ def test_build_local_ocr_requests_applies_asymmetric_media_resolution_and_dense_
     img2_part_g25 = reqs_g25[0].contents[3]
     assert img1_part_g25.media_resolution is None
     assert img2_part_g25.media_resolution is None
+
+
+def test_should_use_crop_isolation_triggers_on_dense_or_adjacent_boxes() -> None:
+    from ObyG.ocr.local_ocr_pipeline import should_use_crop_isolation
+
+    far_boxes = [
+        DetectedBox(50.0, 50.0, 150.0, 200.0, 0.9, "text_bubble"),
+        DetectedBox(400.0, 500.0, 550.0, 700.0, 0.9, "text_bubble"),
+    ]
+    assert should_use_crop_isolation(far_boxes) is False
+
+    adjacent_boxes = [
+        DetectedBox(100.0, 100.0, 200.0, 300.0, 0.9, "text_bubble"),
+        DetectedBox(220.0, 110.0, 320.0, 290.0, 0.9, "text_bubble"),
+    ]
+    assert should_use_crop_isolation(adjacent_boxes) is True
+
+    dense_boxes = [
+        DetectedBox(float(i * 150), 100.0, float(i * 150 + 50), 180.0, 0.9, "text_bubble")
+        for i in range(8)
+    ]
+    assert should_use_crop_isolation(dense_boxes) is True
+
+
+def test_build_local_ocr_requests_uses_isolated_crops_for_dense_page_and_chunks_over_16(tmp_path: Path) -> None:
+    from google.genai import types
+
+    img_path = tmp_path / "dense_15.png"
+    Image.new("RGB", (1200, 1600), color="white").save(img_path)
+
+    boxes_15 = [
+        DetectedBox(
+            float(50 + (i % 5) * 220),
+            float(50 + (i // 5) * 400),
+            float(150 + (i % 5) * 220),
+            float(250 + (i // 5) * 400),
+            0.9,
+            "text_bubble",
+        )
+        for i in range(15)
+    ]
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=boxes_15):
+        reqs_15 = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            include_sfx=False,
+            model="gemini-3.5-flash-lite",
+        )
+
+    assert len(reqs_15) == 1
+    req = reqs_15[0]
+    assert req.mode == "isolated_crops"
+    assert len(req.boxes) == 15
+    assert len(req.box_2d_list) == 15
+    assert len(req.contents) == 15 * 2 + 1
+    assert req.contents[0] == "BOX 1:"
+    assert req.contents[1].media_resolution.level == types.PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM
+    assert req.contents[28] == "BOX 15:"
+    assert not any(isinstance(c, str) and "OVERVIEW" in c for c in req.contents)
+    assert "STRICT ISOLATION" in req.contents[-1]
+
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=boxes_15):
+        reqs_15_sfx = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            include_sfx=True,
+            model="gemini-3.5-flash-lite",
+        )
+    req_sfx = reqs_15_sfx[0]
+    assert req_sfx.contents[30].startswith("OVERVIEW")
+    assert req_sfx.contents[31].media_resolution.level == types.PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH
+    with Image.open(io.BytesIO(req_sfx.contents[31].inline_data.data)) as ov_img:
+        assert max(ov_img.size) <= 1280
+
+    boxes_20 = [
+        DetectedBox(
+            float(40 + (i % 5) * 220),
+            float(40 + (i // 5) * 350),
+            float(140 + (i % 5) * 220),
+            float(200 + (i // 5) * 350),
+            0.9,
+            "text_bubble",
+        )
+        for i in range(20)
+    ]
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=boxes_20):
+        reqs_20 = build_local_ocr_requests(
+            img_path,
+            target_size=900,
+            source_language="jp",
+            reading_direction="rtl",
+            include_sfx=False,
+            model="gemini-3.5-flash-lite",
+        )
+
+    assert len(reqs_20) == 2
+    assert len(reqs_20[0].boxes) == 16
+    assert len(reqs_20[1].boxes) == 4
+    assert all(r.mode == "isolated_crops" for r in reqs_20)
+
+
+def test_find_missing_or_anomalous_box_ids_flags_missing_and_long_duplicates() -> None:
+    from ObyG.ocr.local_ocr_pipeline import find_missing_or_anomalous_box_ids
+
+    boxes = [
+        DetectedBox(10.0, 10.0, 100.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(120.0, 10.0, 220.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(240.0, 10.0, 340.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(360.0, 10.0, 460.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(480.0, 10.0, 580.0, 100.0, 0.9, "text_free"),
+    ]
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "あ", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "あ", "ruby": [], "is_sfx": False},
+            {"id": 3, "text": "逃げられればいいんだ…", "ruby": [], "is_sfx": False},
+            {"id": 4, "text": "逃げられればいいんだ…", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 2, 3, 4],
+        "rescued_sfx": [],
+    })
+    # Without duplicate checking, only missing text_bubble (none here) is flagged; text_free #5 is ignored
+    assert find_missing_or_anomalous_box_ids(raw, boxes, check_duplicates=False) == []
+    # With duplicate checking, long duplicates #3 and #4 are flagged; short duplicate "あ" is NOT flagged
+    assert find_missing_or_anomalous_box_ids(raw, boxes, check_duplicates=True) == [3, 4]
+
+    raw_missing = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "台詞1", "ruby": [], "is_sfx": False},
+            {"id": 3, "text": "台詞3", "ruby": [], "is_sfx": False},
+            {"id": 4, "text": "台詞4", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 3, 4],
+        "rescued_sfx": [],
+    })
+    assert find_missing_or_anomalous_box_ids(raw_missing, boxes, check_duplicates=False) == [2]
+
+
+def test_isolated_crops_parser_ignores_scrambled_model_reading_order(tmp_path: Path) -> None:
+    img_path = tmp_path / "dense_iso.png"
+    Image.new("RGB", (1200, 1200), color="white").save(img_path)
+    boxes = [
+        DetectedBox(100.0 + i * 20.0, 100.0, 140.0 + i * 20.0, 260.0, 0.9, "text_bubble")
+        for i in range(3)
+    ]
+    with patch("ObyG.ocr.local_ocr_pipeline.detect_page_boxes", return_value=boxes):
+        reqs = build_local_ocr_requests(img_path, target_size=900, include_sfx=False, model="gemini-3.5-flash-lite")
+
+    assert reqs[0].mode == "isolated_crops"
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "一", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "二", "ruby": [], "is_sfx": False},
+            {"id": 3, "text": "三", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [3, 2, 1],
+        "rescued_sfx": [],
+    })
+    items, has_invalid = reqs[0].parse(raw)
+    assert has_invalid is False
+    assert [it["text"] for it in items] == ["一", "二", "三"]
+
+
+def test_som_parser_rejects_globally_inverted_reading_order() -> None:
+    from ObyG.ocr.local_ocr_pipeline import _parse_crop_response
+
+    boxes = [
+        DetectedBox(100.0 + i * 100.0, 100.0, 180.0 + i * 100.0, 200.0, 0.9, "text_bubble")
+        for i in range(6)
+    ]
+    reversed_raw = json.dumps({
+        "boxes": [{"id": i, "text": f"t{i}", "ruby": [], "is_sfx": False} for i in range(1, 7)],
+        "reading_order": [6, 5, 4, 3, 2, 1],
+        "rescued_sfx": [],
+    })
+    items_rev, has_invalid = _parse_crop_response(
+        reversed_raw, boxes, 1000, 1000, False, False, trust_model_reading_order=True
+    )
+    assert has_invalid is False
+    assert [it["text"] for it in items_rev] == ["t1", "t2", "t3", "t4", "t5", "t6"]
+
+    local_swap_raw = json.dumps({
+        "boxes": [{"id": i, "text": f"t{i}", "ruby": [], "is_sfx": False} for i in range(1, 7)],
+        "reading_order": [1, 3, 2, 4, 5, 6],
+        "rescued_sfx": [],
+    })
+    items_swap, has_invalid = _parse_crop_response(
+        local_swap_raw, boxes, 1000, 1000, False, False, trust_model_reading_order=True
+    )
+    assert has_invalid is False
+    assert [it["text"] for it in items_swap] == ["t1", "t3", "t2", "t4", "t5", "t6"]
+
+
+def test_no_sfx_prompts_preserve_text_for_backend_bubble_guard() -> None:
+    from ObyG.ocr.prompts import (
+        CROP_OCR_NO_SFX_ADDON,
+        build_crop_ocr_prompt,
+        build_isolated_crops_ocr_prompt,
+    )
+
+    for text in (
+        CROP_OCR_NO_SFX_ADDON,
+        build_crop_ocr_prompt("en", "ltr", include_sfx=False),
+        build_isolated_crops_ocr_prompt("jp", "rtl", include_sfx=False, box_count=4),
+    ):
+        assert "SFX EXCLUSION" in text
+        assert 'and `"text": ""`' not in text
+
+
+def test_find_missing_or_anomalous_box_ids_rescues_blanked_sfx_bubble_only() -> None:
+    from ObyG.ocr.local_ocr_pipeline import find_missing_or_anomalous_box_ids
+
+    boxes = [
+        DetectedBox(10.0, 10.0, 50.0, 50.0, 1.0, "text_bubble", bubble_box=(5.0, 5.0, 55.0, 55.0)),
+        DetectedBox(60.0, 10.0, 100.0, 50.0, 0.9, "text_bubble", bubble_box=(55.0, 5.0, 105.0, 55.0)),
+        DetectedBox(110.0, 10.0, 150.0, 50.0, 0.85, "text_free", bubble_box=None),
+    ]
+    raw = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "", "ruby": [], "is_sfx": True},
+            {"id": 2, "text": "", "ruby": [], "is_sfx": False},
+            {"id": 3, "text": "", "ruby": [], "is_sfx": True},
+        ],
+        "reading_order": [1, 2, 3],
+        "rescued_sfx": [],
+    })
+    assert find_missing_or_anomalous_box_ids(raw, boxes, check_duplicates=False) == [1]

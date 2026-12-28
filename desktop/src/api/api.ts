@@ -117,11 +117,19 @@ export const api = {
   undoPage: (index: number) => request<EditPagePayload>(`/api/edit/page/${index}/undo`, { method: "POST" }),
   redoPage: (index: number) => request<EditPagePayload>(`/api/edit/page/${index}/redo`, { method: "POST" }),
   resetPage: (index: number) => request<EditPagePayload>(`/api/edit/page/${index}/reset`, { method: "POST" }),
-  reocrPage: (index: number, regions?: number[][], model?: string, thinking?: string) =>
-    request<{ index: number; items: BilingualLineItem[] }>(`/api/edit/page/${index}/reocr`, {
+  reocrPage: (
+    index: number,
+    regions?: number[][],
+    model?: string,
+    thinking?: string,
+    signal?: AbortSignal,
+  ) =>
+    request<{ index: number; items: BilingualLineItem[]; cancelled?: boolean }>(`/api/edit/page/${index}/reocr`, {
       method: "POST",
       body: JSON.stringify({ regions, model, thinking }),
+      signal,
     }),
+  cancelReocr: () => request<{ cancelling: boolean }>("/api/edit/reocr/cancel", { method: "POST" }),
   startTranslation: (params: {
     scope: "chapter" | "page";
     page_index?: number;

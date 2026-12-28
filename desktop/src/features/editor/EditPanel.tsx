@@ -37,7 +37,9 @@ interface Props {
   viewMode: TranslationViewMode;
   onOpenTranslateModal: () => void;
   isTranslating?: boolean;
+  statusText?: string;
   onCancelTranslate?: () => void;
+  onCancelReocr?: () => void;
   onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
   onOpenExportSettings: () => void;
@@ -105,7 +107,9 @@ export function EditPanel({
   viewMode,
   onOpenTranslateModal,
   isTranslating = false,
+  statusText = "",
   onCancelTranslate,
+  onCancelReocr,
   onChangeFontPx,
   onChangeViewMode,
   onOpenExportSettings,
@@ -609,10 +613,37 @@ export function EditPanel({
         onDeleteRow={handleDeleteRow}
         onOpenTranslateModal={onOpenTranslateModal}
         onCancelTranslate={onCancelTranslate}
+        onCancelReocr={onCancelReocr}
         onChangeFontPx={onChangeFontPx}
         onChangeViewMode={onChangeViewMode}
         onOpenExportSettings={onOpenExportSettings}
       />
+
+      {(isTranslating || isReocring) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-3 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0"
+          style={{ borderColor: "var(--accent)", background: "var(--row-selected)", color: "var(--text-main)" }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: "var(--accent)" }} />
+            <span className="truncate">
+              {statusText || (isTranslating ? t("edit.statusTranslating") : t("edit.statusReocring"))}
+            </span>
+          </div>
+          {(isTranslating ? onCancelTranslate : onCancelReocr) && (
+            <button
+              type="button"
+              onClick={isTranslating ? onCancelTranslate : onCancelReocr}
+              className="px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer flex items-center gap-1 shrink-0 transition-colors"
+              style={{ borderColor: "var(--danger)", color: "var(--danger)", background: "var(--bg-input)" }}
+            >
+              <X className="w-3.5 h-3.5" /> {t("edit.cancelJob")}
+            </button>
+          )}
+        </div>
+      )}
 
       {lastError && (
         <div

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -52,6 +53,11 @@ if TYPE_CHECKING:
 
 REOCR_MAX_ROUNDS = 3
 REOCR_ROUND_BACKOFF_SECS = (1.0, 2.0)
+_REAL_TIME_SLEEP = time.sleep
+
+
+class _ReocrCancelledError(Exception):
+    """Internal signal raised when an in-flight Re-OCR / region OCR request is cancelled."""
 
 
 class OcrService:
@@ -121,6 +127,7 @@ class OcrService:
         contents: Any,
         schema: Any,
         key_pool: Any = None,
+        cancel_event: threading.Event | None = None,
     ) -> str:
         from google import genai
 
@@ -147,13 +154,25 @@ class OcrService:
             return healthy + paused if (healthy or paused) else list(candidates)
 
         for round_idx in range(REOCR_MAX_ROUNDS):
+            if cancel_event is not None and cancel_event.is_set():
+                raise _ReocrCancelledError()
             if not active_keys:
                 break
             if round_idx > 0:
                 delay = REOCR_ROUND_BACKOFF_SECS[min(round_idx - 1, len(REOCR_ROUND_BACKOFF_SECS) - 1)]
-                time.sleep(delay)
+                if cancel_event is not None:
+                    if cancel_event.is_set():
+                        raise _ReocrCancelledError()
+                    if time.sleep is not _REAL_TIME_SLEEP:
+                        time.sleep(delay)
+                    elif cancel_event.wait(delay):
+                        raise _ReocrCancelledError()
+                else:
+                    time.sleep(delay)
 
             for key in _order_keys(active_keys):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _ReocrCancelledError()
                 attempt_cfg = replace(cfg, api_key=key)
                 client = create_genai_client(key, api_mode=cfg.api_mode, genai_module=genai)
                 try:
@@ -523,6 +542,23 @@ class OcrService:
         s.publish("state", s.get_snapshot())
         return {"cancelled": True}
 
+    def cancel_reocr(self) -> dict[str, Any]:
+        """Cancel an in-flight Re-OCR page or region OCR request immediately (detached-owner)."""
+        s = self._state
+        with s._lock:
+            ev = s._reocr_cancel_event
+            running = s._workspace.is_reocr_running or ev is not None
+            if running:
+                s._reocr_cancel_event = None
+                s._workspace.finish_reocr()
+                s._job_meta = JobSnapshot(kind=JobKind.IDLE)
+                s.status_text = "Re-OCR cancelled" if s.is_en else "Đã hủy Re-OCR"
+        if ev is not None:
+            ev.set()
+        if running:
+            s.publish("state", s.get_snapshot())
+        return {"cancelling": bool(running)}
+
     def reocr_page(
         self,
         index: int,
@@ -544,7 +580,13 @@ class OcrService:
                 raise ValueError("Chưa nhập API Key.")
             key_pool = s.build_key_pool()
             s._workspace.start_reocr()
+            cancel_ev = threading.Event()
+            s._reocr_cancel_event = cancel_ev
             s._job_meta = JobSnapshot(kind=JobKind.REOCR_PAGE, target_page=index)
+            if regions:
+                s.status_text = "OCR cropped region..." if s.is_en else "Đang OCR vùng khoanh..."
+            else:
+                s.status_text = f"Re-OCR page {index + 1}..." if s.is_en else f"Đang Re-OCR trang {index + 1}..."
             img_path = s.image_files[index]
         s.publish("state", s.get_snapshot())
 
@@ -554,6 +596,7 @@ class OcrService:
             contents,
             schema,
             key_pool=key_pool,
+            cancel_event=cancel_ev,
         )
 
         try:
@@ -564,24 +607,40 @@ class OcrService:
                     cfg,
                     reocr_generate,
                 )
+                if cancel_ev.is_set():
+                    return {"index": index, "items": [], "cancelled": True}
 
                 if new_items:
-                    new_items = s._translation.maybe_translate_region_items(index, new_items)
+                    new_items = s._translation.maybe_translate_region_items(
+                        index,
+                        new_items,
+                        cancel_event=cancel_ev,
+                    )
 
                 with s._lock:
+                    if s._reocr_cancel_event is not cancel_ev or cancel_ev.is_set():
+                        return {"index": index, "items": [], "cancelled": True}
                     merged = s.doc.append_region_items(index, new_items)
                     res_items = s.doc.attach_ruby_field(index, merged)
             else:
                 full_items = self.ocr_single_page(img_path, cfg, generate_fn=reocr_generate)
                 with s._lock:
+                    if s._reocr_cancel_event is not cancel_ev or cancel_ev.is_set():
+                        return {"index": index, "items": [], "cancelled": True}
                     cleaned = s.doc.set_page_ocr_result(index, full_items, record_history=True)
                     res_items = s.doc.attach_ruby_field(index, cleaned)
+        except _ReocrCancelledError:
+            return {"index": index, "items": [], "cancelled": True}
         finally:
             with s._lock:
-                s._workspace.finish_reocr()
-                s._workspace.has_ocr_results = bool(s.ocr_results)
-                s._job_meta = JobSnapshot(kind=JobKind.IDLE)
-            s._edit.persist_checkpoint()
-            s.publish("state", s.get_snapshot())
+                owner = s._reocr_cancel_event is cancel_ev
+                if owner:
+                    s._reocr_cancel_event = None
+                    s._workspace.finish_reocr()
+                    s._workspace.has_ocr_results = bool(s.ocr_results)
+                    s._job_meta = JobSnapshot(kind=JobKind.IDLE)
+            if owner:
+                s._edit.persist_checkpoint()
+                s.publish("state", s.get_snapshot())
 
         return {"index": index, "items": res_items}

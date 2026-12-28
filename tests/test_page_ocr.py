@@ -123,3 +123,60 @@ def test_ocr_page_local_som_raises_when_json_stays_invalid(tmp_path: Path) -> No
             ocr_page(img_path, _cfg(), _fake_generate)
 
     assert attempts["n"] == 2
+
+
+def test_ocr_page_rescues_missing_and_duplicate_bubble_boxes(tmp_path: Path) -> None:
+    from ObyG.ocr.local_ocr_pipeline import LocalOcrRequest
+    from ObyG.ocr.onnx_detector import DetectedBox
+
+    img_path = tmp_path / "rescue.png"
+    Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
+
+    boxes = [
+        DetectedBox(10.0, 10.0, 100.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(120.0, 10.0, 220.0, 100.0, 0.9, "text_bubble"),
+        DetectedBox(240.0, 10.0, 340.0, 100.0, 0.9, "text_bubble"),
+    ]
+    box_2d_list = ([17, 25, 167, 250], [17, 300, 167, 550], [17, 600, 167, 850])
+    raw_som = json.dumps({
+        "boxes": [
+            {"id": 1, "text": "逃げられればいいんだ…", "ruby": [], "is_sfx": False},
+            {"id": 2, "text": "逃げられればいいんだ…", "ruby": [], "is_sfx": False},
+        ],
+        "reading_order": [1, 2],
+        "rescued_sfx": [],
+    })
+    parsed_initial = [
+        {"text": "逃げられればいいんだ…", "box_2d": list(box_2d_list[0])},
+        {"text": "逃げられればいいんだ…", "box_2d": list(box_2d_list[1])},
+    ]
+
+    req = LocalOcrRequest(
+        contents=["som_prompt"],
+        schema=object,
+        parse=lambda _raw: ([dict(it) for it in parsed_initial], False),
+        boxes=boxes,
+        mode="som",
+        build_box_crop_part=lambda idx: f"crop_{idx + 1}",
+        single_box_prompt="read_one",
+        box_2d_list=box_2d_list,
+    )
+    rescue_map = {
+        "crop_1": json.dumps(["…だから"]),
+        "crop_2": json.dumps(["逃げられればいいんだ…"]),
+        "crop_3": json.dumps(["そりゃ当然…"]),
+    }
+
+    def _fake_generate(contents, schema):
+        if contents == ["som_prompt"]:
+            return raw_som
+        return rescue_map[contents[0]]
+
+    with (
+        patch("ObyG.ocr.page_ocr.local_detector_supported", return_value=True),
+        patch("ObyG.ocr.page_ocr.build_local_ocr_requests", return_value=[req]),
+    ):
+        items = ocr_page(img_path, _cfg(), _fake_generate)
+
+    assert [it["text"] for it in items] == ["…だから", "逃げられればいいんだ…", "そりゃ当然…"]
+    assert [it["box_2d"] for it in items] == [list(b) for b in box_2d_list]

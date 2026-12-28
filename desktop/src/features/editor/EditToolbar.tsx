@@ -54,6 +54,7 @@ interface EditToolbarProps {
   onDeleteRow: () => void;
   onOpenTranslateModal: () => void;
   onCancelTranslate?: () => void;
+  onCancelReocr?: () => void;
   onChangeFontPx: (px: number) => void;
   onChangeViewMode: (mode: TranslationViewMode) => void;
   onOpenExportSettings: () => void;
@@ -80,6 +81,7 @@ export function EditToolbar({
   onDeleteRow,
   onOpenTranslateModal,
   onCancelTranslate,
+  onCancelReocr,
   onChangeFontPx,
   onChangeViewMode,
   onOpenExportSettings,
@@ -303,6 +305,16 @@ export function EditToolbar({
               )
             )}
 
+            {isReocring && onCancelReocr ? (
+              <button
+                type="button"
+                onClick={onCancelReocr}
+                className="px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer flex items-center gap-1.5 transition-colors"
+                style={{ borderColor: "var(--danger)", color: "var(--danger)", background: "var(--bg-input)" }}
+              >
+                <X className="w-3.5 h-3.5" /> {t("edit.cancelReocr")}
+              </button>
+            ) : (
             <div className="relative" ref={pageMenuRef}>
               <button
                 ref={pageMenuTriggerRef}
@@ -376,6 +388,7 @@ export function EditToolbar({
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
 

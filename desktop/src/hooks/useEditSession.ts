@@ -29,7 +29,11 @@ export interface EditSessionTransport {
   reocrPage: (
     idx: number,
     regions?: number[][],
-  ) => Promise<{ index: number; items: BilingualLineItem[] }>;
+    model?: string,
+    thinking?: string,
+    signal?: AbortSignal,
+  ) => Promise<{ index: number; items: BilingualLineItem[]; cancelled?: boolean }>;
+  cancelReocr?: () => Promise<{ cancelling: boolean }>;
   saveDraft: () => Promise<unknown>;
   exportFinal: (dest: string) => Promise<unknown>;
   exitEditMode: () => Promise<WorkspaceSnapshot>;
@@ -43,6 +47,7 @@ const DEFAULT_TRANSPORT: EditSessionTransport = {
   redoPage: api.redoPage,
   resetPage: api.resetPage,
   reocrPage: api.reocrPage,
+  cancelReocr: api.cancelReocr,
   saveDraft: api.saveDraft,
   exportFinal: api.exportFinal,
   exitEditMode: api.exitEditMode,
@@ -149,6 +154,7 @@ export interface EditSession {
   pageLoadToken: number;
   savedNotice: boolean;
   setEditSync: (status: EditSyncStatus) => void;
+  reportError: (message: string) => void;
   clearError: () => void;
   retryLoadPage: () => Promise<void>;
   loadEditPage: (idx: number) => Promise<boolean>;
@@ -168,6 +174,7 @@ export interface EditSession {
   resetPage: () => Promise<void>;
   reocrPage: () => Promise<void>;
   reocrRegions: (regions: number[][]) => Promise<void>;
+  cancelReocr: () => void;
   saveDraft: () => Promise<void>;
   exportFinal: () => Promise<boolean>;
   saveAndClose: () => Promise<void>;
@@ -281,6 +288,7 @@ export function useEditSession({
     }, 2500);
   }, []);
 
+  const reportError = useCallback((message: string) => setLastError(message), []);
   const clearError = useCallback(() => setLastError(null), []);
 
   useEffect(() => {
@@ -300,6 +308,7 @@ export function useEditSession({
   const currentPageIdxRef = useRef(currentPageIdx);
   currentPageIdxRef.current = currentPageIdx;
   const editSeqRef = useRef(0);
+  const reocrAbortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
   useEffect(() => {
@@ -566,8 +575,12 @@ export function useEditSession({
     await flushTyping();
     const targetPage = currentPageIdxRef.current;
     const seq = ++editSeqRef.current;
+    reocrAbortRef.current?.abort();
+    const ac = new AbortController();
+    reocrAbortRef.current = ac;
     try {
-      const res = await transport.reocrPage(targetPage);
+      const res = await transport.reocrPage(targetPage, undefined, undefined, undefined, ac.signal);
+      if (res.cancelled || ac.signal.aborted) return;
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
       clearSavedNotice();
       setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
@@ -576,9 +589,14 @@ export function useEditSession({
       setEditSync("dirty");
       playNotificationSound("success");
     } catch (err) {
+      if (ac.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
       if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
       setLastError(err instanceof Error ? err.message : String(err));
       playNotificationSound("error");
+    } finally {
+      if (reocrAbortRef.current === ac) {
+        reocrAbortRef.current = null;
+      }
     }
   }, [applySingleSelection, clearSavedNotice, flushTyping, transport]);
 
@@ -587,8 +605,12 @@ export function useEditSession({
       await flushTyping();
       const targetPage = currentPageIdxRef.current;
       const seq = ++editSeqRef.current;
+      reocrAbortRef.current?.abort();
+      const ac = new AbortController();
+      reocrAbortRef.current = ac;
       try {
-        const res = await transport.reocrPage(targetPage, regions);
+        const res = await transport.reocrPage(targetPage, regions, undefined, undefined, ac.signal);
+        if (res.cancelled || ac.signal.aborted) return;
         if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
         clearSavedNotice();
         setEditPage((prev) => (prev ? { ...prev, items: res.items } : prev));
@@ -603,13 +625,26 @@ export function useEditSession({
         setEditSync("dirty");
         playNotificationSound("success");
       } catch (err) {
+        if (ac.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
         if (isStaleEditAction(targetPage, currentPageIdxRef.current, seq, editSeqRef.current)) return;
         setLastError(err instanceof Error ? err.message : String(err));
         playNotificationSound("error");
+      } finally {
+        if (reocrAbortRef.current === ac) {
+          reocrAbortRef.current = null;
+        }
       }
     },
     [applySingleSelection, clearSavedNotice, flushTyping, selectedRowIndex, selectedRowIndices, transport],
   );
+
+  const cancelReocr = useCallback(() => {
+    editSeqRef.current += 1;
+    const ac = reocrAbortRef.current;
+    reocrAbortRef.current = null;
+    ac?.abort();
+    void (transport.cancelReocr?.() ?? Promise.resolve({ cancelling: false })).catch(() => {});
+  }, [transport]);
 
   const saveDraft = useCallback(async () => {
     const result = await executeGuardedSave(flushTyping, transport.saveDraft);
@@ -693,6 +728,7 @@ export function useEditSession({
       pageLoadToken,
       savedNotice,
       setEditSync,
+      reportError,
       clearError,
       retryLoadPage,
       loadEditPage,
@@ -708,6 +744,7 @@ export function useEditSession({
       resetPage,
       reocrPage,
       reocrRegions,
+      cancelReocr,
       saveDraft,
       exportFinal,
       saveAndClose,
@@ -728,6 +765,7 @@ export function useEditSession({
       pageLoadError,
       pageLoadToken,
       savedNotice,
+      reportError,
       clearError,
       retryLoadPage,
       loadEditPage,
@@ -743,6 +781,7 @@ export function useEditSession({
       resetPage,
       reocrPage,
       reocrRegions,
+      cancelReocr,
       saveDraft,
       exportFinal,
       saveAndClose,

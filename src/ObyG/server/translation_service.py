@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 REGION_TRANSLATION_CONTEXT_LINES = 10
 REGION_TRANSLATION_MAX_THINKING = "low"
+TRANSLATION_GENAI_TIMEOUT_MS = 180_000
 
 
 def _collect_region_context_tail(
@@ -160,6 +161,7 @@ class TranslationService:
         def _worker() -> None:
             client = None
             crashed = False
+            had_error = False
             try:
                 from google import genai
 
@@ -175,13 +177,19 @@ class TranslationService:
                     honorifics_mode=hon,
                     custom_context=context_text,
                     key_pool=key_pool,
-                    client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
+                    client_factory=lambda k: create_genai_client(
+                        k,
+                        api_mode=cfg.api_mode,
+                        genai_module=genai,
+                        timeout_ms=TRANSLATION_GENAI_TIMEOUT_MS,
+                    ),
                     on_status=lambda msg: s.publish("progress", {"status_text": msg}),
                     on_log=s.log,
                     source_language=source_lang,
                     target_language=eff_target,
                     ui_language=ui_lang,
                 )
+                had_error = bool(res.error_message) or bool(res.failed_pages)
                 with s._lock:
                     # A cancelled run is detached (cancel_translation cleared the owner
                     # event): drop its results instead of overwriting the user's data.
@@ -270,7 +278,7 @@ class TranslationService:
                         s._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 if owner:
                     s._edit.persist_checkpoint()
-                    done_kind = "translate_error" if crashed else "translate"
+                    done_kind = "translate_error" if (crashed or had_error) else "translate"
                     s.publish("job_done", {"kind": done_kind, "snapshot": s.get_snapshot()})
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -303,9 +311,13 @@ class TranslationService:
         self,
         page_index: int,
         new_items: list[dict[str, Any]],
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
         """Auto-translate ONLY newly cropped region items when the chapter already has translations."""
         if not new_items:
+            return new_items
+        if cancel_event is not None and cancel_event.is_set():
             return new_items
         s = self._state
         with s._lock:
@@ -368,6 +380,7 @@ class TranslationService:
                 supports_thinking=cfg.supports_thinking,
                 ocr_results={page_index: copy.deepcopy(new_items)},
                 target_pages=[page_index],
+                cancel_event=cancel_event,
                 api_key=cfg.api_key,
                 honorifics_mode=hon,
                 custom_context=context_text,

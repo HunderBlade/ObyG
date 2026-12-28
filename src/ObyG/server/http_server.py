@@ -32,6 +32,7 @@ _POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
     "/api/ocr/cancel": lambda st, _b: st.cancel_ocr(),
     "/api/edit/enter": lambda st, b: st.enter_edit_mode(b.get("index")),
     "/api/edit/exit": lambda st, _b: st.exit_edit_mode(),
+    "/api/edit/reocr/cancel": lambda st, _b: st.cancel_reocr(),
     "/api/edit/attach-images": lambda st, b: st.attach_image_folder(str(b.get("folder_path", ""))),
     "/api/translate/start": lambda st, b: st.start_translation(
         scope=str(b.get("scope", "chapter")),
@@ -125,7 +126,10 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def _read_json_body(self) -> dict[str, Any]:
         raw_length = self.headers.get("Content-Length", "0") or "0"

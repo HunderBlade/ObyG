@@ -85,6 +85,7 @@ class ServerAppState:
         self.status_text: str = "Ready" if self._config.ui_language == "en" else "Sẵn sàng xử lý"
 
         self._runner: OcrBatchRunner | None = None
+        self._reocr_cancel_event: threading.Event | None = None
         self._translate_cancel_event: threading.Event | None = None
         self._translate_enter_edit: bool = False
         self._last_translation_settings: dict[str, Any] = {}
@@ -546,6 +547,9 @@ class ServerAppState:
     def cancel_ocr(self) -> dict[str, Any]:
         return self._ocr.cancel_ocr()
 
+    def cancel_reocr(self) -> dict[str, Any]:
+        return self._ocr.cancel_reocr()
+
     def reocr_page(
         self,
         index: int,
@@ -652,6 +656,7 @@ class ServerAppState:
     # ------------------------------------------------------------------
     def shutdown(self) -> None:
         self.cancel_ocr()
+        self.cancel_reocr()
         self.cancel_translation()
         self.cancel_update_download()
 

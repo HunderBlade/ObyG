@@ -4,22 +4,39 @@ from __future__ import annotations
 
 from typing import Any
 
-GUTTER_CLEAN = 0.998          # share of a row/column that must be pure white (or black) to be a gutter
+GUTTER_CLEAN = 0.96           # share of a row/column that must be pure white (or black) to be a gutter
 FRAME_SHARE = 0.5             # share of the line next to a gutter that a panel edge covers
 
 
-def _gutter_runs(clean: Any, other: Any, min_len: int) -> list[tuple[int, int]]:
-    """Interior runs of clean lines (start, end) at least min_len long that border a frame edge: just
-    outside the run, on one side at least, half of the line has the opposite tone. Blank space between
-    two text columns has no such edge. `other` is that opposite-tone share for every line."""
+def _gutter_runs(
+    clean: Any,
+    other: Any,
+    min_len: int,
+    *,
+    two_sided: bool = False,
+) -> list[tuple[int, int]]:
+    """Interior runs of clean lines (start, end) at least min_len long that border a frame edge:
+    with two_sided=False, at least one side has >= FRAME_SHARE opposite tone; with two_sided=True,
+    both sides must reach FRAME_SHARE so dark interior shadows are not misclassified as gutters."""
     runs, start = [], None
     for i, value in enumerate(clean.tolist() + [False]):
         if value and start is None:
             start = i
         elif not value and start is not None:
             if start > 0 and i < len(clean) and i - start >= min_len:
-                outside = list(range(max(0, start - 4), start)) + list(range(i, min(len(clean), i + 4)))
-                if max(float(other[k]) for k in outside) >= FRAME_SHARE:
+                left = range(max(0, start - 4), start)
+                right = range(i, min(len(clean), i + 4))
+                if two_sided:
+                    ok = (
+                        bool(left)
+                        and bool(right)
+                        and max(float(other[k]) for k in left) >= FRAME_SHARE
+                        and max(float(other[k]) for k in right) >= FRAME_SHARE
+                    )
+                else:
+                    outside = list(left) + list(right)
+                    ok = max(float(other[k]) for k in outside) >= FRAME_SHARE
+                if ok:
                     runs.append((start, i))
             start = None
     return runs
@@ -41,7 +58,7 @@ def panels_in_reading_order(
         w = white[y1:y2, x1:x2].mean(axis=axis)
         b = black[y1:y2, x1:x2].mean(axis=axis)
         white_runs = _gutter_runs(w >= GUTTER_CLEAN, 1.0 - w, min_gutter)
-        black_runs = _gutter_runs(b >= GUTTER_CLEAN, 1.0 - b, min_gutter)
+        black_runs = _gutter_runs(b >= GUTTER_CLEAN, 1.0 - b, min_gutter, two_sided=True)
         runs = sorted(white_runs + black_runs)
         size = len(w)
         cuts = [0] + [(s + e) // 2 for s, e in runs] + [size]

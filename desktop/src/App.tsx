@@ -48,7 +48,7 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
-  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "editSync" | "lastError"> | null>(null);
+  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "reportError" | "editSync" | "lastError"> | null>(null);
 
   const handleStreamLoadEditPage = useCallback(
     async (idx: number): Promise<void> => {
@@ -60,6 +60,10 @@ export default function App() {
     (status: EditSyncStatus) => editSessionRef.current?.setEditSync(status),
     [],
   );
+  const handleStreamJobError = useCallback(
+    (message: string) => editSessionRef.current?.reportError(message),
+    [],
+  );
   const handleShouldPreserveEditPage = useCallback(() => {
     const sync = editSessionRef.current?.editSync;
     return sync === "typing" || sync === "saving" || sync === "error";
@@ -69,6 +73,7 @@ export default function App() {
     useWorkspaceStream({
       loadEditPage: handleStreamLoadEditPage,
       onEditSyncChange: handleStreamEditSync,
+      onJobError: handleStreamJobError,
       shouldPreserveEditPage: handleShouldPreserveEditPage,
     });
 
@@ -102,7 +107,7 @@ interface AppWorkspaceProps {
   connState: ConnectionState;
   updateState: UpdateState | null;
   setUpdateState: React.Dispatch<React.SetStateAction<UpdateState | null>>;
-  editSessionRef: React.MutableRefObject<Pick<EditSession, "loadEditPage" | "setEditSync" | "editSync" | "lastError"> | null>;
+  editSessionRef: React.MutableRefObject<Pick<EditSession, "loadEditPage" | "setEditSync" | "reportError" | "editSync" | "lastError"> | null>;
 }
 
 function AppWorkspace({
@@ -362,7 +367,9 @@ function AppWorkspace({
               viewMode={snapshot.config.translation_view_mode}
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               isTranslating={snapshot.is_translating}
+              statusText={snapshot.status_text}
               onCancelTranslate={() => void api.cancelTranslation().catch(() => {})}
+              onCancelReocr={edit.cancelReocr}
               onChangeFontPx={(px) => {
                 void updateConfig({ editor_font_px: px }).catch(() => {});
               }}

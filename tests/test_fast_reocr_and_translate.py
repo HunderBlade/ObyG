@@ -143,3 +143,87 @@ def test_start_translation_does_not_create_unused_eager_client() -> None:
 
         assert mock_eager_client.call_count == 0
         assert mock_tr.call_args.kwargs["client"] is None
+
+
+def test_start_translation_emits_translate_error_and_uses_180s_timeout() -> None:
+    from ObyG.server.translation_service import TRANSLATION_GENAI_TIMEOUT_MS
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state = ServerAppState(root / "config.json", root / "checkpoints")
+        state.update_config({"api_key": "key-1", "source_language": "jp", "target_language": "vi"})
+        state._workspace.phase = WorkspacePhase.EDITING
+        state._workspace.has_ocr_results = True
+        state.doc.set_page_ocr_result(0, [{"id": 1, "text": "おはよう", "box_2d": [10, 10, 50, 50]}])
+
+        events: list[tuple[str, dict]] = []
+        orig_publish = state.publish
+        state.publish = lambda kind, payload: (events.append((kind, payload)), orig_publish(kind, payload))[1]
+
+        class _InlineThread:
+            def __init__(self, target=None, daemon=None):
+                self._target = target
+
+            def start(self):
+                if self._target:
+                    self._target()
+
+        def _fake_translate_chapter(**kwargs):
+            kwargs["client_factory"]("key-1")
+            return TranslationResult(failed_pages={0}, error_message="504 DEADLINE_EXCEEDED")
+
+        with (
+            patch("ObyG.server.translation_service.threading.Thread", side_effect=_InlineThread),
+            patch("ObyG.server.translation_service.create_genai_client") as mock_client,
+            patch("ObyG.server.translation_service.translate_chapter", side_effect=_fake_translate_chapter),
+        ):
+            state.start_translation(scope="page", page_index=0)
+
+        assert mock_client.call_args.kwargs["timeout_ms"] == TRANSLATION_GENAI_TIMEOUT_MS
+        done_events = [payload for kind, payload in events if kind == "job_done"]
+        assert len(done_events) == 1
+        assert done_events[0]["kind"] == "translate_error"
+
+
+def test_cancel_reocr_detaches_and_drops_stale_result() -> None:
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        img_path = root / "p01.png"
+        Image.new("RGB", (400, 600), (255, 255, 255)).save(img_path)
+
+        state = ServerAppState(root / "config.json", root / "checkpoints")
+        state.update_config({"api_key": "key-1"})
+        state.image_files = [img_path]
+        state.has_page_images = [True]
+        state._workspace.phase = WorkspacePhase.EDITING
+        state._workspace.has_images = True
+        state._workspace.has_ocr_results = True
+        original = [{"id": 1, "text": "元の台詞", "box_2d": [10, 10, 50, 50]}]
+        state.doc.set_page_ocr_result(0, original)
+
+        entered = threading.Event()
+        release = threading.Event()
+        result_box: list[dict] = []
+
+        def _blocking_ocr(_img_path, _cfg, *, generate_fn=None):
+            entered.set()
+            release.wait(timeout=5.0)
+            return [{"id": 1, "text": "古い結果", "box_2d": [10, 10, 50, 50]}]
+
+        with patch.object(state._ocr, "ocr_single_page", side_effect=_blocking_ocr):
+            worker = threading.Thread(target=lambda: result_box.append(state.reocr_page(0)), daemon=True)
+            worker.start()
+            assert entered.wait(timeout=2.0)
+            assert state.is_reocr_running is True
+
+            cancel_res = state.cancel_reocr()
+            assert cancel_res == {"cancelling": True}
+            assert state.is_reocr_running is False
+
+            release.set()
+            worker.join(timeout=3.0)
+
+        assert result_box == [{"index": 0, "items": [], "cancelled": True}]
+        assert [it["text"] for it in state.ocr_results[0]] == ["元の台詞"]
