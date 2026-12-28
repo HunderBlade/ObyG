@@ -43,10 +43,10 @@ class TestTranslatorCore(unittest.TestCase):
                 ocr_results[p] = [{"id": 1, "text": f"セリフ{p}"}]
 
         chunks = build_translation_chunks(ocr_results)
-        self.assertEqual(len(chunks), 3)
-        self.assertEqual(len(chunks[0]), TRANSLATION_CHUNK_MAX_PAGES)
-        self.assertEqual(len(chunks[1]), TRANSLATION_CHUNK_MAX_PAGES)
-        self.assertEqual(len(chunks[2]), 4)  # 85 - 1 empty = 84 pages
+        self.assertEqual(len(chunks), 5)
+        for chunk in chunks[:-1]:
+            self.assertEqual(len(chunk), TRANSLATION_CHUNK_MAX_PAGES)
+        self.assertEqual(len(chunks[-1]), 4)  # 85 - 1 empty = 84 pages
         self.assertNotIn(0, chunks[0])
         self.assertNotIn(10, chunks[0])
 
@@ -70,16 +70,18 @@ class TestTranslatorCore(unittest.TestCase):
         self.assertEqual(aligned_ok, ["1", "2", "3"])
 
     def test_translate_chapter_multi_chunk_passes_rolling_context(self) -> None:
-        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(45)}
+        chunk_size = TRANSLATION_CHUNK_MAX_PAGES
+        total_pages = chunk_size + 5
+        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(total_pages)}
 
         def handler(kwargs, call_num: int):
             contents = kwargs["contents"]
             if call_num == 1:
-                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(40)]
+                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(chunk_size)]
             else:
                 self.assertIn("NGỮ CẢNH CÁC CÂU THOẠI TRƯỚC ĐÓ", contents)
-                self.assertIn("Thoại 39", contents)
-                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(40, 45)]
+                self.assertIn(f"Thoại {chunk_size - 1}", contents)
+                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(chunk_size, total_pages)]
             return SimpleNamespace(text=json.dumps({"pages": pages}, ensure_ascii=False))
 
         client = _FakeClient(handler)
@@ -92,19 +94,21 @@ class TestTranslatorCore(unittest.TestCase):
         )
         self.assertFalse(res.cancelled)
         self.assertIsNone(res.error_message)
-        self.assertEqual(len(res.completed_pages), 45)
+        self.assertEqual(len(res.completed_pages), total_pages)
         self.assertEqual(res.translations[0], ["Thoại 0"])
-        self.assertEqual(res.translations[44], ["Thoại 44"])
+        self.assertEqual(res.translations[total_pages - 1], [f"Thoại {total_pages - 1}"])
         self.assertEqual(len(client.models.calls), 2)
 
     def test_translate_chapter_cancel_preserves_completed_chunks(self) -> None:
-        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(45)}
+        chunk_size = TRANSLATION_CHUNK_MAX_PAGES
+        total_pages = chunk_size + 5
+        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(total_pages)}
         cancel_event = threading.Event()
 
         def handler(_kwargs, call_num: int):
             if call_num == 1:
                 cancel_event.set()
-                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(40)]
+                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(chunk_size)]
                 return SimpleNamespace(text=json.dumps({"pages": pages}, ensure_ascii=False))
             raise AssertionError("Should not run second chunk after cancellation")
 
@@ -118,16 +122,18 @@ class TestTranslatorCore(unittest.TestCase):
             cancel_event=cancel_event,
         )
         self.assertTrue(res.cancelled)
-        self.assertEqual(len(res.completed_pages), 40)
+        self.assertEqual(len(res.completed_pages), chunk_size)
         self.assertEqual(len(res.failed_pages), 5)
         self.assertEqual(res.translations[0], ["Thoại 0"])
 
     def test_translate_chapter_error_preserves_partial_results_and_sanitizes_key(self) -> None:
-        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(45)}
+        chunk_size = TRANSLATION_CHUNK_MAX_PAGES
+        total_pages = chunk_size + 5
+        ocr_results = {p: [{"id": 1, "text": f"台詞{p}"}] for p in range(total_pages)}
 
         def handler(_kwargs, call_num: int):
             if call_num == 1:
-                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(40)]
+                pages = [{"page_index": p, "lines": [f"Thoại {p}"]} for p in range(chunk_size)]
                 return SimpleNamespace(text=json.dumps({"pages": pages}, ensure_ascii=False))
             raise RuntimeError("API failure with key AIzaSecretKey123456")
 
@@ -142,7 +148,7 @@ class TestTranslatorCore(unittest.TestCase):
         )
         self.assertIsNotNone(res.error_message)
         self.assertNotIn("AIzaSecretKey123456", res.error_message)
-        self.assertEqual(len(res.completed_pages), 40)
+        self.assertEqual(len(res.completed_pages), chunk_size)
         self.assertEqual(len(res.failed_pages), 5)
 
     def test_multilingual_translation_prompts_and_export_suffixes(self) -> None:

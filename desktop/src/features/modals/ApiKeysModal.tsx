@@ -18,6 +18,7 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
   const [selectedApiMode, setSelectedApiMode] = useState<string>(apiMode || "Google AI Studio");
   const [health, setHealth] = useState<KeyHealthItem[]>([]);
   const [checking, setChecking] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   if (!open) return null;
@@ -30,13 +31,16 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
   const cleanedKeys = () => list.map((k) => k.trim()).filter(Boolean);
 
   const handleCheck = async () => {
+    const cleaned = cleanedKeys();
     setChecking(true);
     setError("");
     try {
-      const res = await api.checkKeysHealth(cleanedKeys(), selectedApiMode);
+      const res = await api.checkKeysHealth(cleaned, selectedApiMode);
       setHealth(res.results);
       if (res.reordered_keys.length) {
         setList(res.reordered_keys);
+      } else {
+        setList(cleaned.length ? cleaned : [""]);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -46,22 +50,39 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
   };
 
   const handleSave = async () => {
-    await onSaveKeys(cleanedKeys(), selectedApiMode);
-    onClose();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSaveKeys(cleanedKeys(), selectedApiMode);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="api-keys-modal-title"
         className="w-full max-w-lg rounded-xl border shadow-2xl flex flex-col max-h-[85vh]"
         style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
         <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-2 font-semibold text-sm">
             <KeyRound className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>{t("keysModal.title")} ({cleanedKeys().length})</span>
+            <span id="api-keys-modal-title">{t("keysModal.title")} ({cleanedKeys().length})</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="obyg-btn p-1 rounded-lg cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -136,6 +157,8 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
                     setList((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [""]));
                     setHealth([]);
                   }}
+                  aria-label={t("common.delete")}
+                  title={t("common.delete")}
                   className="p-1.5 rounded-lg border cursor-pointer"
                   style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
                 >
@@ -186,8 +209,9 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={handleSave}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
               style={{ background: "var(--accent)", color: "var(--on-accent)" }}
             >
               {t("keysModal.save", { count: cleanedKeys().length })}

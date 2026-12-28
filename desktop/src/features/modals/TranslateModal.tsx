@@ -23,7 +23,7 @@ interface Props {
     honorifics_mode: string;
     model: string;
     thinking: string;
-  }) => void;
+  }) => Promise<unknown> | void;
 }
 
 const THINKING_FALLBACK = ["minimal", "low", "medium", "high", "xhigh"];
@@ -50,6 +50,8 @@ export function TranslateModal({
   const [thinking, setThinking] = useState(defaultThinking);
   const [contextText, setContextText] = useState(defaultContext || "");
   const [contextName, setContextName] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
 
   if (!open) return null;
 
@@ -69,29 +71,41 @@ export function TranslateModal({
   ];
 
   const handlePickContext = async () => {
-    const res = await window.pywebview?.api?.pick_context_file();
-    if (res && res.content) {
-      setContextText(res.content);
-      setContextName(res.name);
+    try {
+      setError("");
+      const res = await window.pywebview?.api?.pick_context_file();
+      if (res?.error) {
+        setError(res.error);
+        return;
+      }
+      if (res && res.content) {
+        setContextText(res.content);
+        setContextName(res.name);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="translate-modal-title"
         className="w-full max-w-md rounded-xl border shadow-2xl flex flex-col"
         style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
         <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Languages className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>
+            <span id="translate-modal-title">
               {t("translateModal.title", {
                 target: targetLanguage === "en" ? t("translateModal.target.en") : t("translateModal.target.vi"),
               })}
             </span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
+          <button type="button" onClick={onClose} aria-label={t("common.close")} className="p-1 rounded hover:opacity-75 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -155,7 +169,15 @@ export function TranslateModal({
               <label className="block font-medium mb-1">{t("translateModal.model")}</label>
               <select
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={(e) => {
+                  const nextModel = e.target.value;
+                  setModel(nextModel);
+                  const nextActive = models.find((m) => m.name === nextModel);
+                  const nextLevels = nextActive?.thinking_levels?.length ? nextActive.thinking_levels : THINKING_FALLBACK;
+                  if (!nextLevels.includes(thinking)) {
+                    setThinking(nextLevels[0] ?? "");
+                  }
+                }}
                 className="w-full px-2.5 py-2 rounded-lg border outline-none"
                 style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
               >
@@ -170,7 +192,7 @@ export function TranslateModal({
               </select>
             </div>
             <div className="min-w-0">
-              <label className="block font-medium mb-1">Thinking</label>
+              <label className="block font-medium mb-1">{t("translateModal.thinking")}</label>
               <select
                 value={thinking}
                 disabled={activeModel ? !activeModel.supports_thinking : false}
@@ -226,6 +248,11 @@ export function TranslateModal({
               style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
             />
           </div>
+          {error && (
+            <div role="alert" className="text-xs px-2.5 py-1.5 rounded-lg border" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>
+              {error}
+            </div>
+          )}
         </div>
 
         <div className="px-4 py-3 border-t flex justify-end gap-2" style={{ borderColor: "var(--border)" }}>
@@ -239,18 +266,26 @@ export function TranslateModal({
           </button>
           <button
             type="button"
-            disabled={sameLanguage}
-            onClick={() => {
-              onStart({
-                scope,
-                page_index: scope === "page" ? currentPageIndex : undefined,
-                target_language: targetLanguage,
-                context_text: contextText,
-                honorifics_mode: honorifics,
-                model,
-                thinking,
-              });
-              onClose();
+            disabled={sameLanguage || starting}
+            onClick={async () => {
+              setStarting(true);
+              setError("");
+              try {
+                await onStart({
+                  scope,
+                  page_index: scope === "page" ? currentPageIndex : undefined,
+                  target_language: targetLanguage,
+                  context_text: contextText,
+                  honorifics_mode: honorifics,
+                  model,
+                  thinking,
+                });
+                onClose();
+              } catch (e) {
+                setError(e instanceof Error ? e.message : String(e));
+              } finally {
+                setStarting(false);
+              }
             }}
             className="px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
             style={{ background: "var(--accent)", color: "var(--on-accent)" }}

@@ -48,7 +48,7 @@ export function AutoGrowTextarea({
       spellCheck={false}
       value={value}
       className={`overflow-hidden resize-none ${className}`}
-      style={{ fontSize: `${fontPx}px`, lineHeight: 1.35, ...style }}
+      style={{ fontSize: `${fontPx}px`, lineHeight: 1.5, ...style }}
       {...rest}
     />
   );

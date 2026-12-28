@@ -148,10 +148,11 @@ FURIGANA (this overrides the rule about ignoring furigana): write a reading inli
 
 CROP_OCR_PROMPT = r"""
 Task: Read the Japanese manga text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original page) to read every character and furigana clearly.
-- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.
+- Return a JSON object with keys: `{"boxes": [...], "reading_order": [...], "rescued_sfx": []}`.
+- STRICT SEQUENTIAL `boxes`: output one object per numbered box `1..N` in **strict ascending numerical ID order (`id: 1, 2, ..., N`)**. NEVER reorder `boxes`.
 - STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.
-- Reorder the output JSON array in true Japanese manga reading flow: identify panels first (Right-to-Left, Top-to-Bottom); finish all boxes inside a panel (Right-to-Left, Top-to-Bottom) before moving to the next panel.
-- Return one JSON object per numbered box: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
+- Each object in `boxes`: `{"id": <int>, "text": "<main text without furigana>", "ruby": [{"base": "...", "reading": "..."}], "is_sfx": false}`.
+- SEPARATE `reading_order`: list ALL box IDs (`1..N`) in true Japanese manga reading flow: identify panels first (Right-to-Left, Top-to-Bottom); finish all boxes inside a panel (Right-to-Left, Top-to-Bottom) before moving to the next panel; read connected speech bubbles before adjacent floating background SFX.
 - Read vertical Japanese columns right-to-left, top-to-bottom within each box; join wrapped lines into a single string with no internal newlines.
 - Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.
 - If a box contains only blank space, artwork, or unreadable noise, return `"text": ""`.
@@ -161,9 +162,8 @@ Task: Read the Japanese manga text inside each numbered box (1..N) shown in Imag
 
 UNBOXED_SFX_RESCUE_RULE = (
     '- UNBOXED SFX RESCUE: if Image 1 contains a clear hand-drawn sound effect / onomatopoeia NOT covered '
-    'by any numbered box `1..N`, insert an item inline in reading order with `"id": 0`, `"text": "<exact SFX>"`, '
-    '"ruby": [], `"is_sfx": true`, and `"box_2d": [ymin, xmin, ymax, xmax]` (0..1000 coordinates). '
-    'Exclude incidental lettering on signs, clothes, or background props.'
+    'by any numbered box `1..N`, add it to `rescued_sfx` as `{"text": "<exact SFX>", "box_2d": [ymin, xmin, ymax, xmax]}` '
+    '(0..1000 coordinates). Exclude incidental lettering on signs, clothes, or background props.'
 )
 
 
@@ -176,7 +176,7 @@ CROP_OCR_SFX_ADDON = (
 
 
 CROP_OCR_NO_SFX_ADDON = r"""
-- SFX EXCLUSION: ONLY skip hand-drawn artistic background sound effects / onomatopoeia (e.g. ザバァァァ, スパァァァン) by setting `"is_sfx": true` and `"text": ""`. NEVER skip spoken dialogue, shouts, or screams printed in standard manga typeface (e.g. ぶひイイイッ!!!) — always transcribe them normally with `"is_sfx": false`.
+- SFX EXCLUSION: Mark hand-drawn artistic background sound effects / onomatopoeia (e.g. ザバァァァ, スパァァァン) with `"is_sfx": true` while STILL transcribing its visible characters in `"text"` (the app filters background SFX automatically). NEVER mark spoken dialogue, shouts, screams, or short katakana exclamations (e.g. チッ, ハッ, ぶひイイイッ!!!) as SFX — always transcribe them normally with `"is_sfx": false`. Return `"rescued_sfx": []`.
 """
 
 
@@ -286,10 +286,11 @@ def build_crop_ocr_prompt(
 
     base = (
         f"Task: Read the {lang_label} text inside each numbered box (1..N) shown in Image 2, using Image 1 (clean original image) to read every character clearly.\n"
-        "- IMPORTANT: The box numbers `1..N` in Image 2 are arbitrary detection IDs, NOT the reading order. NEVER blindly output `1, 2, 3, ...` in numerical ID order.\n"
+        '- Return a JSON object with keys: `{"boxes": [...], "reading_order": [...], "rescued_sfx": []}`.\n'
+        "- STRICT SEQUENTIAL `boxes`: output one object per numbered box `1..N` in **strict ascending numerical ID order (`id: 1, 2, ..., N`)**. NEVER reorder `boxes`.\n"
         "- STRICT BOX BOUNDARY: each `id` MUST read ONLY the text inside its own colored rectangle matching that badge number; NEVER copy or repeat text from an adjacent box or outside its border.\n"
-        f"- Reorder the output JSON array in true {flow_desc} comic reading flow: identify panels first ({flow_desc}); finish all boxes inside a panel ({flow_desc}) before moving to the next panel.\n"
-        '- Return one JSON object per numbered box: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
+        '- Each object in `boxes`: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
+        f"- SEPARATE `reading_order`: list ALL box IDs (`1..N`) in true {flow_desc} comic reading flow: identify panels first ({flow_desc}); finish all boxes inside a panel ({flow_desc}) before moving to the next panel; read connected speech bubbles before adjacent floating background SFX.\n"
         f"- {text_rule}\n"
         "- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.\n"
         '- If a box contains only blank space, artwork, or unreadable noise, return `"text": ""`.\n'
@@ -303,9 +304,88 @@ def build_crop_ocr_prompt(
         )
     else:
         addon = (
-            '\n- SFX EXCLUSION: ONLY skip hand-drawn artistic background sound effects / onomatopoeia '
-            'by setting `"is_sfx": true` and `"text": ""`. NEVER skip spoken dialogue, shouts, or screams '
-            'printed inside speech bubbles or standard comic typeface — always transcribe them normally with `"is_sfx": false`.'
+            '\n- SFX EXCLUSION: Mark hand-drawn artistic background sound effects / onomatopoeia '
+            'with `"is_sfx": true` while STILL transcribing its visible characters in `"text"` '
+            '(the app filters background SFX automatically). NEVER mark spoken dialogue, shouts, '
+            'screams, or short katakana exclamations (e.g. チッ, ハッ) printed inside speech bubbles '
+            'or standard comic typeface as SFX — always transcribe them normally with `"is_sfx": false`. '
+            'Return `"rescued_sfx": []`.'
+        )
+    return base + addon
+
+
+def build_isolated_crops_ocr_prompt(
+    source_language: str = SOURCE_LANG_JP,
+    reading_direction: str = "rtl",
+    include_sfx: bool = False,
+    box_count: int = 0,
+    *,
+    include_overview: bool = False,
+) -> str:
+    """Build the multi-part isolated-crops prompt (BOX 1..N, optionally with numbered OVERVIEW)."""
+    lang = normalize_source_language(source_language)
+    rdir = normalize_reading_direction(reading_direction, fallback_lang=lang)
+    lang_label, text_rule = _CROP_LANG_LABELS.get(lang, _CROP_LANG_LABELS[SOURCE_LANG_JP])
+    flow_desc = "Left-to-Right, Top-to-Bottom" if rdir == READING_DIR_LTR else "Right-to-Left, Top-to-Bottom"
+    count_label = f"1..{box_count}" if box_count > 0 else "1..N"
+    if lang == SOURCE_LANG_JP:
+        ruby_rule = '- FURIGANA: put small printed phonetic readings into `ruby` (`{"base": "漢字", "reading": "かんじ"}`) only when actually printed beside the characters inside that box crop; never guess from memory. Keep `text` free of furigana.'
+    else:
+        ruby_rule = '- Return `"ruby": []` for every item.'
+
+    if include_overview:
+        task_header = (
+            f"Task: You are given {lang_label} text boxes as separate cropped images labeled BOX 1 through BOX {box_count or 'N'}, "
+            "followed by an OVERVIEW image (used only to rescue unboxed sound effects).\n"
+        )
+        isolation_rule = (
+            "- STRICT ISOLATION: read each `id: k` **strictly from `BOX k`'s own cropped image**. "
+            "NEVER merge text across boxes, repeat another box's text, or copy text from `OVERVIEW`.\n"
+        )
+    else:
+        task_header = (
+            f"Task: You are given {lang_label} text boxes as separate cropped images labeled BOX 1 through BOX {box_count or 'N'}.\n"
+        )
+        isolation_rule = (
+            "- STRICT ISOLATION: read each `id: k` **strictly from `BOX k`'s own cropped image**. "
+            "NEVER merge text across boxes or repeat another box's text.\n"
+        )
+
+    reading_order_rule = (
+        f'- Return `"reading_order": [1, 2, ..., {box_count or "N"}]` in ascending order '
+        "(page layout ordering is handled automatically).\n"
+        if not include_overview
+        else f"- SEPARATE `reading_order`: list ALL box IDs ({count_label}) in ascending order or {flow_desc} comic reading flow.\n"
+    )
+
+    base = (
+        task_header
+        + '- Return a JSON object with keys: `{"boxes": [...], "reading_order": [...], "rescued_sfx": []}`.\n'
+        + f"- STRICT SEQUENTIAL `boxes`: output one object per cropped image ({count_label}) in **strict ascending numerical ID order (`id: 1, 2, ..., {box_count or 'N'}`)**. NEVER reorder `boxes`.\n"
+        + isolation_rule
+        + '- Each object in `boxes`: `{"id": <int>, "text": "<transcribed text>", "ruby": [], "is_sfx": false}`.\n'
+        + reading_order_rule
+        + f"- {text_rule}\n"
+        + "- Preserve exact punctuation (`…`, `?`, `!`, dashes, quotes). Do not translate, merge separate boxes, or invent text.\n"
+        + '- If a box crop contains only blank space, artwork, or unreadable noise, return `"text": ""`.\n'
+        + f"{ruby_rule}\n"
+    )
+    if include_sfx:
+        addon = (
+            '\n- SFX: if a crop is a hand-drawn sound effect / onomatopoeia / scream, set `"is_sfx": true` '
+            'and transcribe its exact text in `text` (without `[SFX]` prefix).\n'
+            "- UNBOXED SFX RESCUE: if `OVERVIEW` contains a clear hand-drawn sound effect / onomatopoeia NOT covered "
+            f'by any numbered box ({count_label}), add it to `rescued_sfx` as `{{"text": "<exact SFX>", "box_2d": [ymin, xmin, ymax, xmax]}}` '
+            "(0..1000 coordinates). Exclude incidental lettering on signs, clothes, or background props.\n"
+        )
+    else:
+        addon = (
+            '\n- SFX EXCLUSION: Mark hand-drawn artistic background sound effects / onomatopoeia '
+            'with `"is_sfx": true` while STILL transcribing its visible characters in `"text"` '
+            '(the app filters background SFX automatically). NEVER mark spoken dialogue, shouts, '
+            'screams, or short katakana exclamations (e.g. チッ, ハッ) printed inside speech bubbles '
+            'or standard comic typeface as SFX — always transcribe them normally with `"is_sfx": false`. '
+            'Return `"rescued_sfx": []`.'
         )
     return base + addon
 
@@ -375,6 +455,8 @@ _LAZY_EXPORTS = frozenset({
     "RubyPair",
     "MultiRegionCropEntry",
     "CropOcrItem",
+    "RescuedSfxItem",
+    "CropOcrResponse",
     "SAFETY_SETTINGS",
 })
 
@@ -416,6 +498,19 @@ def __getattr__(name: str) -> Any:
             is_sfx: bool = False
             box_2d: list[int] | None = None
 
+        class RescuedSfxItem(BaseModel):
+            """Unboxed hand-drawn SFX rescued from the clean full-page image."""
+
+            text: str
+            box_2d: list[int]
+
+        class CropOcrResponse(BaseModel):
+            """Decoupled SoM OCR response: sequential 1..N boxes plus reading_order and rescued_sfx."""
+
+            boxes: list[CropOcrItem]
+            reading_order: list[int]
+            rescued_sfx: list[RescuedSfxItem] = []
+
         safety_settings = [
             types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_NONE"),
             types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_NONE"),
@@ -426,6 +521,8 @@ def __getattr__(name: str) -> Any:
         g["RubyPair"] = RubyPair
         g["MultiRegionCropEntry"] = MultiRegionCropEntry
         g["CropOcrItem"] = CropOcrItem
+        g["RescuedSfxItem"] = RescuedSfxItem
+        g["CropOcrResponse"] = CropOcrResponse
         g["SAFETY_SETTINGS"] = safety_settings
         return g[name]
 

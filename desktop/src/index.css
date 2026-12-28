@@ -9,12 +9,12 @@
   --border: #dce2ec;
   --text-main: #1a2233;
   --text-muted: #5d6b82;
-  --accent: #3f72af;
-  --accent-hover: #325d91;
+  --accent: #325d91;
+  --accent-hover: #284b76;
   --on-accent: #ffffff;
   --danger: #dc2626;
-  --success: #16a34a;
-  --warning: #d97706;
+  --success: #15803d;
+  --warning: #b45309;
 }
 
 html.dark {
@@ -56,6 +56,35 @@ body,
   user-select: text;
 }
 
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+input,
+textarea,
+select {
+  caret-color: var(--accent);
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.obyg-btn:not([data-active="true"]):hover:not(:disabled),
+.obyg-row:not([data-selected="true"]):hover {
+  background: var(--bg-hover) !important;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 /* Custom slim scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
@@ -81,7 +110,7 @@ ruby {
 }
 
 rt {
-  font-size: 0.62em;
+  font-size: max(9px, 0.65em);
   line-height: 1.1;
   color: var(--text-muted);
   font-weight: 500;

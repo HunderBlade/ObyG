@@ -1,8 +1,10 @@
+import { AlertCircle, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/api";
-import type { AppConfig, EditSyncStatus, UpdateState } from "./api/types";
+import type { AppConfig, ConnectionState, EditSyncStatus, UpdateState, WorkspaceSnapshot } from "./api/types";
 import { EditPanel } from "./features/editor/EditPanel";
 import { ImageViewer } from "./features/editor/ImageViewer";
+import { ConfirmProvider } from "./features/layout/ConfirmDialog";
 import { HeaderBar } from "./features/layout/HeaderBar";
 import { SplitPane } from "./features/layout/SplitPane";
 import { ApiKeysModal } from "./features/modals/ApiKeysModal";
@@ -17,17 +19,17 @@ import { useDesktopBridge } from "./hooks/useDesktopBridge";
 import { useEditSession, type EditSession } from "./hooks/useEditSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
-import { I18nProvider } from "./lib/i18n";
-import { deriveOptimisticTranslationPolicy } from "./lib/translationPolicy";
+import { I18nProvider, useI18n } from "./lib/i18n";
 import {
   getSoundEnabled,
   playNotificationSound,
   setSoundEnabled as persistSoundEnabled,
 } from "./lib/sound";
+import { deriveOptimisticTranslationPolicy } from "./lib/translationPolicy";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.8", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.5.9", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -46,32 +48,83 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
-  const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
-  const autoCheckedRef = useRef(false);
-  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "editSync"> | null>(null);
+  const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "reportError" | "editSync" | "lastError"> | null>(null);
 
   const handleStreamLoadEditPage = useCallback(
-    (idx: number) => editSessionRef.current?.loadEditPage(idx) ?? Promise.resolve(),
+    async (idx: number): Promise<void> => {
+      await editSessionRef.current?.loadEditPage(idx);
+    },
     [],
   );
   const handleStreamEditSync = useCallback(
     (status: EditSyncStatus) => editSessionRef.current?.setEditSync(status),
     [],
   );
+  const handleStreamJobError = useCallback(
+    (message: string) => editSessionRef.current?.reportError(message),
+    [],
+  );
   const handleShouldPreserveEditPage = useCallback(() => {
     const sync = editSessionRef.current?.editSync;
-    return sync === "typing" || sync === "saving";
+    return sync === "typing" || sync === "saving" || sync === "error";
   }, []);
 
   const { snapshot, setSnapshot, connState, updateState, setUpdateState } =
     useWorkspaceStream({
       loadEditPage: handleStreamLoadEditPage,
       onEditSyncChange: handleStreamEditSync,
+      onJobError: handleStreamJobError,
       shouldPreserveEditPage: handleShouldPreserveEditPage,
     });
 
-  const isBusy = Boolean(snapshot?.is_running || snapshot?.is_translating || snapshot?.is_reocr_running);
+  const uiLang = snapshot?.config.ui_language ?? "vi";
+
+  return (
+    <I18nProvider lang={uiLang}>
+      <ConfirmProvider>
+        {snapshot ? (
+          <AppWorkspace
+            snapshot={snapshot}
+            setSnapshot={setSnapshot}
+            connState={connState}
+            updateState={updateState}
+            setUpdateState={setUpdateState}
+            editSessionRef={editSessionRef}
+          />
+        ) : (
+          <div className="h-screen flex items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
+            Đang kết nối tới ObyG Local Engine...
+          </div>
+        )}
+      </ConfirmProvider>
+    </I18nProvider>
+  );
+}
+
+interface AppWorkspaceProps {
+  snapshot: WorkspaceSnapshot;
+  setSnapshot: React.Dispatch<React.SetStateAction<WorkspaceSnapshot | null>>;
+  connState: ConnectionState;
+  updateState: UpdateState | null;
+  setUpdateState: React.Dispatch<React.SetStateAction<UpdateState | null>>;
+  editSessionRef: React.MutableRefObject<Pick<EditSession, "loadEditPage" | "setEditSync" | "reportError" | "editSync" | "lastError"> | null>;
+}
+
+function AppWorkspace({
+  snapshot,
+  setSnapshot,
+  connState,
+  updateState,
+  setUpdateState,
+  editSessionRef,
+}: AppWorkspaceProps) {
+  const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const autoCheckedRef = useRef(false);
+  const { t } = useI18n();
+
+  const isBusy = Boolean(snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running);
 
   const edit = useEditSession({
     snapshot,
@@ -80,9 +133,22 @@ export default function App() {
   });
   editSessionRef.current = edit;
 
-  const { loadEditPage, setEditSync } = edit;
+  const { loadEditPage, setEditSync, editPage, pageLoadError } = edit;
+  const didBootstrapEditRef = useRef(false);
+  useEffect(() => {
+    if (editPage) {
+      didBootstrapEditRef.current = true;
+      return;
+    }
+    if (!didBootstrapEditRef.current && snapshot.is_edit_mode && !pageLoadError) {
+      didBootstrapEditRef.current = true;
+      void loadEditPage(snapshot.current_img_index);
+    }
+  }, [snapshot.is_edit_mode, snapshot.current_img_index, editPage, pageLoadError, loadEditPage]);
+
   const handleLoadDroppedPaths = useCallback(
     async (paths: string[]) => {
+      setBridgeError(null);
       const snap = await api.loadFiles(paths);
       setSnapshot(snap);
       setEditSync("clean");
@@ -94,6 +160,7 @@ export default function App() {
   const { isDragOver, dropzoneProps } = useDesktopBridge({
     isBusy,
     onLoadDroppedPaths: handleLoadDroppedPaths,
+    onDropError: setBridgeError,
   });
 
   const handleSplitRatioCommit = useCallback(
@@ -116,12 +183,12 @@ export default function App() {
   );
 
   useEffect(() => {
-    const isDark = snapshot?.config.theme === "dark";
+    const isDark = snapshot.config.theme === "dark";
     document.documentElement.classList.toggle("dark", Boolean(isDark));
-  }, [snapshot?.config.theme]);
+  }, [snapshot.config.theme]);
 
   useEffect(() => {
-    if (connState !== "connected" || !snapshot || autoCheckedRef.current) return;
+    if (connState !== "connected" || autoCheckedRef.current) return;
     autoCheckedRef.current = true;
     if (snapshot.config.check_update === false) {
       api.getUpdateStatus().then(setUpdateState).catch(() => {});
@@ -138,7 +205,7 @@ export default function App() {
       .catch(() => {
         // Ignore background update check errors on startup
       });
-  }, [connState, snapshot, setUpdateState]);
+  }, [connState, snapshot.config.check_update, setUpdateState]);
 
   const handleCloseModal = useCallback(() => setActiveModal({ kind: "none" }), []);
   const handleOpenPagePicker = useCallback(() => setActiveModal({ kind: "page_picker" }), []);
@@ -153,14 +220,6 @@ export default function App() {
     onOpenPagePicker: handleOpenPagePicker,
     onOpenHelp: handleOpenHelp,
   });
-
-  if (!snapshot) {
-    return (
-      <div className="h-screen flex items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
-        Đang kết nối tới ObyG Local Engine...
-      </div>
-    );
-  }
 
   const updateConfig = async (patch: Partial<AppConfig>) => {
     const cfg = await api.updateConfig(patch);
@@ -188,7 +247,6 @@ export default function App() {
   const uiLang = snapshot.config.ui_language ?? "vi";
 
   return (
-    <I18nProvider lang={uiLang}>
     <div className="h-screen flex flex-col overflow-hidden">
       <HeaderBar
         isEditMode={snapshot.is_edit_mode}
@@ -205,12 +263,12 @@ export default function App() {
         }
         appVersion={updateState?.local_build.version ?? DEFAULT_UPDATE_STATE.local_build.version}
         buildSha={updateState?.local_build.build_sha ?? DEFAULT_UPDATE_STATE.local_build.build_sha}
-        onToggleTheme={() =>
-          updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" })
-        }
-        onToggleUiLanguage={() =>
-          updateConfig({ ui_language: uiLang === "vi" ? "en" : "vi" })
-        }
+        onToggleTheme={() => {
+          void updateConfig({ theme: snapshot.config.theme === "dark" ? "light" : "dark" }).catch(() => {});
+        }}
+        onToggleUiLanguage={() => {
+          void updateConfig({ ui_language: uiLang === "vi" ? "en" : "vi" }).catch(() => {});
+        }}
         onToggleSound={() => {
           const next = !soundEnabled;
           setSoundEnabled(next);
@@ -234,6 +292,29 @@ export default function App() {
           }
         }}
       />
+
+      {bridgeError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="px-4 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0"
+          style={{ borderColor: "var(--danger)", background: "var(--bg-panel)", color: "var(--danger)" }}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="break-words whitespace-pre-wrap">{bridgeError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBridgeError(null)}
+            aria-label={t("edit.dismiss")}
+            className="obyg-btn p-1 rounded-lg cursor-pointer shrink-0"
+            style={{ color: "var(--danger)" }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <SplitPane
         ratio={snapshot.config.edit_split_ratio}
@@ -276,6 +357,7 @@ export default function App() {
               session={edit}
               shortcutsDisabled={activeModal.kind !== "none"}
               isBusy={isBusy}
+              isReocring={snapshot.is_reocr_running}
               canReocr={snapshot.files[snapshot.current_img_index]?.has_image !== false}
               hasAnyTranslation={snapshot.has_any_translation}
               translationEnabled={snapshot.translation_policy?.enabled ?? true}
@@ -285,9 +367,15 @@ export default function App() {
               viewMode={snapshot.config.translation_view_mode}
               onOpenTranslateModal={() => setActiveModal({ kind: "translate" })}
               isTranslating={snapshot.is_translating}
-              onCancelTranslate={() => void api.cancelTranslation()}
-              onChangeFontPx={(px) => updateConfig({ editor_font_px: px })}
-              onChangeViewMode={(mode) => updateConfig({ translation_view_mode: mode })}
+              statusText={snapshot.status_text}
+              onCancelTranslate={() => void api.cancelTranslation().catch(() => {})}
+              onCancelReocr={edit.cancelReocr}
+              onChangeFontPx={(px) => {
+                void updateConfig({ editor_font_px: px }).catch(() => {});
+              }}
+              onChangeViewMode={(mode) => {
+                void updateConfig({ translation_view_mode: mode }).catch(() => {});
+              }}
               onOpenExportSettings={() => setActiveModal({ kind: "export_settings" })}
             />
           ) : (
@@ -296,6 +384,11 @@ export default function App() {
               onUpdateConfig={updateConfig}
               onOpenApiKeysModal={() => setActiveModal({ kind: "api_keys" })}
               onSnapshotChange={setSnapshot}
+              onEnteredEditMode={(snap) => {
+                setSnapshot(snap);
+                edit.setEditSync("clean");
+                if (snap.is_edit_mode) void edit.loadEditPage(snap.current_img_index);
+              }}
             />
           )
         }
@@ -321,7 +414,7 @@ export default function App() {
           open
           storageMode={snapshot.config.checkpoint_storage_mode ?? "app"}
           onChangeStorageMode={(mode) => {
-            void updateConfig({ checkpoint_storage_mode: mode });
+            void updateConfig({ checkpoint_storage_mode: mode }).catch(() => {});
           }}
           onClose={() => setActiveModal({ kind: "none" })}
           onOpenedSnapshot={(snap) => {
@@ -369,7 +462,15 @@ export default function App() {
             snapshot.config.translation_context_enabled ? snapshot.config.translation_context_text : ""
           }
           onClose={() => setActiveModal({ kind: "none" })}
-          onStart={(params) => api.startTranslation(params)}
+          onStart={async (params) => {
+            const ok = await edit.flushTyping();
+            if (!ok) {
+              throw new Error(
+                editSessionRef.current?.lastError ?? "Failed to save pending edits",
+              );
+            }
+            return api.startTranslation(params);
+          }}
         />
       )}
 
@@ -399,11 +500,10 @@ export default function App() {
             api.cancelUpdateInstall().then(setUpdateState).catch(() => {});
           }}
           onToggleAutoCheck={(enabled) => {
-            void updateConfig({ check_update: enabled });
+            void updateConfig({ check_update: enabled }).catch(() => {});
           }}
         />
       )}
     </div>
-    </I18nProvider>
   );
 }

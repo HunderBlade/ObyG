@@ -51,6 +51,18 @@ class TestClassifyApiError(unittest.TestCase):
         self.assertEqual(classify_api_error(Exception("Connection timed out")).kind, ApiErrorKind.NETWORK)
         self.assertEqual(classify_api_error(Exception("weird")).kind, ApiErrorKind.UNKNOWN)
 
+    def test_504_deadline_exceeded_is_retryable_network_error(self) -> None:
+        result = classify_api_error(
+            Exception(
+                "504 DEADLINE_EXCEEDED. {'error': {'code': 504, "
+                "'message': 'Deadline expired before operation could complete.', "
+                "'status': 'DEADLINE_EXCEEDED'}}"
+            )
+        )
+        self.assertEqual(result.kind, ApiErrorKind.NETWORK)
+        self.assertEqual(result.status, 504)
+        self.assertFalse(result.is_fatal)
+
     def test_retry_after_is_parsed_and_clamped(self) -> None:
         self.assertEqual(classify_api_error(Exception("429 ... 'retryDelay': '34s'")).retry_after_sec, 34.0)
         self.assertEqual(classify_api_error(Exception("429 Please retry in 1s")).retry_after_sec, 5.0)

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type HTMLAttributes } from "react";
 import { useConfirm } from "../features/layout/ConfirmDialog";
+import { useI18n } from "../lib/i18n";
 
 const DROP_CONFIRM_EVENT = "obyg:drop-confirm";
 const DROP_END_EVENT = "obyg:drop-end";
@@ -20,6 +21,7 @@ function setLeftDropActive(active: boolean): void {
 interface UseDesktopBridgeOptions {
   isBusy: boolean;
   onLoadDroppedPaths: (paths: string[]) => Promise<void>;
+  onDropError?: (message: string) => void;
 }
 
 export interface DesktopBridgeResult {
@@ -30,18 +32,20 @@ export interface DesktopBridgeResult {
 export function useDesktopBridge({
   isBusy,
   onLoadDroppedPaths,
+  onDropError,
 }: UseDesktopBridgeOptions): DesktopBridgeResult {
   const confirm = useConfirm();
+  const { t } = useI18n();
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
 
   useEffect(() => {
     const onRequestClose = async () => {
       const ok = await confirm({
-        title: "Xác nhận thoát ObyG",
-        message: "Đang có tác vụ OCR hoặc dịch đang chạy. Bạn có chắc muốn hủy và thoát?",
-        confirmText: "Hủy tác vụ & Thoát",
-        cancelText: "Ở lại",
+        title: t("desktop.closeTitle"),
+        message: t("desktop.closeMessage"),
+        confirmText: t("desktop.closeConfirm"),
+        cancelText: t("common.stay"),
         variant: "warning",
       });
       if (ok) {
@@ -50,7 +54,7 @@ export function useDesktopBridge({
     };
     window.addEventListener(REQUEST_CLOSE_EVENT, onRequestClose);
     return () => window.removeEventListener(REQUEST_CLOSE_EVENT, onRequestClose);
-  }, [confirm]);
+  }, [confirm, t]);
 
   useEffect(() => {
     const isInLeftDropzone = (target: EventTarget | null) =>
@@ -78,15 +82,17 @@ export function useDesktopBridge({
       const paths = detail?.paths;
       if (!paths?.length) return;
       void confirm({
-        title: "Thay thế chương đang chỉnh sửa?",
-        message: "Bạn đang ở Edit Mode. Mở tệp hoặc thư mục vừa thả sẽ thay thế chương hiện tại.",
-        confirmText: "Mở và thay thế",
-        cancelText: "Hủy",
+        title: t("desktop.dropTitle"),
+        message: t("desktop.dropMessage"),
+        confirmText: t("desktop.dropConfirm"),
+        cancelText: t("common.cancel"),
         variant: "danger",
       }).then(async (ok) => {
         if (!ok) return;
         await onLoadDroppedPaths(paths);
-      }).catch(() => {});
+      }).catch((err) => {
+        onDropError?.(err instanceof Error ? err.message : String(err));
+      });
     };
 
     const onDropEnd = () => {
@@ -105,7 +111,7 @@ export function useDesktopBridge({
       window.removeEventListener(DROP_CONFIRM_EVENT, onDropConfirm);
       window.removeEventListener(DROP_END_EVENT, onDropEnd);
     };
-  }, [confirm, onLoadDroppedPaths]);
+  }, [confirm, onDropError, onLoadDroppedPaths, t]);
 
   const dropzoneProps = useMemo<HTMLAttributes<HTMLDivElement>>(
     () => ({

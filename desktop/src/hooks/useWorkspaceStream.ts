@@ -24,12 +24,14 @@ function sameChapterFiles(prev: WorkspaceSnapshot | null, next: WorkspaceSnapsho
 interface UseWorkspaceStreamOptions {
   loadEditPage: (idx: number) => Promise<void>;
   onEditSyncChange: (status: EditSyncStatus) => void;
+  onJobError?: (message: string) => void;
   shouldPreserveEditPage?: () => boolean;
 }
 
 export function useWorkspaceStream({
   loadEditPage,
   onEditSyncChange,
+  onJobError,
   shouldPreserveEditPage,
 }: UseWorkspaceStreamOptions) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
@@ -140,6 +142,9 @@ export function useWorkspaceStream({
         playNotificationSound("success");
       } else if (kind === "ocr_error" || kind === "translate_error") {
         playNotificationSound("error");
+        if (snap.status_text) {
+          onJobError?.(snap.status_text);
+        }
       }
     });
 
@@ -153,7 +158,7 @@ export function useWorkspaceStream({
       window.clearTimeout(fallbackTimer);
       es.close();
     };
-  }, [loadEditPage, onEditSyncChange, shouldPreserveEditPage]);
+  }, [loadEditPage, onEditSyncChange, onJobError, shouldPreserveEditPage]);
 
   return {
     snapshot,

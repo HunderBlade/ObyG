@@ -19,7 +19,7 @@ export type JobKind =
   | "translate_cancelling";
 
 export type ConnectionState = "bootstrapping" | "connected" | "reconnecting" | "offline";
-export type EditSyncStatus = "clean" | "typing" | "saving" | "dirty";
+export type EditSyncStatus = "clean" | "typing" | "saving" | "dirty" | "error";
 
 export interface JobSnapshot {
   kind: JobKind;

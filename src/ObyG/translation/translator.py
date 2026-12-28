@@ -36,7 +36,7 @@ from ObyG.infra.gemini_client import (
 from ObyG.infra.key_pool import AllKeysExhaustedError, ApiKeyPool
 from ObyG.ocr.prompts import dedupe_sfx_prefix, format_sfx_text
 
-TRANSLATION_CHUNK_MAX_PAGES = 40
+TRANSLATION_CHUNK_MAX_PAGES = 20
 TRANSLATION_CONTEXT_TAIL_LINES = 15
 
 GLOBAL_CONTEXT_SUMMARY_PROMPT = r"""Bạn là biên tập viên manga chuyên nghiệp. Hãy đọc toàn bộ nội dung tiếng Nhật của tập/chương dưới đây và tóm tắt ngắn gọn bằng tiếng Việt (tối đa ~400 từ) để làm kim chỉ nam cho người dịch:

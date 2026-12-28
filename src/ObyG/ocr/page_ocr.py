@@ -18,6 +18,8 @@ from ObyG.infra.image_utils import (
 )
 from ObyG.ocr.local_ocr_pipeline import (
     build_local_ocr_requests,
+    deduplicate_band_items,
+    find_missing_or_anomalous_box_ids,
     local_detector_supported,
     save_raw_response,
 )
@@ -83,11 +85,14 @@ def ocr_page(
             reading_direction=cfg.reading_direction,
             include_sfx=cfg.include_sfx,
             furigana=(cfg.source_language == SOURCE_LANG_JP),
+            model=cfg.model,
         )
         if requests:
             all_items: list[dict[str, Any]] = []
             for req in requests:
+                raw_text = ""
                 band_items: list[dict[str, Any]] = []
+                has_invalid = False
                 for box_attempt in range(2):
                     raw_text = generate(req.contents, req.schema)
                     if debug_dir is not None:
@@ -97,7 +102,49 @@ def ocr_page(
                         break
                     if box_attempt == 0 and log is not None:
                         log(f"⚠️ {image_path.name}: Thiếu box_2d hợp lệ, thử OCR lại 1 lần...")
+                if has_invalid:
+                    raise ValueError(f"{image_path.name}: Invalid JSON response from OCR model")
+                crop_part_builder = getattr(req, "build_box_crop_part", None)
+                single_box_prompt = getattr(req, "single_box_prompt", "")
+                if crop_part_builder is not None and single_box_prompt:
+                    req_boxes = getattr(req, "boxes", ())
+                    req_mode = getattr(req, "mode", "som")
+                    req_box_2d_list = getattr(req, "box_2d_list", ())
+                    flagged_ids = find_missing_or_anomalous_box_ids(
+                        raw_text,
+                        req_boxes,
+                        check_duplicates=(req_mode == "som"),
+                    )
+                    joiner = "" if cfg.source_language in ("jp", "zh") else " "
+                    for crop_id in flagged_ids[:6]:
+                        r_txt = generate([crop_part_builder(crop_id - 1), single_box_prompt], list[str])
+                        lines = [t.strip() for t in parse_ocr_response_texts(r_txt) if t and t.strip()]
+                        rescued_text = joiner.join(lines).strip()
+                        if not rescued_text:
+                            continue
+                        if not cfg.include_sfx:
+                            rescued_text = strip_sfx_prefix(rescued_text)
+                        if not rescued_text:
+                            continue
+                        target_box_2d = (
+                            list(req_box_2d_list[crop_id - 1])
+                            if (crop_id - 1) < len(req_box_2d_list)
+                            else None
+                        )
+                        if target_box_2d is None:
+                            continue
+                        replaced = False
+                        for item in band_items:
+                            if item.get("box_2d") == target_box_2d:
+                                item["text"] = rescued_text
+                                replaced = True
+                                break
+                        if not replaced:
+                            insert_at = min(crop_id - 1, len(band_items))
+                            band_items.insert(insert_at, {"text": rescued_text, "box_2d": target_box_2d})
                 all_items.extend(band_items)
+            if len(requests) > 1:
+                all_items = deduplicate_band_items(all_items)
             return build_edit_items_from_parsed(all_items)
 
     from google.genai import types

@@ -157,6 +157,8 @@ def _kind_of(status: int | None, text: str) -> ApiErrorKind:
         return ApiErrorKind.MODEL_NOT_FOUND
     if status == 400 or "INVALID_ARGUMENT" in upper:
         return ApiErrorKind.BAD_REQUEST
+    if status == 504 or "DEADLINE_EXCEEDED" in upper:
+        return ApiErrorKind.NETWORK
     lower = text.lower()
     if any(w in lower for w in ("timeout", "timed out", "connection", "ssl", "network", "getaddrinfo")):
         return ApiErrorKind.NETWORK

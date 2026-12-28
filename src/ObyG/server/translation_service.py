@@ -24,6 +24,11 @@ if TYPE_CHECKING:
     from ObyG.server.state import ServerAppState
 
 
+REGION_TRANSLATION_CONTEXT_LINES = 10
+REGION_TRANSLATION_MAX_THINKING = "low"
+TRANSLATION_GENAI_TIMEOUT_MS = 180_000
+
+
 def _collect_region_context_tail(
     ocr_results: dict[int, list[dict[str, Any]]],
     page_index: int,
@@ -156,12 +161,12 @@ class TranslationService:
         def _worker() -> None:
             client = None
             crashed = False
+            had_error = False
             try:
                 from google import genai
 
-                client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
                 res = translate_chapter(
-                    client=client,
+                    client=None,
                     model=cfg.model,
                     thinking_level=cfg.thinking_level,
                     supports_thinking=cfg.supports_thinking,
@@ -172,13 +177,19 @@ class TranslationService:
                     honorifics_mode=hon,
                     custom_context=context_text,
                     key_pool=key_pool,
-                    client_factory=lambda k: create_genai_client(k, api_mode=cfg.api_mode, genai_module=genai),
+                    client_factory=lambda k: create_genai_client(
+                        k,
+                        api_mode=cfg.api_mode,
+                        genai_module=genai,
+                        timeout_ms=TRANSLATION_GENAI_TIMEOUT_MS,
+                    ),
                     on_status=lambda msg: s.publish("progress", {"status_text": msg}),
                     on_log=s.log,
                     source_language=source_lang,
                     target_language=eff_target,
                     ui_language=ui_lang,
                 )
+                had_error = bool(res.error_message) or bool(res.failed_pages)
                 with s._lock:
                     # A cancelled run is detached (cancel_translation cleared the owner
                     # event): drop its results instead of overwriting the user's data.
@@ -267,7 +278,7 @@ class TranslationService:
                         s._job_meta = JobSnapshot(kind=JobKind.IDLE)
                 if owner:
                     s._edit.persist_checkpoint()
-                    done_kind = "translate_error" if crashed else "translate"
+                    done_kind = "translate_error" if (crashed or had_error) else "translate"
                     s.publish("job_done", {"kind": done_kind, "snapshot": s.get_snapshot()})
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -300,9 +311,13 @@ class TranslationService:
         self,
         page_index: int,
         new_items: list[dict[str, Any]],
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
         """Auto-translate ONLY newly cropped region items when the chapter already has translations."""
         if not new_items:
+            return new_items
+        if cancel_event is not None and cancel_event.is_set():
             return new_items
         s = self._state
         with s._lock:
@@ -324,6 +339,11 @@ class TranslationService:
                 model_override=eff_model,
                 thinking_override=eff_thinking,
             )
+            if cfg.supports_thinking and cfg.thinking_level in ("medium", "high", "xhigh"):
+                cfg = s._ocr.build_runtime_config(
+                    model_override=eff_model,
+                    thinking_override=REGION_TRANSLATION_MAX_THINKING,
+                )
             if not cfg.api_key and not cfg.ocr_api_keys:
                 return new_items
             hon = normalize_honorifics_mode(last.get("honorifics_mode") or s._config.translation_honorifics)
@@ -336,7 +356,11 @@ class TranslationService:
                     else ""
                 )
             key_pool = s.build_key_pool()
-            context_tail = _collect_region_context_tail(s.ocr_results, page_index)
+            context_tail = _collect_region_context_tail(
+                s.ocr_results,
+                page_index,
+                max_lines=REGION_TRANSLATION_CONTEXT_LINES,
+            )
             ui_lang = s._config.ui_language
 
         from google import genai
@@ -348,15 +372,15 @@ class TranslationService:
                 else "Đang tự động dịch vùng vừa khoanh..."
             )
         })
-        client = create_genai_client(cfg.api_key, api_mode=cfg.api_mode, genai_module=genai)
         try:
             res = translate_chapter(
-                client=client,
+                client=None,
                 model=cfg.model,
                 thinking_level=cfg.thinking_level,
                 supports_thinking=cfg.supports_thinking,
                 ocr_results={page_index: copy.deepcopy(new_items)},
                 target_pages=[page_index],
+                cancel_event=cancel_event,
                 api_key=cfg.api_key,
                 honorifics_mode=hon,
                 custom_context=context_text,
@@ -374,12 +398,6 @@ class TranslationService:
             else:
                 s.log(f"⚠️ Đã OCR vùng khoanh nhưng tự động dịch lỗi: {exc}")
             return new_items
-        finally:
-            if hasattr(client, "close"):
-                try:
-                    client.close()
-                except Exception:
-                    pass
 
         vi_lines = res.translations.get(page_index)
         if not vi_lines or page_index in res.failed_pages:

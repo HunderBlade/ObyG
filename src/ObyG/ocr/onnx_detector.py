@@ -10,7 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 from PIL import Image
@@ -46,6 +46,9 @@ SMALL_BOX_MIN_SIDE_RATIO = 0.05
 WEBTOON_ASPECT_THRESHOLD = 2.5
 WEBTOON_TILE_HEIGHT_RATIO = 1.5
 WEBTOON_TILE_OVERLAP_RATIO = 0.20
+
+SPREAD_ASPECT_THRESHOLD = 1.2
+SPREAD_TILE_OVERLAP_RATIO = 0.12
 
 _SESSION_LOCK = threading.Lock()
 _SESSIONS: dict[str, Any] = {}
@@ -454,11 +457,26 @@ def pad_box_for_furigana(
     bubble_box: tuple[float, float, float, float] | None = None,
     width_pad_ratio: float = 0.20,
     height_pad_ratio: float = 0.12,
+    neighbor_boxes: Sequence[tuple[float, float, float, float]] = (),
+    kind: str = "",
 ) -> tuple[float, float, float, float]:
-    """Expand a detected text box slightly so adjacent furigana strokes are preserved in the crop."""
+    """Expand a detected text box slightly so adjacent furigana strokes are preserved without bleeding into neighbors."""
     x1, y1, x2, y2 = box
-    dx = max(4.0, (x2 - x1) * width_pad_ratio)
-    dy = max(4.0, (y2 - y1) * height_pad_ratio)
+    if bubble_box is None and kind == "text_yolo":
+        eff_w_ratio = min(width_pad_ratio, 0.12)
+        eff_h_ratio = min(height_pad_ratio, 0.08)
+        floor_pad = 3.0
+    elif bubble_box is None:
+        eff_w_ratio = min(width_pad_ratio, 0.05)
+        eff_h_ratio = min(height_pad_ratio, 0.05)
+        floor_pad = 2.0
+    else:
+        eff_w_ratio = width_pad_ratio
+        eff_h_ratio = height_pad_ratio
+        floor_pad = 4.0
+
+    dx = max(floor_pad, (x2 - x1) * eff_w_ratio)
+    dy = max(floor_pad, (y2 - y1) * eff_h_ratio)
     nx1, ny1, nx2, ny2 = x1 - dx, y1 - dy, x2 + dx, y2 + dy
 
     min_x, min_y = 0.0, 0.0
@@ -469,11 +487,32 @@ def pad_box_for_furigana(
         max_x = min(max_x, bubble_box[2])
         max_y = min(max_y, bubble_box[3])
 
+    nx1 = max(min_x, nx1)
+    ny1 = max(min_y, ny1)
+    nx2 = min(max_x, nx2)
+    ny2 = min(max_y, ny2)
+
+    for nb in neighbor_boxes:
+        nbx1, nby1, nbx2, nby2 = nb
+        # Skip neighbors that already overlap the unpadded box.
+        if min(x2, nbx2) > max(x1, nbx1) and min(y2, nby2) > max(y1, nby1):
+            continue
+        if min(y2, nby2) > max(y1, nby1):
+            if nbx2 <= x1:
+                nx1 = max(nx1, nbx2 + 1.0)
+            elif nbx1 >= x2:
+                nx2 = min(nx2, nbx1 - 1.0)
+        if min(x2, nbx2) > max(x1, nbx1):
+            if nby2 <= y1:
+                ny1 = max(ny1, nby2 + 1.0)
+            elif nby1 >= y2:
+                ny2 = min(ny2, nby1 - 1.0)
+
     return (
-        max(min_x, nx1),
-        max(min_y, ny1),
-        min(max_x, nx2),
-        min(max_y, ny2),
+        min(x1, nx1),
+        min(y1, ny1),
+        max(x2, nx2),
+        max(y2, ny2),
     )
 
 
@@ -492,6 +531,19 @@ def _must_read_before(a: DetectedBox, b: DetectedBox) -> bool:
     # b is strictly above a by a clear vertical gap (upper row before lower row)
     row_h = max(ra[3] - ra[1], rb[3] - rb[1])
     return ra[1] >= rb[3] + 0.5 * row_h
+
+
+def compute_spread_tile_slices(width: int, height: int) -> list[tuple[int, int]]:
+    """Return 2 overlapping horizontal (x1, x2) halves for wide 2-page spreads, or [(0, width)]."""
+    if width <= 0 or height <= 0 or width <= height * SPREAD_ASPECT_THRESHOLD:
+        return [(0, max(0, width))]
+    half = width // 2
+    overlap = max(24, int(round(width * SPREAD_TILE_OVERLAP_RATIO * 0.5)))
+    left_end = min(width, half + overlap)
+    right_start = max(0, half - overlap)
+    if right_start >= left_end:
+        return [(0, width)]
+    return [(0, left_end), (right_start, width)]
 
 
 def compute_webtoon_tile_slices(width: int, height: int) -> list[tuple[int, int]]:
@@ -513,6 +565,21 @@ def compute_webtoon_tile_slices(width: int, height: int) -> list[tuple[int, int]
             break
         y += step
     return slices
+
+
+def _has_path(adj: list[list[int]], src: int, dst: int) -> bool:
+    """Return True if there is a directed path from src to dst in adj."""
+    stack = [src]
+    seen: set[int] = set()
+    while stack:
+        u = stack.pop()
+        if u == dst:
+            return True
+        if u in seen:
+            continue
+        seen.add(u)
+        stack.extend(adj[u])
+    return False
 
 
 def sort_boxes_reading_order(
@@ -540,13 +607,36 @@ def sort_boxes_reading_order(
     for p_idx in sorted(by_panel):
         group = sorted(by_panel[p_idx], key=_reading_key)
         n = len(group)
+        panel_x1 = min((b.bubble_box or b.rect)[0] for b in group)
+        panel_x2 = max((b.bubble_box or b.rect)[2] for b in group)
+        panel_w = max(1.0, panel_x2 - panel_x1)
         adj: list[list[int]] = [[] for _ in range(n)]
         in_degree = [0] * n
         for i in range(n):
             for j in range(n):
-                if i != j and _must_read_before(group[j], group[i]):
+                if i == j:
+                    continue
+                if _must_read_before(group[j], group[i]):
                     adj[i].append(j)
                     in_degree[j] += 1
+        for i in range(n):
+            for j in range(n):
+                if i == j or group[i].bubble_box is None or group[j].bubble_box is not None:
+                    continue
+                if j in adj[i]:
+                    continue
+                # Prefer dialogue bubbles over adjacent floating SFX in the same vertical band.
+                ri = group[i].bubble_box or group[i].rect
+                rj = group[j].rect
+                hi = max(1.0, ri[3] - ri[1])
+                hj = max(1.0, rj[3] - rj[1])
+                v_overlap = min(ri[3], rj[3]) - max(ri[1], rj[1])
+                if v_overlap >= 0.4 * min(hi, hj) and not _must_read_before(group[i], group[j]):
+                    h_gap = max(0.0, max(ri[0] - rj[2], rj[0] - ri[2]))
+                    max_w = max(ri[2] - ri[0], rj[2] - rj[0])
+                    if h_gap <= max(0.18 * panel_w, 2.5 * max_w) and not _has_path(adj, j, i):
+                        adj[i].append(j)
+                        in_degree[j] += 1
 
         heap: list[tuple[tuple[float, float], int]] = []
         for i in range(n):
@@ -634,14 +724,15 @@ def detect_page_boxes(
         return b_res, rt_res, yo_res
 
     page_w, page_h = rgb_image.size
-    slices = compute_webtoon_tile_slices(page_w, page_h)
-    if len(slices) <= 1:
+    y_slices = compute_webtoon_tile_slices(page_w, page_h)
+    x_slices = compute_spread_tile_slices(page_w, page_h) if len(y_slices) <= 1 else [(0, page_w)]
+    if len(y_slices) <= 1 and len(x_slices) <= 1:
         bubbles, rtdetr_texts, yolo_texts = _run_pair(rgb_image)
-    else:
+    elif len(y_slices) > 1:
         bubbles = []
         rtdetr_texts = []
         yolo_texts = []
-        for y1, y2 in slices:
+        for y1, y2 in y_slices:
             tile = rgb_image.crop((0, y1, page_w, y2))
             t_bubbles, t_rtdetr, t_yolo = _run_pair(tile)
             offset = float(y1)
@@ -654,6 +745,24 @@ def detect_page_boxes(
             for det in t_yolo:
                 yolo_texts.append(
                     DetectedBox(det.x1, det.y1 + offset, det.x2, det.y2 + offset, det.score, det.kind)
+                )
+    else:
+        bubbles = []
+        rtdetr_texts = []
+        yolo_texts = []
+        for x1, x2 in x_slices:
+            tile = rgb_image.crop((x1, 0, x2, page_h))
+            t_bubbles, t_rtdetr, t_yolo = _run_pair(tile)
+            offset = float(x1)
+            for bx1, by1, bx2, by2, conf in t_bubbles:
+                bubbles.append((bx1 + offset, by1, bx2 + offset, by2, conf))
+            for det in t_rtdetr:
+                rtdetr_texts.append(
+                    DetectedBox(det.x1 + offset, det.y1, det.x2 + offset, det.y2, det.score, det.kind)
+                )
+            for det in t_yolo:
+                yolo_texts.append(
+                    DetectedBox(det.x1 + offset, det.y1, det.x2 + offset, det.y2, det.score, det.kind)
                 )
     merged = merge_and_group_detections(
         bubbles,

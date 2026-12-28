@@ -32,6 +32,44 @@ class TestPanelOrder(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertEqual(len(set(order)), 3)
 
+    def test_bubble_outline_crossing_horizontal_gutter_still_splits_panels(self) -> None:
+        img = blank()
+        # 2x2 grid: top row (y: 40..600), bottom row (y: 640..1360)
+        frame(img, 40, 40, 480, 600)    # top left
+        frame(img, 520, 40, 960, 600)   # top right
+        frame(img, 40, 640, 480, 1360)  # bottom left
+        frame(img, 520, 640, 960, 1360) # bottom right
+        # Thin speech-bubble outline (~2% of width) crossing the horizontal gutter
+        img[595:645, 700:704] = 0
+        img[595:645, 716:720] = 0
+
+        panels = layout.panels_in_reading_order(img, reading_direction="rtl")
+        p_top_right = layout.panel_index(panels, (650, 250, 750, 350))
+        p_top_left = layout.panel_index(panels, (200, 250, 300, 350))
+        p_bot_right = layout.panel_index(panels, (650, 900, 750, 1000))
+        p_bot_left = layout.panel_index(panels, (200, 900, 300, 1000))
+        self.assertEqual(len({p_top_right, p_top_left, p_bot_right, p_bot_left}), 4)
+        self.assertLessEqual(panels[p_top_right][3], 640)
+        self.assertGreaterEqual(panels[p_bot_right][1], 600)
+        self.assertLess(p_top_right, p_top_left)
+        self.assertLess(p_top_left, p_bot_right)
+        self.assertLess(p_bot_right, p_bot_left)
+
+    def test_dark_shadow_inside_panel_does_not_cause_false_black_gutter_cut(self) -> None:
+        img = blank()
+        # Full-height dark region extending from the left edge (white edge only on the right):
+        # two_sided=True for black_runs must NOT cut here.
+        img[:, 0:340] = 0
+        panels_shadow = layout.panels_in_reading_order(img, reading_direction="rtl")
+        self.assertEqual(len(panels_shadow), 1)
+
+        # Full-height black gutter with bright white regions on BOTH sides SHOULD split into 2 RTL panels.
+        img2 = blank()
+        img2[:, 480:510] = 0
+        panels_real = layout.panels_in_reading_order(img2, reading_direction="rtl")
+        self.assertEqual(len(panels_real), 2)
+        self.assertGreater(panels_real[0][0], panels_real[1][0])
+
 
 if __name__ == "__main__":
     unittest.main()

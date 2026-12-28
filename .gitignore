@@ -81,3 +81,6 @@ docs/agents/
 .DS_Store
 Thumbs.db
 desktop.ini
+.impeccable/
+DESIGN.md
+PRODUCT.md

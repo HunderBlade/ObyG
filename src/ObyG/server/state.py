@@ -79,10 +79,13 @@ class ServerAppState:
         self._workspace = WorkspaceMachine()
         self._job_meta = JobSnapshot(kind=JobKind.IDLE)
         self._active_key_pool: ApiKeyPool | None = None
+        self._session_key_pool: ApiKeyPool | None = None
+        self._session_key_pool_sig: tuple[Any, ...] | None = None
         self.progress_ratio: float = 0.0
         self.status_text: str = "Ready" if self._config.ui_language == "en" else "Sẵn sàng xử lý"
 
         self._runner: OcrBatchRunner | None = None
+        self._reocr_cancel_event: threading.Event | None = None
         self._translate_cancel_event: threading.Event | None = None
         self._translate_enter_edit: bool = False
         self._last_translation_settings: dict[str, Any] = {}
@@ -513,12 +516,24 @@ class ServerAppState:
     # OCR Delegation
     # ------------------------------------------------------------------
     def build_key_pool(self) -> ApiKeyPool:
-        """Build an ApiKeyPool from the current config (caller holds _lock or reads atomically)."""
-        return ApiKeyPool(
-            build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys),
-            overrides=self._config.rpm_overrides,
-            api_mode=self._config.api_mode,
-        )
+        """Return a session-scoped ApiKeyPool synced with the current config (preserving 429 cooldowns)."""
+        keys = tuple(build_ocr_key_pool(self._config.api_key, self._config.ocr_api_keys))
+        overrides = self._config.rpm_overrides
+        api_mode = self._config.api_mode
+        sig = (keys, api_mode, tuple(sorted((overrides or {}).items())))
+        if self._session_key_pool is None:
+            self._session_key_pool = ApiKeyPool(
+                keys,
+                overrides=overrides,
+                api_mode=api_mode,
+            )
+            self._session_key_pool_sig = sig
+        elif self._session_key_pool_sig != sig:
+            self._session_key_pool.set_overrides(overrides)
+            self._session_key_pool.set_api_mode(api_mode)
+            self._session_key_pool.update_keys(keys)
+            self._session_key_pool_sig = sig
+        return self._session_key_pool
 
     def start_batch_ocr(self) -> dict[str, Any]:
         return self._ocr.start_batch_ocr()
@@ -531,6 +546,9 @@ class ServerAppState:
 
     def cancel_ocr(self) -> dict[str, Any]:
         return self._ocr.cancel_ocr()
+
+    def cancel_reocr(self) -> dict[str, Any]:
+        return self._ocr.cancel_reocr()
 
     def reocr_page(
         self,
@@ -638,6 +656,7 @@ class ServerAppState:
     # ------------------------------------------------------------------
     def shutdown(self) -> None:
         self.cancel_ocr()
+        self.cancel_reocr()
         self.cancel_translation()
         self.cancel_update_download()
 

@@ -81,6 +81,7 @@ export function ExportSettingsModal({
     Boolean(config.open_folder_on_close)
   );
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const noneSelected = !includeSource && !includeVi && !includeBilingual;
 
   const previewText = useMemo(() => {
@@ -108,11 +109,12 @@ export function ExportSettingsModal({
         : `\n${pairSep}\n`;
     const header = `/${currentPageName || "001.png"}`;
     return pairs.length ? `${header}\n${pairs.join(joiner)}` : header;
-  }, [sampleItems, currentPageName, jpPrefix, viPrefix, pairSep, includeNumbers, exportFurigana]);
+  }, [sampleItems, currentPageName, jpPrefix, viPrefix, pairSep, includeNumbers, exportFurigana, t]);
 
   const handleSave = async () => {
     if (noneSelected) return;
     setSaving(true);
+    setError("");
     try {
       await onSave({
         export_include_source: includeSource,
@@ -126,6 +128,8 @@ export function ExportSettingsModal({
         open_folder_on_close: openFolderOnClose,
       });
       onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
@@ -134,6 +138,9 @@ export function ExportSettingsModal({
   return (
     <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="export-settings-modal-title"
         className="w-full max-w-lg rounded-xl border shadow-2xl flex flex-col max-h-[88vh]"
         style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
@@ -143,9 +150,14 @@ export function ExportSettingsModal({
         >
           <div className="flex items-center gap-2 font-semibold text-sm">
             <FileOutput className="w-4 h-4" style={{ color: "var(--accent)" }} />
-            <span>{t("exportModal.title")}</span>
+            <span id="export-settings-modal-title">{t("exportModal.title")}</span>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded hover:opacity-75 cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="obyg-btn p-1 rounded-lg cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -372,6 +384,11 @@ export function ExportSettingsModal({
               {previewText}
             </pre>
           </div>
+          {error && (
+            <div role="alert" className="text-xs px-2.5 py-1.5 rounded-lg border" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>
+              {error}
+            </div>
+          )}
         </div>
 
         <div
