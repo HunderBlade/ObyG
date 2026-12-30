@@ -16,6 +16,10 @@ _Avoid_: multi-row buffer, selection bucket
 Bản lưu tiến trình (checkpoint) của một lô ảnh trong quá trình OCR và biên tập, có thể lưu trong ứng dụng hoặc trực tiếp tại thư mục ảnh OCR (kèm bản sao dự phòng trong ứng dụng) và có thể đặt tên hiển thị tùy chỉnh mà không làm thay đổi thư mục ảnh hay quy tắc đặt tên tệp `.txt` xuất ra. **Chương đã lưu** mang tính di động theo thư mục: có thể mở lại từ bất kỳ vị trí nào (kể cả qua tệp `.txt` đã xuất), chạy ở chế độ chỉ văn bản khi thiếu ảnh gốc và gắn lại một thư mục ảnh tự chọn khi cần.
 _Avoid_: project slot, bookmark, session file, backup
 
+**Thư mục chương**:
+Nhóm phân loại 1 cấp (ví dụ theo bộ truyện hoặc dự án) giúp sắp xếp các **Chương đã lưu** trong hộp thoại `Chương đã lưu`. Mỗi **Chương đã lưu** thuộc tối đa một **Thư mục chương** (hoặc ở mục *Chưa phân loại*); xóa **Thư mục chương** chỉ đưa các chương bên trong về *Chưa phân loại* chứ không xóa bản dịch.
+_Avoid_: series tag, nested folder, disk folder
+
 **Chế độ dịch**:
 Lựa chọn của người dùng về thời điểm dịch: `after` (Dịch sau: vào Edit Mode rồi bấm dịch) hoặc `before` (Dịch trước: tự dịch ngay sau OCR).
 _Avoid_: translation mode (khi nói với người dùng), Không dịch

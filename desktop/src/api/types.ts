@@ -164,6 +164,7 @@ export interface CheckpointSummary {
   exported_paths: string[];
   storage_kind?: "app" | "ocr_folder" | "ocr_folder_with_backup";
   backup_file?: string | null;
+  folder?: string;
 }
 
 export interface KeyHealthItem {

@@ -51,6 +51,20 @@ _POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
     "/api/checkpoints/rename": lambda st, b: {
         "item": st.rename_checkpoint(str(b.get("checkpoint_file", "")), str(b.get("chapter_name", "")))
     },
+    "/api/checkpoints/folder": lambda st, b: st.set_checkpoint_folder(
+        str(b.get("checkpoint_file", "")),
+        str(b.get("folder", "")),
+    ),
+    "/api/checkpoints/folders/create": lambda st, b: {
+        "folders": st.create_checkpoint_folder(str(b.get("name", "")))
+    },
+    "/api/checkpoints/folders/rename": lambda st, b: st.rename_checkpoint_folder(
+        str(b.get("old_name", "")),
+        str(b.get("new_name", "")),
+    ),
+    "/api/checkpoints/folders/delete": lambda st, b: st.delete_checkpoint_folder(
+        str(b.get("name", ""))
+    ),
     "/api/checkpoints/clear-all": lambda st, _b: {"removed": st.clear_all_checkpoints()},
     "/api/logs/clear": lambda st, _b: (st.clear_logs(), {"cleared": True})[1],
     "/api/update/check": lambda st, b: st.check_update(manual=bool(b.get("manual", False))),
@@ -250,7 +264,10 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, st.get_snapshot()["config"])
                 return
             if path == "/api/checkpoints":
-                self._send_json(HTTPStatus.OK, {"items": st.list_checkpoints()})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"items": st.list_checkpoints(), "folders": st.list_checkpoint_folders()},
+                )
                 return
             if path == "/api/update/status":
                 self._send_json(HTTPStatus.OK, st.get_update_state())

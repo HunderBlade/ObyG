@@ -633,6 +633,21 @@ class ServerAppState:
     def list_checkpoints(self) -> list[dict[str, Any]]:
         return self._edit.list_checkpoints()
 
+    def list_checkpoint_folders(self) -> list[str]:
+        return self._edit.list_checkpoint_folders()
+
+    def set_checkpoint_folder(self, checkpoint_path: str, folder: str) -> dict[str, Any]:
+        return self._edit.set_checkpoint_folder(checkpoint_path, folder)
+
+    def create_checkpoint_folder(self, name: str) -> list[str]:
+        return self._edit.create_checkpoint_folder(name)
+
+    def rename_checkpoint_folder(self, old_name: str, new_name: str) -> dict[str, Any]:
+        return self._edit.rename_checkpoint_folder(old_name, new_name)
+
+    def delete_checkpoint_folder(self, name: str) -> dict[str, Any]:
+        return self._edit.delete_checkpoint_folder(name)
+
     def rename_checkpoint(self, checkpoint_path: str, chapter_name: str) -> dict[str, Any]:
         return self._edit.rename_checkpoint(checkpoint_path, chapter_name)
 
