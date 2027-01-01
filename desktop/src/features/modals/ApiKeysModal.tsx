@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Activity, CheckCircle2, KeyRound, Plus, Trash2, X, XCircle } from "lucide-react";
 import { api } from "../../api/api";
+import { AppSelect } from "../../components/AppSelect";
 import type { KeyHealthItem } from "../../api/types";
 import { useI18n } from "../../lib/i18n";
 
@@ -91,25 +92,15 @@ export function ApiKeysModal({ open, keys, apiMode, onClose, onSaveKeys }: Props
           <div className="space-y-1 pb-2 border-b" style={{ borderColor: "var(--border)" }}>
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-medium whitespace-nowrap">{t("keysModal.provider")}</label>
-              <select
+              <AppSelect
                 value={selectedApiMode}
-                onChange={(e) => {
-                  setSelectedApiMode(e.target.value);
+                ariaLabel={t("keysModal.provider")}
+                onChange={(val) => {
+                  setSelectedApiMode(val);
                   setHealth([]);
                 }}
-                className="px-2.5 py-1.5 rounded-lg border text-xs outline-none"
-                style={{
-                  background: "var(--bg-input)",
-                  borderColor: "var(--border)",
-                  color: "var(--text-main)",
-                }}
-              >
-                {apiModeOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                options={apiModeOptions}
+              />
             </div>
             <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
               {selectedApiMode === "Vertex AI Express"

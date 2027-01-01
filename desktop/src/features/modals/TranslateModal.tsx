@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { FileText, Languages, RefreshCw, X } from "lucide-react";
+import { AppSelect } from "../../components/AppSelect";
 import type {
   AgyModelsStatus,
   ModelOption,
@@ -224,26 +225,23 @@ export function TranslateModal({
             <div>
               <label className="block font-medium mb-1">{t("translateModal.model")}</label>
               <div className="flex items-center gap-1.5">
-                <select
+                <AppSelect
                   value={agyModel}
-                  onChange={(e) => setAgyModel(e.target.value)}
-                  className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border outline-none"
-                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-                >
-                  {loadingAgyModels && agyModels.length === 0 && (
-                    <option value="" disabled>
-                      {t("setup.agyLoadingModels")}
-                    </option>
-                  )}
-                  {!agyModels.some((m) => m.name === agyModel) && (
-                    <option value={agyModel}>{agyModel}</option>
-                  )}
-                  {agyModels.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.display_name || m.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setAgyModel}
+                  className="flex-1 py-2"
+                  options={[
+                    ...(loadingAgyModels && agyModels.length === 0
+                      ? [{ value: "", label: t("setup.agyLoadingModels"), disabled: true }]
+                      : []),
+                    ...(!agyModels.some((m) => m.name === agyModel)
+                      ? [{ value: agyModel, label: agyModel }]
+                      : []),
+                    ...agyModels.map((m) => ({
+                      value: m.name,
+                      label: m.display_name || m.name,
+                    })),
+                  ]}
+                />
                 <button
                   type="button"
                   disabled={loadingAgyModels}
@@ -268,10 +266,9 @@ export function TranslateModal({
             <div className="grid grid-cols-2 gap-2">
               <div className="min-w-0">
                 <label className="block font-medium mb-1">{t("translateModal.model")}</label>
-                <select
+                <AppSelect
                   value={model}
-                  onChange={(e) => {
-                    const nextModel = e.target.value;
+                  onChange={(nextModel) => {
                     setModel(nextModel);
                     const nextActive = models.find((m) => m.name === nextModel);
                     const nextLevels = nextActive?.thinking_levels?.length ? nextActive.thinking_levels : THINKING_FALLBACK;
@@ -279,34 +276,27 @@ export function TranslateModal({
                       setThinking(nextLevels[0] ?? "");
                     }
                   }}
-                  className="w-full px-2.5 py-2 rounded-lg border outline-none"
-                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-                >
-                  {model && !models.some((m) => m.name === model) && (
-                    <option value={model}>{model}</option>
-                  )}
-                  {models.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.display_name || m.name}
-                    </option>
-                  ))}
-                </select>
+                  className="w-full py-2"
+                  options={[
+                    ...(model && !models.some((m) => m.name === model)
+                      ? [{ value: model, label: model }]
+                      : []),
+                    ...models.map((m) => ({
+                      value: m.name,
+                      label: m.display_name || m.name,
+                    })),
+                  ]}
+                />
               </div>
               <div className="min-w-0">
                 <label className="block font-medium mb-1">{t("translateModal.thinking")}</label>
-                <select
+                <AppSelect
                   value={thinking}
                   disabled={activeModel ? !activeModel.supports_thinking : false}
-                  onChange={(e) => setThinking(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg border outline-none disabled:opacity-50"
-                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-                >
-                  {thinkingLevels.map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      {lvl}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setThinking}
+                  className="w-full py-2"
+                  options={thinkingLevels.map((lvl) => ({ value: lvl, label: lvl }))}
+                />
               </div>
             </div>
           )}
@@ -314,18 +304,12 @@ export function TranslateModal({
           {showHonorifics && (
             <div>
               <label className="block font-medium mb-1">{t("translateModal.honorifics")}</label>
-              <select
+              <AppSelect
                 value={honorifics}
-                onChange={(e) => setHonorifics(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border outline-none"
-                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-              >
-                {honorificOptions.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+                onChange={setHonorifics}
+                className="w-full py-2"
+                options={honorificOptions}
+              />
             </div>
           )}
 

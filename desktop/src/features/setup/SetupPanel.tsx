@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../../api/api";
+import { AppSelect } from "../../components/AppSelect";
 import type {
   AgyModelsStatus,
   AppConfig,
@@ -247,14 +248,6 @@ export function SetupPanel({
     }
   };
 
-  const fieldClass =
-    "w-full min-w-0 px-2.5 py-1.5 rounded-lg border text-xs transition-colors disabled:opacity-50";
-  const fieldStyle = {
-    background: "var(--bg-panel)",
-    borderColor: "var(--border)",
-    color: "var(--text-main)",
-  };
-
   return (
     <div className="flex-1 min-h-0 flex flex-col p-4 gap-4 overflow-y-auto" style={{ background: "var(--bg-main)" }}>
       {/* Input Picker Bar */}
@@ -342,20 +335,17 @@ export function SetupPanel({
           <label htmlFor="setup-ocr-model" className="w-24 shrink-0 font-medium whitespace-nowrap">
             {t("setup.ocrModel")}
           </label>
-          <select
+          <AppSelect
             id="setup-ocr-model"
             disabled={is_running}
             value={config.model}
-            onChange={(e) => safeUpdateConfig({ model: e.target.value })}
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border text-xs"
-            style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-          >
-            {models.map((m: ModelOption) => (
-              <option key={m.name} value={m.name}>
-                {m.display_name || m.name}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => safeUpdateConfig({ model: val })}
+            className="flex-1"
+            options={models.map((m: ModelOption) => ({
+              value: m.name,
+              label: m.display_name || m.name,
+            }))}
+          />
           <button
             type="button"
             disabled={is_running || refreshingModels}
@@ -374,39 +364,30 @@ export function SetupPanel({
             <label htmlFor="setup-thinking" className="w-24 shrink-0 font-medium whitespace-nowrap">
               {t("setup.thinking")}
             </label>
-            <select
+            <AppSelect
               id="setup-thinking"
-              disabled={is_running || (activeModel && !activeModel.supports_thinking)}
+              disabled={is_running || Boolean(activeModel && !activeModel.supports_thinking)}
               value={config.thinking_level}
-              onChange={(e) => safeUpdateConfig({ thinking_level: e.target.value })}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-            >
-              {thinkingLevels.map((lvl) => (
-                <option key={lvl} value={lvl}>
-                  {lvl}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => safeUpdateConfig({ thinking_level: val })}
+              className="w-full"
+              options={thinkingLevels.map((lvl) => ({ value: lvl, label: lvl }))}
+            />
           </div>
           <div className="flex items-center gap-2 min-w-0">
             <label htmlFor="setup-threads" className="w-20 shrink-0 font-medium whitespace-nowrap">
               {t("setup.threads")}
             </label>
-            <select
+            <AppSelect
               id="setup-threads"
               disabled={is_running}
-              value={config.num_threads}
-              onChange={(e) => safeUpdateConfig({ num_threads: Number(e.target.value) })}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-            >
-              {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => (
-                <option key={n} value={n}>
-                  {t("setup.threadsUnit", { n })}
-                </option>
-              ))}
-            </select>
+              value={String(config.num_threads)}
+              onChange={(val) => safeUpdateConfig({ num_threads: Number(val) })}
+              className="w-full"
+              options={[1, 2, 3, 4, 5, 6, 8, 10, 12, 16].map((n) => ({
+                value: String(n),
+                label: t("setup.threadsUnit", { n }),
+              }))}
+            />
           </div>
         </div>
 
@@ -460,34 +441,31 @@ export function SetupPanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className={`flex items-center gap-2 min-w-0 ${isAgyTranslation ? "sm:col-span-2" : ""}`}>
             <label htmlFor="setup-tr-model" className="w-24 shrink-0 font-medium whitespace-nowrap">
               {t("setup.translateModel")}
             </label>
             {isAgyTranslation ? (
               <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                <select
+                <AppSelect
                   id="setup-tr-model"
                   disabled={is_running || translationDisabled}
                   value={agyTranslationModel}
-                  onChange={(e) => safeUpdateConfig({ agy_translation_model: e.target.value })}
-                  className={fieldClass}
-                  style={{ ...fieldStyle, background: "var(--bg-input)" }}
-                >
-                  {loadingAgyModels && agyModels.length === 0 && (
-                    <option value="" disabled>
-                      {t("setup.agyLoadingModels")}
-                    </option>
-                  )}
-                  {!agyModels.some((m) => m.name === agyTranslationModel) && (
-                    <option value={agyTranslationModel}>{agyTranslationModel}</option>
-                  )}
-                  {agyModels.map((m: ModelOption) => (
-                    <option key={m.name} value={m.name}>
-                      {m.display_name || m.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => safeUpdateConfig({ agy_translation_model: val })}
+                  className="flex-1"
+                  options={[
+                    ...(loadingAgyModels && agyModels.length === 0
+                      ? [{ value: "", label: t("setup.agyLoadingModels"), disabled: true }]
+                      : []),
+                    ...(!agyModels.some((m) => m.name === agyTranslationModel)
+                      ? [{ value: agyTranslationModel, label: agyTranslationModel }]
+                      : []),
+                    ...agyModels.map((m: ModelOption) => ({
+                      value: m.name,
+                      label: m.display_name || m.name,
+                    })),
+                  ]}
+                />
                 <button
                   type="button"
                   disabled={is_running || translationDisabled || loadingAgyModels}
@@ -501,29 +479,28 @@ export function SetupPanel({
                 </button>
               </div>
             ) : (
-              <select
+              <AppSelect
                 id="setup-tr-model"
                 disabled={is_running || translationDisabled}
                 value={translationModel}
-                onChange={(e) => safeUpdateConfig({ translation_model: e.target.value })}
-                className={fieldClass}
-                style={{ ...fieldStyle, background: "var(--bg-input)" }}
+                onChange={(val) => safeUpdateConfig({ translation_model: val })}
+                className="w-full"
                 title={
                   translationDisabled
                     ? t("setup.translationDisabledTooltip")
                     : t("setup.translateModelTooltip")
                 }
-              >
-                <option value="">{t("setup.sameAsOcrModel")}</option>
-                {translationModel && !models.some((m) => m.name === translationModel) && (
-                  <option value={translationModel}>{translationModel}</option>
-                )}
-                {models.map((m: ModelOption) => (
-                  <option key={m.name} value={m.name}>
-                    {m.display_name || m.name}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: t("setup.sameAsOcrModel") },
+                  ...(translationModel && !models.some((m) => m.name === translationModel)
+                    ? [{ value: translationModel, label: translationModel }]
+                    : []),
+                  ...models.map((m: ModelOption) => ({
+                    value: m.name,
+                    label: m.display_name || m.name,
+                  })),
+                ]}
+              />
             )}
           </div>
           {!isAgyTranslation && (
@@ -531,26 +508,22 @@ export function SetupPanel({
               <label htmlFor="setup-tr-thinking" className="w-20 shrink-0 font-medium whitespace-nowrap">
                 {t("setup.thinking")}
               </label>
-              <select
+              <AppSelect
                 id="setup-tr-thinking"
                 disabled={
                   is_running ||
                   translationDisabled ||
-                  (activeTranslationModel && !activeTranslationModel.supports_thinking)
+                  Boolean(activeTranslationModel && !activeTranslationModel.supports_thinking)
                 }
                 value={translationThinking}
-                onChange={(e) => safeUpdateConfig({ translation_thinking_level: e.target.value })}
-                className={fieldClass}
-                style={{ ...fieldStyle, background: "var(--bg-input)" }}
+                onChange={(val) => safeUpdateConfig({ translation_thinking_level: val })}
+                className="w-full"
                 title={t("setup.translateThinkingTooltip")}
-              >
-                <option value="">{t("setup.sameAsOcrThinking")}</option>
-                {translationThinkingLevels.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: t("setup.sameAsOcrThinking") },
+                  ...translationThinkingLevels.map((lvl) => ({ value: lvl, label: lvl })),
+                ]}
+              />
             </div>
           )}
         </div>
@@ -571,42 +544,42 @@ export function SetupPanel({
             <label htmlFor="setup-src-lang" className="w-24 shrink-0 font-medium whitespace-nowrap">
               {t("setup.sourceLang")}
             </label>
-            <select
+            <AppSelect
               id="setup-src-lang"
               disabled={is_running}
               value={sourceLanguage}
-              onChange={(e) =>
-                safeUpdateConfig({ source_language: e.target.value as SourceLanguage })
+              onChange={(val) =>
+                safeUpdateConfig({ source_language: val as SourceLanguage })
               }
               title={t("setup.sourceLangTooltip")}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-            >
-              <option value="jp">{t("setup.lang.jp")}</option>
-              <option value="en">{t("setup.lang.en")}</option>
-              <option value="zh">{t("setup.lang.zh")}</option>
-              <option value="ko">{t("setup.lang.ko")}</option>
-              <option value="vi">{t("setup.lang.vi")}</option>
-              <option value="auto">{t("setup.lang.auto")}</option>
-            </select>
+              className="w-full"
+              options={[
+                { value: "jp", label: t("setup.lang.jp") },
+                { value: "en", label: t("setup.lang.en") },
+                { value: "zh", label: t("setup.lang.zh") },
+                { value: "ko", label: t("setup.lang.ko") },
+                { value: "vi", label: t("setup.lang.vi") },
+                { value: "auto", label: t("setup.lang.auto") },
+              ]}
+            />
           </div>
           <div className="flex items-center gap-2 min-w-0">
             <label htmlFor="setup-dir" className="w-20 shrink-0 font-medium whitespace-nowrap">
               {t("setup.readingDir")}
             </label>
-            <select
+            <AppSelect
               id="setup-dir"
               disabled={is_running}
               value={readingDirection}
-              onChange={(e) =>
-                safeUpdateConfig({ reading_direction: e.target.value as ReadingDirection })
+              onChange={(val) =>
+                safeUpdateConfig({ reading_direction: val as ReadingDirection })
               }
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-            >
-              <option value="rtl">{t("setup.rtl")}</option>
-              <option value="ltr">{t("setup.ltr")}</option>
-            </select>
+              className="w-full"
+              options={[
+                { value: "rtl", label: t("setup.rtl") },
+                { value: "ltr", label: t("setup.ltr") },
+              ]}
+            />
           </div>
         </div>
 
@@ -615,36 +588,36 @@ export function SetupPanel({
             <label htmlFor="setup-tgt-lang" className="w-24 shrink-0 font-medium whitespace-nowrap">
               {t("setup.targetLang")}
             </label>
-            <select
+            <AppSelect
               id="setup-tgt-lang"
               disabled={is_running}
               value={targetLanguage}
-              onChange={(e) =>
-                safeUpdateConfig({ target_language: e.target.value as TargetLanguage })
+              onChange={(val) =>
+                safeUpdateConfig({ target_language: val as TargetLanguage })
               }
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-            >
-              <option value="vi">{t("setup.targetLang.vi")}</option>
-              <option value="en">{t("setup.targetLang.en")}</option>
-            </select>
+              className="w-full"
+              options={[
+                { value: "vi", label: t("setup.targetLang.vi") },
+                { value: "en", label: t("setup.targetLang.en") },
+              ]}
+            />
           </div>
           <div className="flex items-center gap-2 min-w-0">
             <label htmlFor="setup-tr-mode" className="w-20 shrink-0 font-medium whitespace-nowrap">
               {t("setup.translateMode")}
             </label>
-            <select
+            <AppSelect
               id="setup-tr-mode"
               disabled={is_running || translationDisabled}
               value={config.translation_mode}
-              onChange={(e) => safeUpdateConfig({ translation_mode: e.target.value })}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
+              onChange={(val) => safeUpdateConfig({ translation_mode: val })}
+              className="w-full"
               title={translationDisabled ? t("setup.translationDisabledTooltip") : t("setup.translateModeTooltip")}
-            >
-              <option value="after">{t("setup.translateAfter")}</option>
-              <option value="before">{t("setup.translateBefore")}</option>
-            </select>
+              options={[
+                { value: "after", label: t("setup.translateAfter") },
+                { value: "before", label: t("setup.translateBefore") },
+              ]}
+            />
           </div>
         </div>
 
@@ -663,23 +636,25 @@ export function SetupPanel({
               <label htmlFor="setup-honorifics" className="w-20 shrink-0 font-medium whitespace-nowrap">
                 {t("setup.honorifics")}
               </label>
-              <select
+              <AppSelect
                 id="setup-honorifics"
                 disabled={is_running}
                 value={config.honorifics_mode}
-                onChange={(e) => safeUpdateConfig({ honorifics_mode: e.target.value })}
-                className={fieldClass}
-                style={{ ...fieldStyle, background: "var(--bg-input)" }}
-              >
-                <option value="drop">
-                  {targetLanguage === "en" ? t("setup.honorifics.dropEn") : t("setup.honorifics.dropVi")}
-                </option>
-                <option value="keep">
-                  {sourceLanguage === "ko"
-                    ? t("setup.honorifics.keepKo")
-                    : t("setup.honorifics.keepJp")}
-                </option>
-              </select>
+                onChange={(val) => safeUpdateConfig({ honorifics_mode: val })}
+                className="w-full"
+                options={[
+                  {
+                    value: "drop",
+                    label: targetLanguage === "en" ? t("setup.honorifics.dropEn") : t("setup.honorifics.dropVi"),
+                  },
+                  {
+                    value: "keep",
+                    label: sourceLanguage === "ko"
+                      ? t("setup.honorifics.keepKo")
+                      : t("setup.honorifics.keepJp"),
+                  },
+                ]}
+              />
             </div>
           ) : (
             <div />

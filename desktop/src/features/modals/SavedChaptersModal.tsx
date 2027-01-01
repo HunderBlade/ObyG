@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/api";
+import { AppSelect } from "../../components/AppSelect";
 import { useConfirm } from "../layout/ConfirmDialog";
 import { useI18n } from "../../lib/i18n";
 import type {
@@ -904,26 +905,20 @@ export function SavedChaptersModal({
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         {folders.length > 0 && !isEditing && (
-                          <select
-                            aria-label={t("savedModal.moveFolderTitle")}
+                          <AppSelect
+                            size="sm"
+                            surface="panel"
+                            ariaLabel={t("savedModal.moveFolderTitle")}
                             title={t("savedModal.moveFolderTitle")}
                             disabled={isAnyBusy}
                             value={itemFolder}
-                            onChange={(e) => void handleMoveToFolder(s.checkpoint_file, e.target.value)}
-                            className="w-[140px] px-2 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40 outline-none"
-                            style={{
-                              borderColor: "var(--border)",
-                              background: "var(--bg-panel)",
-                              color: "var(--text-main)",
-                            }}
-                          >
-                            <option value="">{t("savedModal.folderUncategorized")}</option>
-                            {folders.map((f) => (
-                              <option key={f} value={f}>
-                                {f}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(val) => void handleMoveToFolder(s.checkpoint_file, val)}
+                            className="w-[140px]"
+                            options={[
+                              { value: "", label: t("savedModal.folderUncategorized") },
+                              ...folders.map((f) => ({ value: f, label: f })),
+                            ]}
+                          />
                         )}
                         {!isEditing && (
                           <button

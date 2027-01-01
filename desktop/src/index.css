@@ -81,6 +81,67 @@ select:focus-visible,
   background: var(--bg-hover) !important;
 }
 
+.obyg-select-trigger {
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.obyg-select-trigger:hover:not(:disabled):not([data-open="true"]) {
+  border-color: var(--text-muted) !important;
+  background: var(--bg-hover) !important;
+}
+
+.obyg-select-trigger[data-open="true"] {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+@keyframes obygSelectIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.obyg-select-menu {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.16), 0 2px 6px -2px rgba(15, 23, 42, 0.08);
+  animation: obygSelectIn 110ms ease-out;
+  scrollbar-width: none;
+}
+
+.obyg-select-menu::-webkit-scrollbar {
+  display: none;
+}
+
+html.dark .obyg-select-menu {
+  box-shadow: 0 14px 32px -8px rgba(0, 0, 0, 0.55), 0 2px 8px -2px rgba(0, 0, 0, 0.35);
+}
+
+.obyg-select-option {
+  color: var(--text-main);
+  transition: background-color 90ms ease;
+}
+
+.obyg-select-option[data-selected="true"] {
+  background: var(--row-selected);
+  color: var(--text-main);
+}
+
+.obyg-select-option[data-active="true"]:not([data-selected="true"]),
+.obyg-select-option:hover:not([data-disabled="true"]):not([data-selected="true"]) {
+  background: var(--bg-hover);
+}
+
+.obyg-select-option[data-active="true"][data-selected="true"] {
+  background: var(--row-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
