@@ -1,4 +1,5 @@
 import type {
+  AgyModelsStatus,
   AppConfig,
   BilingualLineItem,
   CheckpointSummary,
@@ -6,6 +7,7 @@ import type {
   KeyHealthItem,
   ModelOption,
   TargetLanguage,
+  TranslationProvider,
   UpdateState,
   WorkspaceSnapshot,
 } from "./types";
@@ -80,6 +82,8 @@ export const api = {
   updateConfig: (patch: Partial<AppConfig>) =>
     request<AppConfig>("/api/config", { method: "PUT", body: JSON.stringify(patch) }),
   refreshModels: () => request<{ models: ModelOption[] }>("/api/models/refresh", { method: "POST" }),
+  getAgyModels: () => request<AgyModelsStatus>("/api/agy/models"),
+  refreshAgyModels: () => request<AgyModelsStatus>("/api/agy/models/refresh", { method: "POST" }),
   checkKeysHealth: (keys?: string[], apiMode?: string) =>
     request<{ results: KeyHealthItem[]; reordered_keys: string[] }>("/api/keys/health", {
       method: "POST",
@@ -138,6 +142,7 @@ export const api = {
     model?: string;
     thinking?: string;
     target_language?: TargetLanguage;
+    translation_provider?: TranslationProvider;
   }) => request<{ started: boolean }>("/api/translate/start", { method: "POST", body: JSON.stringify(params) }),
   cancelTranslation: () => request<{ cancelling: boolean }>("/api/translate/cancel", { method: "POST" }),
   saveDraft: () => request<{ paths: string[] }>("/api/export/draft", { method: "POST" }),
@@ -146,7 +151,28 @@ export const api = {
       method: "POST",
       body: JSON.stringify(destPath ? { dest_path: destPath } : {}),
     }),
-  listCheckpoints: () => request<{ items: CheckpointSummary[] }>("/api/checkpoints"),
+  listCheckpoints: () =>
+    request<{ items: CheckpointSummary[]; folders?: string[] }>("/api/checkpoints"),
+  setCheckpointFolder: (checkpointFile: string, folder: string) =>
+    request<{ item: CheckpointSummary; folders: string[] }>("/api/checkpoints/folder", {
+      method: "POST",
+      body: JSON.stringify({ checkpoint_file: checkpointFile, folder }),
+    }),
+  createCheckpointFolder: (name: string) =>
+    request<{ folders: string[] }>("/api/checkpoints/folders/create", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  renameCheckpointFolder: (oldName: string, newName: string) =>
+    request<{ folders: string[]; items: CheckpointSummary[] }>("/api/checkpoints/folders/rename", {
+      method: "POST",
+      body: JSON.stringify({ old_name: oldName, new_name: newName }),
+    }),
+  deleteCheckpointFolder: (name: string) =>
+    request<{ folders: string[]; items: CheckpointSummary[] }>("/api/checkpoints/folders/delete", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
   openCheckpoint: (checkpointFile: string) =>
     request<WorkspaceSnapshot>("/api/checkpoints/open", {
       method: "POST",

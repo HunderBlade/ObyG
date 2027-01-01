@@ -16,6 +16,10 @@ _Avoid_: multi-row buffer, selection bucket
 Bản lưu tiến trình (checkpoint) của một lô ảnh trong quá trình OCR và biên tập, có thể lưu trong ứng dụng hoặc trực tiếp tại thư mục ảnh OCR (kèm bản sao dự phòng trong ứng dụng) và có thể đặt tên hiển thị tùy chỉnh mà không làm thay đổi thư mục ảnh hay quy tắc đặt tên tệp `.txt` xuất ra. **Chương đã lưu** mang tính di động theo thư mục: có thể mở lại từ bất kỳ vị trí nào (kể cả qua tệp `.txt` đã xuất), chạy ở chế độ chỉ văn bản khi thiếu ảnh gốc và gắn lại một thư mục ảnh tự chọn khi cần.
 _Avoid_: project slot, bookmark, session file, backup
 
+**Thư mục chương**:
+Nhóm phân loại 1 cấp (ví dụ theo bộ truyện hoặc dự án) giúp sắp xếp các **Chương đã lưu** trong hộp thoại `Chương đã lưu`. Mỗi **Chương đã lưu** thuộc tối đa một **Thư mục chương** (hoặc ở mục *Chưa phân loại*); xóa **Thư mục chương** chỉ đưa các chương bên trong về *Chưa phân loại* chứ không xóa bản dịch.
+_Avoid_: series tag, nested folder, disk folder
+
 **Chế độ dịch**:
 Lựa chọn của người dùng về thời điểm dịch: `after` (Dịch sau: vào Edit Mode rồi bấm dịch) hoặc `before` (Dịch trước: tự dịch ngay sau OCR).
 _Avoid_: translation mode (khi nói với người dùng), Không dịch
@@ -49,9 +53,9 @@ Model Gemini dùng để đọc chữ từ ảnh (Batch OCR, Re-OCR trang và **
 _Avoid_: ocr engine, vision model
 
 **Model dịch**:
-Model Gemini dùng cho mọi luồng dịch sang tiếng Việt (`Dịch trước`, `Dịch sau` và tự dịch **Vùng khoanh**); có thể chọn model mạnh hơn (như Flash/Pro) kèm mức Thinking riêng, hoặc để trống để dùng chung với **Model OCR**.
+Model AI (Gemini qua API OCR, hoặc Gemini/Claude qua Antigravity CLI) dùng cho mọi luồng dịch sang tiếng Việt (`Dịch trước`, `Dịch sau` và tự dịch **Vùng khoanh**); có thể chọn model mạnh hơn (như Flash/Pro) kèm mức Thinking riêng, hoặc để trống để dùng chung với **Model OCR**.
 _Avoid_: translator model, llm
 
 **Nhà cung cấp API**:
-Dịch vụ đầu cuối Gemini được chọn để gửi yêu cầu OCR và dịch: `Google AI Studio` (mặc định) hoặc `Vertex AI Express` (ưu tiên RPM cao, không độ trễ giữa các request). Cấu hình trong hộp thoại quản lý API Key.
+Dịch vụ đầu cuối dùng để gửi yêu cầu OCR và dịch: `Google AI Studio` (mặc định), `Vertex AI Express` (ưu tiên RPM cao, không độ trễ giữa các request), hoặc `Antigravity CLI` (chỉ dùng cho luồng dịch thông qua `agy` CLI chính thức trên máy, không cần API Key). Cấu hình OCR trong hộp thoại quản lý API Key; cấu hình dịch riêng trong `Model dịch` / `TranslateModal`.
 _Avoid_: api_mode, provider mode

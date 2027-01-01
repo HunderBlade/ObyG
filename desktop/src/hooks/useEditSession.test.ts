@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveAutoFocusTarget } from "../features/editor/EditPanel";
+import { resolveAutoFocusTarget, shouldIgnoreWindowRowShortcut } from "../features/editor/EditPanel";
 import { shouldConfirmOnEnter } from "../features/layout/ConfirmDialog";
 import { deriveOptimisticTranslationPolicy } from "../lib/translationPolicy";
 import {
@@ -350,5 +350,45 @@ describe("adversarial review guards", () => {
         rubyVisible: false,
       }),
     ).toEqual({ field: "vi_text", target: "textarea" });
+  });
+});
+
+describe("shouldIgnoreWindowRowShortcut", () => {
+  it("ignores events originating from an unmounted textarea even after focus falls back to body", () => {
+    const event = {
+      defaultPrevented: false,
+      target: { tagName: "TEXTAREA" } as unknown as EventTarget,
+    };
+    const body = { tagName: "BODY" } as unknown as Element;
+    expect(shouldIgnoreWindowRowShortcut(event, body)).toBe(true);
+  });
+
+  it("ignores already-prevented events even on non-editable targets", () => {
+    const event = {
+      defaultPrevented: true,
+      target: { tagName: "DIV" } as unknown as EventTarget,
+    };
+    const body = { tagName: "BODY" } as unknown as Element;
+    expect(shouldIgnoreWindowRowShortcut(event, body)).toBe(true);
+  });
+
+  it("ignores events when activeElement is an editable control", () => {
+    const event = {
+      defaultPrevented: false,
+      target: { tagName: "DIV" } as unknown as EventTarget,
+    };
+    for (const tag of ["TEXTAREA", "INPUT", "SELECT"]) {
+      const active = { tagName: tag } as unknown as Element;
+      expect(shouldIgnoreWindowRowShortcut(event, active)).toBe(true);
+    }
+  });
+
+  it("allows unhandled shortcuts when neither target nor activeElement is editable", () => {
+    const event = {
+      defaultPrevented: false,
+      target: { tagName: "DIV" } as unknown as EventTarget,
+    };
+    const body = { tagName: "BODY" } as unknown as Element;
+    expect(shouldIgnoreWindowRowShortcut(event, body)).toBe(false);
   });
 });

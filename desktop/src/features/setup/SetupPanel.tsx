@@ -15,17 +15,23 @@ import {
 } from "lucide-react";
 import { api } from "../../api/api";
 import type {
+  AgyModelsStatus,
   AppConfig,
   ModelOption,
   ReadingDirection,
   SourceLanguage,
   TargetLanguage,
+  TranslationProvider,
   WorkspaceSnapshot,
 } from "../../api/types";
 import { useI18n } from "../../lib/i18n";
 
 interface Props {
   snapshot: WorkspaceSnapshot;
+  agyStatus: AgyModelsStatus | null;
+  loadingAgyModels: boolean;
+  onEnsureAgyModels: () => Promise<void>;
+  onRefreshAgyModels: () => Promise<AgyModelsStatus>;
   onUpdateConfig: (patch: Partial<AppConfig>) => Promise<void>;
   onOpenApiKeysModal: () => void;
   onSnapshotChange: (snap: WorkspaceSnapshot) => void;
@@ -34,6 +40,10 @@ interface Props {
 
 export function SetupPanel({
   snapshot,
+  agyStatus,
+  loadingAgyModels,
+  onEnsureAgyModels,
+  onRefreshAgyModels,
   onUpdateConfig,
   onOpenApiKeysModal,
   onSnapshotChange,
@@ -113,8 +123,27 @@ export function SetupPanel({
     config.include_sfx ?? config.prompt_mode === "manga_jp_sfx";
   const translationDisabled = sourceLanguage === targetLanguage;
   const showHonorifics = sourceLanguage === "jp" || sourceLanguage === "ko";
+  const translationProvider: TranslationProvider =
+    config.translation_provider === "agy_cli" ? "agy_cli" : "default";
+  const isAgyTranslation = translationProvider === "agy_cli";
   const translationModel = config.translation_model ?? "";
+  const agyTranslationModel = config.agy_translation_model || "gemini-helium-high";
+  const agyModels = agyStatus?.models ?? [];
   const translationThinking = config.translation_thinking_level ?? "";
+
+  useEffect(() => {
+    if (!isAgyTranslation) return;
+    void onEnsureAgyModels();
+  }, [isAgyTranslation, onEnsureAgyModels]);
+
+  const handleRefreshAgyModels = async () => {
+    try {
+      setError("");
+      await onRefreshAgyModels();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
   const effectiveTranslationModelName = translationModel || config.model;
   const activeTranslationModel = models.find((m) => m.name === effectiveTranslationModelName);
   const translationThinkingLevels = activeTranslationModel?.thinking_levels?.length
@@ -381,60 +410,149 @@ export function SetupPanel({
           </div>
         </div>
 
+        <div className="flex items-center gap-2 min-w-0">
+          <label className="w-24 shrink-0 font-medium whitespace-nowrap">
+            {t("setup.translateProvider")}
+          </label>
+          <div
+            className="inline-flex rounded-lg border p-0.5"
+            style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+          >
+            {(["default", "agy_cli"] as const).map((prov) => (
+              <button
+                key={prov}
+                type="button"
+                disabled={is_running || translationDisabled}
+                data-active={translationProvider === prov ? "true" : undefined}
+                onClick={() => safeUpdateConfig({ translation_provider: prov })}
+                className="obyg-btn px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer disabled:opacity-40 transition-colors"
+                style={
+                  translationProvider === prov
+                    ? { background: "var(--accent)", color: "var(--on-accent)" }
+                    : { color: "var(--text-muted)" }
+                }
+              >
+                {prov === "agy_cli"
+                  ? t("setup.translateProviderAgy")
+                  : t("setup.translateProviderDefault")}
+              </button>
+            ))}
+          </div>
+          {isAgyTranslation && !translationDisabled && (
+            <span
+              className="text-[11px] truncate"
+              style={{ color: agyStatus && !agyStatus.available ? "var(--warning)" : "var(--text-muted)" }}
+              title={
+                loadingAgyModels && agyModels.length === 0
+                  ? t("setup.agyLoadingModels")
+                  : agyStatus && !agyStatus.available
+                    ? agyStatus.error
+                    : t("setup.agyNoKeyNeeded")
+              }
+            >
+              {loadingAgyModels && agyModels.length === 0
+                ? t("setup.agyLoadingModels")
+                : agyStatus && !agyStatus.available
+                  ? t("setup.agyUnavailable")
+                  : t("setup.agyNoKeyNeeded")}
+            </span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <label htmlFor="setup-tr-model" className="w-24 shrink-0 font-medium whitespace-nowrap">
               {t("setup.translateModel")}
             </label>
-            <select
-              id="setup-tr-model"
-              disabled={is_running || translationDisabled}
-              value={translationModel}
-              onChange={(e) => safeUpdateConfig({ translation_model: e.target.value })}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-              title={
-                translationDisabled
-                  ? t("setup.translationDisabledTooltip")
-                  : t("setup.translateModelTooltip")
-              }
-            >
-              <option value="">{t("setup.sameAsOcrModel")}</option>
-              {translationModel && !models.some((m) => m.name === translationModel) && (
-                <option value={translationModel}>{translationModel}</option>
-              )}
-              {models.map((m: ModelOption) => (
-                <option key={m.name} value={m.name}>
-                  {m.display_name || m.name}
-                </option>
-              ))}
-            </select>
+            {isAgyTranslation ? (
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                <select
+                  id="setup-tr-model"
+                  disabled={is_running || translationDisabled}
+                  value={agyTranslationModel}
+                  onChange={(e) => safeUpdateConfig({ agy_translation_model: e.target.value })}
+                  className={fieldClass}
+                  style={{ ...fieldStyle, background: "var(--bg-input)" }}
+                >
+                  {loadingAgyModels && agyModels.length === 0 && (
+                    <option value="" disabled>
+                      {t("setup.agyLoadingModels")}
+                    </option>
+                  )}
+                  {!agyModels.some((m) => m.name === agyTranslationModel) && (
+                    <option value={agyTranslationModel}>{agyTranslationModel}</option>
+                  )}
+                  {agyModels.map((m: ModelOption) => (
+                    <option key={m.name} value={m.name}>
+                      {m.display_name || m.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={is_running || translationDisabled || loadingAgyModels}
+                  onClick={() => void handleRefreshAgyModels()}
+                  className="obyg-btn p-1.5 rounded-lg border cursor-pointer disabled:opacity-40 shrink-0"
+                  style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+                  title={t("setup.agyRefreshModels")}
+                  aria-label={t("setup.agyRefreshModels")}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAgyModels ? "animate-spin" : ""}`} />
+                </button>
+              </div>
+            ) : (
+              <select
+                id="setup-tr-model"
+                disabled={is_running || translationDisabled}
+                value={translationModel}
+                onChange={(e) => safeUpdateConfig({ translation_model: e.target.value })}
+                className={fieldClass}
+                style={{ ...fieldStyle, background: "var(--bg-input)" }}
+                title={
+                  translationDisabled
+                    ? t("setup.translationDisabledTooltip")
+                    : t("setup.translateModelTooltip")
+                }
+              >
+                <option value="">{t("setup.sameAsOcrModel")}</option>
+                {translationModel && !models.some((m) => m.name === translationModel) && (
+                  <option value={translationModel}>{translationModel}</option>
+                )}
+                {models.map((m: ModelOption) => (
+                  <option key={m.name} value={m.name}>
+                    {m.display_name || m.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-          <div className="flex items-center gap-2 min-w-0">
-            <label htmlFor="setup-tr-thinking" className="w-20 shrink-0 font-medium whitespace-nowrap">
-              {t("setup.thinking")}
-            </label>
-            <select
-              id="setup-tr-thinking"
-              disabled={
-                is_running ||
-                translationDisabled ||
-                (activeTranslationModel && !activeTranslationModel.supports_thinking)
-              }
-              value={translationThinking}
-              onChange={(e) => safeUpdateConfig({ translation_thinking_level: e.target.value })}
-              className={fieldClass}
-              style={{ ...fieldStyle, background: "var(--bg-input)" }}
-              title={t("setup.translateThinkingTooltip")}
-            >
-              <option value="">{t("setup.sameAsOcrThinking")}</option>
-              {translationThinkingLevels.map((lvl) => (
-                <option key={lvl} value={lvl}>
-                  {lvl}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isAgyTranslation && (
+            <div className="flex items-center gap-2 min-w-0">
+              <label htmlFor="setup-tr-thinking" className="w-20 shrink-0 font-medium whitespace-nowrap">
+                {t("setup.thinking")}
+              </label>
+              <select
+                id="setup-tr-thinking"
+                disabled={
+                  is_running ||
+                  translationDisabled ||
+                  (activeTranslationModel && !activeTranslationModel.supports_thinking)
+                }
+                value={translationThinking}
+                onChange={(e) => safeUpdateConfig({ translation_thinking_level: e.target.value })}
+                className={fieldClass}
+                style={{ ...fieldStyle, background: "var(--bg-input)" }}
+                title={t("setup.translateThinkingTooltip")}
+              >
+                <option value="">{t("setup.sameAsOcrThinking")}</option>
+                {translationThinkingLevels.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </section>
 

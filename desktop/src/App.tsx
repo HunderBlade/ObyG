@@ -1,7 +1,14 @@
 import { AlertCircle, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/api";
-import type { AppConfig, ConnectionState, EditSyncStatus, UpdateState, WorkspaceSnapshot } from "./api/types";
+import type {
+  AgyModelsStatus,
+  AppConfig,
+  ConnectionState,
+  EditSyncStatus,
+  UpdateState,
+  WorkspaceSnapshot,
+} from "./api/types";
 import { EditPanel } from "./features/editor/EditPanel";
 import { ImageViewer } from "./features/editor/ImageViewer";
 import { ConfirmProvider } from "./features/layout/ConfirmDialog";
@@ -22,6 +29,7 @@ import { useWorkspaceStream } from "./hooks/useWorkspaceStream";
 import { I18nProvider, useI18n } from "./lib/i18n";
 import {
   getSoundEnabled,
+  installAudioUnlockListeners,
   playNotificationSound,
   setSoundEnabled as persistSoundEnabled,
 } from "./lib/sound";
@@ -29,7 +37,7 @@ import { deriveOptimisticTranslationPolicy } from "./lib/translationPolicy";
 
 const DEFAULT_UPDATE_STATE: UpdateState = {
   status: "idle",
-  local_build: { version: "0.5.9", build_sha: "dev", built_at: "local" },
+  local_build: { version: "0.6.0", build_sha: "dev", built_at: "local" },
   remote_manifest: null,
   error: "",
   downloaded_bytes: 0,
@@ -48,6 +56,8 @@ type ActiveModal =
   | { kind: "update" };
 
 export default function App() {
+  useEffect(() => installAudioUnlockListeners(), []);
+
   const editSessionRef = useRef<Pick<EditSession, "loadEditPage" | "setEditSync" | "reportError" | "editSync" | "lastError"> | null>(null);
 
   const handleStreamLoadEditPage = useCallback(
@@ -121,8 +131,59 @@ function AppWorkspace({
   const [activeModal, setActiveModal] = useState<ActiveModal>({ kind: "none" });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getSoundEnabled());
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [agyStatus, setAgyStatus] = useState<AgyModelsStatus | null>(null);
+  const [loadingAgyModels, setLoadingAgyModels] = useState(false);
+  const agyFetchInFlightRef = useRef<Promise<AgyModelsStatus> | null>(null);
+  const agyStatusRef = useRef<AgyModelsStatus | null>(null);
+  agyStatusRef.current = agyStatus;
   const autoCheckedRef = useRef(false);
   const { t } = useI18n();
+
+  const ensureAgyModels = useCallback(async () => {
+    const current = agyStatusRef.current;
+    if (current?.available || agyFetchInFlightRef.current) {
+      return;
+    }
+    setLoadingAgyModels(true);
+    const req = api.getAgyModels();
+    agyFetchInFlightRef.current = req;
+    try {
+      const res = await req;
+      agyStatusRef.current = res;
+      setAgyStatus(res);
+    } catch (e) {
+      const fallback: AgyModelsStatus = {
+        available: false,
+        executable: "",
+        models: [],
+        error: e instanceof Error ? e.message : String(e),
+      };
+      agyStatusRef.current = fallback;
+      setAgyStatus(fallback);
+    } finally {
+      if (agyFetchInFlightRef.current === req) {
+        agyFetchInFlightRef.current = null;
+        setLoadingAgyModels(false);
+      }
+    }
+  }, []);
+
+  const refreshAgyModels = useCallback(async () => {
+    setLoadingAgyModels(true);
+    const req = api.refreshAgyModels();
+    agyFetchInFlightRef.current = req;
+    try {
+      const res = await req;
+      agyStatusRef.current = res;
+      setAgyStatus(res);
+      return res;
+    } finally {
+      if (agyFetchInFlightRef.current === req) {
+        agyFetchInFlightRef.current = null;
+        setLoadingAgyModels(false);
+      }
+    }
+  }, []);
 
   const isBusy = Boolean(snapshot.is_running || snapshot.is_translating || snapshot.is_reocr_running);
 
@@ -381,6 +442,10 @@ function AppWorkspace({
           ) : (
             <SetupPanel
               snapshot={snapshot}
+              agyStatus={agyStatus}
+              loadingAgyModels={loadingAgyModels}
+              onEnsureAgyModels={ensureAgyModels}
+              onRefreshAgyModels={refreshAgyModels}
               onUpdateConfig={updateConfig}
               onOpenApiKeysModal={() => setActiveModal({ kind: "api_keys" })}
               onSnapshotChange={setSnapshot}
@@ -454,13 +519,17 @@ function AppWorkspace({
           defaultScope={snapshot.has_any_translation ? "page" : "chapter"}
           sourceLanguage={snapshot.config.source_language ?? "jp"}
           defaultTargetLanguage={snapshot.config.target_language ?? "vi"}
+          defaultProvider={snapshot.config.translation_provider ?? "default"}
+          defaultAgyModel={snapshot.config.agy_translation_model || "gemini-helium-high"}
+          agyStatus={agyStatus}
+          loadingAgyModels={loadingAgyModels}
+          onEnsureAgyModels={ensureAgyModels}
+          onRefreshAgyModels={refreshAgyModels}
           honorificsMode={snapshot.config.honorifics_mode}
           models={snapshot.models}
           defaultModel={snapshot.config.translation_model || snapshot.config.model}
           defaultThinking={snapshot.config.translation_thinking_level || snapshot.config.thinking_level}
-          defaultContext={
-            snapshot.config.translation_context_enabled ? snapshot.config.translation_context_text : ""
-          }
+          defaultContext=""
           onClose={() => setActiveModal({ kind: "none" })}
           onStart={async (params) => {
             const ok = await edit.flushTyping();

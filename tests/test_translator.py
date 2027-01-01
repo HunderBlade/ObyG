@@ -229,6 +229,118 @@ class TestTranslatorCore(unittest.TestCase):
         self.assertIn("おはよう", contents)
         self.assertIn("Chào buổi sáng.", contents)
 
+    def test_prompts_enforce_standard_punctuation_and_linked_lines(self) -> None:
+        vi_prompt = build_translation_system_prompt()
+        self.assertIn("~~", vi_prompt)
+        self.assertIn("--", vi_prompt)
+        self.assertIn("chuẩn của văn bản tiếng Việt", vi_prompt)
+        self.assertIn("KHÔNG thêm dấu chấm `.` ở cuối dòng đang nối", vi_prompt)
+
+        en_prompt = build_translation_system_prompt(target_language="en")
+        self.assertIn("~~", en_prompt)
+        self.assertIn("--", en_prompt)
+        self.assertIn("do NOT add a trailing period `.` to the non-final continuing line", en_prompt)
+
+    def test_reconcile_page_translations_sanitizes_punctuation(self) -> None:
+        cases = [
+            ({"text": "遊びに行こう〜"}, "Đi chơi nha~~", "Đi chơi nha"),
+            ({"text": "遊びに行こう〜！"}, "Đi chơi nha~~!", "Đi chơi nha!"),
+            ({"text": "遊びに行こう！〜"}, "Đi chơi nha!~~", "Đi chơi nha!"),
+            ({"text": "待って――"}, "Khoan đã--", "Khoan đã..."),
+            ({"text": "待って—"}, "Khoan đã —", "Khoan đã..."),
+            ({"text": "待って…――"}, "Khoan đã...--", "Khoan đã..."),
+            ({"text": "待って――！"}, "Khoan đã--!", "Khoan đã...!"),
+            ({"text": "ダメ――やめて！"}, "Không--đừng làm vậy!", "Không... đừng làm vậy!"),
+            ({"text": "――わざとじゃない。"}, "--tôi không cố ý.", "...tôi không cố ý."),
+            ({"text": "田中さんが言った。"}, "Tanaka-san nói vậy.", "Tanaka-san nói vậy."),
+            ({"text": "もし明日雨が降ったら"}, "Nếu ngày mai trời mưa", "Nếu ngày mai trời mưa"),
+            ({"text": "[SFX] ドン〜"}, "[SFX] Ầm~~", "[SFX] Ầm"),
+        ]
+        jp_items = [item for item, _, _ in cases]
+        raw_lines = [raw for _, raw, _ in cases]
+        expected = [exp for _, _, exp in cases]
+
+        aligned, exact = reconcile_page_translations(jp_items, raw_lines)
+        self.assertTrue(exact)
+        self.assertEqual(aligned, expected)
+
+    def test_open_checkpoint_and_exit_edit_clear_last_translation_context(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        from ObyG.server.state import ServerAppState
+        from ObyG.translation.translator import TranslationResult
+        from ObyG.workspace.checkpoints import save_checkpoint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_file = root / "config.json"
+            cp_dir = root / "checkpoints"
+            cp_dir.mkdir()
+            cp_ch2 = cp_dir / "ch2.json"
+            save_checkpoint(
+                cp_ch2,
+                {"001.png": [{"id": 1, "text": "おはよう"}]},
+                source_dir=str(root / "ch2_imgs"),
+                chapter_name="Chap 2",
+            )
+
+            st = ServerAppState(config_file=cfg_file, checkpoints_dir=cp_dir)
+            st.update_config(
+                {
+                    "api_key": "AIzaFakeKey1234567890",
+                    "translation_context_enabled": True,
+                    "translation_context_text": "Stale Setup Context",
+                }
+            )
+            st.doc.image_files = [root / "ch1_imgs" / "001.png"]
+            st.doc.has_page_images = [False]
+            st.doc.ocr_results = {0: [{"id": 1, "text": "やあ"}]}
+            st._workspace.open_checkpoint()
+            st._workspace.has_ocr_results = True
+
+            seen_contexts: list[str] = []
+            done = threading.Event()
+
+            def _fake_translate(**kwargs):
+                seen_contexts.append(kwargs.get("custom_context", ""))
+                done.set()
+                return TranslationResult(
+                    translations={0: ["Chào."]},
+                    completed_pages={0},
+                )
+
+            def _wait_idle() -> None:
+                deadline = threading.Event()
+                for _ in range(100):
+                    if not st.is_translating:
+                        return
+                    deadline.wait(0.05)
+
+            with patch("ObyG.server.translation_service.translate_chapter", side_effect=_fake_translate):
+                st.start_translation(scope="chapter", context_text="Chapter 1 lore")
+                self.assertTrue(done.wait(timeout=5.0))
+                _wait_idle()
+
+            self.assertEqual(seen_contexts, ["Chapter 1 lore"])
+            self.assertEqual(st._last_translation_settings.get("context_text"), "Chapter 1 lore")
+
+            st.open_checkpoint(str(cp_ch2))
+            self.assertEqual(st._last_translation_settings, {})
+
+            done.clear()
+            with patch("ObyG.server.translation_service.translate_chapter", side_effect=_fake_translate):
+                st.start_translation(scope="chapter", context_text="")
+                self.assertTrue(done.wait(timeout=5.0))
+                _wait_idle()
+
+            self.assertEqual(seen_contexts, ["Chapter 1 lore", ""])
+            self.assertEqual(st._last_translation_settings.get("context_text"), "")
+
+            st._last_translation_settings["context_text"] = "temp"
+            st.exit_edit_mode()
+            self.assertEqual(st._last_translation_settings, {})
+
 
 if __name__ == "__main__":
     unittest.main()

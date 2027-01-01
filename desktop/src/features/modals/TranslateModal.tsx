@@ -1,6 +1,12 @@
-import { useState } from "react";
-import { FileText, Languages, X } from "lucide-react";
-import type { ModelOption, SourceLanguage, TargetLanguage } from "../../api/types";
+import { useEffect, useState } from "react";
+import { FileText, Languages, RefreshCw, X } from "lucide-react";
+import type {
+  AgyModelsStatus,
+  ModelOption,
+  SourceLanguage,
+  TargetLanguage,
+  TranslationProvider,
+} from "../../api/types";
 import { useI18n } from "../../lib/i18n";
 
 interface Props {
@@ -9,6 +15,12 @@ interface Props {
   defaultScope?: "chapter" | "page";
   sourceLanguage?: SourceLanguage;
   defaultTargetLanguage?: TargetLanguage;
+  defaultProvider?: TranslationProvider;
+  defaultAgyModel?: string;
+  agyStatus: AgyModelsStatus | null;
+  loadingAgyModels: boolean;
+  onEnsureAgyModels: () => Promise<void>;
+  onRefreshAgyModels: () => Promise<AgyModelsStatus>;
   honorificsMode: string;
   defaultContext: string;
   models: ModelOption[];
@@ -23,6 +35,7 @@ interface Props {
     honorifics_mode: string;
     model: string;
     thinking: string;
+    translation_provider: TranslationProvider;
   }) => Promise<unknown> | void;
 }
 
@@ -34,6 +47,12 @@ export function TranslateModal({
   defaultScope = "chapter",
   sourceLanguage = "jp",
   defaultTargetLanguage = "vi",
+  defaultProvider = "default",
+  defaultAgyModel = "gemini-helium-high",
+  agyStatus,
+  loadingAgyModels,
+  onEnsureAgyModels,
+  onRefreshAgyModels,
   honorificsMode,
   defaultContext,
   models,
@@ -45,6 +64,8 @@ export function TranslateModal({
   const { t } = useI18n();
   const [scope, setScope] = useState<"chapter" | "page">(defaultScope);
   const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>(defaultTargetLanguage);
+  const [provider, setProvider] = useState<TranslationProvider>(defaultProvider);
+  const [agyModel, setAgyModel] = useState(defaultAgyModel || "gemini-helium-high");
   const [honorifics, setHonorifics] = useState(honorificsMode || "drop");
   const [model, setModel] = useState(defaultModel);
   const [thinking, setThinking] = useState(defaultThinking);
@@ -52,6 +73,14 @@ export function TranslateModal({
   const [contextName, setContextName] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+
+  const isAgy = provider === "agy_cli";
+  const agyModels = agyStatus?.models ?? [];
+
+  useEffect(() => {
+    if (!open || !isAgy) return;
+    void onEnsureAgyModels();
+  }, [open, isAgy, onEnsureAgyModels]);
 
   if (!open) return null;
 
@@ -164,50 +193,123 @@ export function TranslateModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="min-w-0">
-              <label className="block font-medium mb-1">{t("translateModal.model")}</label>
-              <select
-                value={model}
-                onChange={(e) => {
-                  const nextModel = e.target.value;
-                  setModel(nextModel);
-                  const nextActive = models.find((m) => m.name === nextModel);
-                  const nextLevels = nextActive?.thinking_levels?.length ? nextActive.thinking_levels : THINKING_FALLBACK;
-                  if (!nextLevels.includes(thinking)) {
-                    setThinking(nextLevels[0] ?? "");
-                  }
-                }}
-                className="w-full px-2.5 py-2 rounded-lg border outline-none"
-                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-              >
-                {model && !models.some((m) => m.name === model) && (
-                  <option value={model}>{model}</option>
-                )}
-                {models.map((m) => (
-                  <option key={m.name} value={m.name}>
-                    {m.display_name || m.name}
-                  </option>
-                ))}
-              </select>
+          <div>
+            <label className="block font-medium mb-1">{t("translateModal.provider")}</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["default", "agy_cli"] as const).map((prov) => (
+                <button
+                  key={prov}
+                  type="button"
+                  onClick={() => setProvider(prov)}
+                  className="py-1.5 rounded-lg border font-medium cursor-pointer"
+                  style={{
+                    borderColor: provider === prov ? "var(--accent)" : "var(--border)",
+                    background: provider === prov ? "var(--row-selected)" : "var(--bg-input)",
+                  }}
+                >
+                  {prov === "agy_cli"
+                    ? t("setup.translateProviderAgy")
+                    : t("setup.translateProviderDefault")}
+                </button>
+              ))}
             </div>
-            <div className="min-w-0">
-              <label className="block font-medium mb-1">{t("translateModal.thinking")}</label>
-              <select
-                value={thinking}
-                disabled={activeModel ? !activeModel.supports_thinking : false}
-                onChange={(e) => setThinking(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border outline-none disabled:opacity-50"
-                style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
-              >
-                {thinkingLevels.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isAgy && agyStatus && !agyStatus.available && (
+              <div className="text-[11px] mt-1" style={{ color: "var(--warning)" }}>
+                {t("setup.agyUnavailable")}
+              </div>
+            )}
           </div>
+
+          {isAgy ? (
+            <div>
+              <label className="block font-medium mb-1">{t("translateModal.model")}</label>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={agyModel}
+                  onChange={(e) => setAgyModel(e.target.value)}
+                  className="flex-1 min-w-0 px-2.5 py-2 rounded-lg border outline-none"
+                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+                >
+                  {loadingAgyModels && agyModels.length === 0 && (
+                    <option value="" disabled>
+                      {t("setup.agyLoadingModels")}
+                    </option>
+                  )}
+                  {!agyModels.some((m) => m.name === agyModel) && (
+                    <option value={agyModel}>{agyModel}</option>
+                  )}
+                  {agyModels.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.display_name || m.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={loadingAgyModels}
+                  onClick={async () => {
+                    try {
+                      setError("");
+                      await onRefreshAgyModels();
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                  className="obyg-btn p-2 rounded-lg border cursor-pointer disabled:opacity-40 shrink-0"
+                  style={{ borderColor: "var(--border)", background: "var(--bg-input)" }}
+                  title={t("setup.agyRefreshModels")}
+                  aria-label={t("setup.agyRefreshModels")}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingAgyModels ? "animate-spin" : ""}`} />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="min-w-0">
+                <label className="block font-medium mb-1">{t("translateModal.model")}</label>
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
+                    setModel(nextModel);
+                    const nextActive = models.find((m) => m.name === nextModel);
+                    const nextLevels = nextActive?.thinking_levels?.length ? nextActive.thinking_levels : THINKING_FALLBACK;
+                    if (!nextLevels.includes(thinking)) {
+                      setThinking(nextLevels[0] ?? "");
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border outline-none"
+                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+                >
+                  {model && !models.some((m) => m.name === model) && (
+                    <option value={model}>{model}</option>
+                  )}
+                  {models.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.display_name || m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <label className="block font-medium mb-1">{t("translateModal.thinking")}</label>
+                <select
+                  value={thinking}
+                  disabled={activeModel ? !activeModel.supports_thinking : false}
+                  onChange={(e) => setThinking(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border outline-none disabled:opacity-50"
+                  style={{ background: "var(--bg-input)", borderColor: "var(--border)", color: "var(--text-main)" }}
+                >
+                  {thinkingLevels.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           {showHonorifics && (
             <div>
@@ -230,14 +332,29 @@ export function TranslateModal({
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="font-medium">{t("translateModal.context")}</label>
-              <button
-                type="button"
-                onClick={handlePickContext}
-                className="flex items-center gap-1 text-[11px] cursor-pointer"
-                style={{ color: "var(--accent)" }}
-              >
-                <FileText className="w-3 h-3" /> {contextName || t("translateModal.loadTxt")}
-              </button>
+              <div className="flex items-center gap-2">
+                {contextText.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextText("");
+                      setContextName("");
+                    }}
+                    className="flex items-center gap-0.5 text-[11px] cursor-pointer"
+                    style={{ color: "var(--danger)" }}
+                  >
+                    <X className="w-3 h-3" /> {t("translateModal.clearContext")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handlePickContext}
+                  className="flex items-center gap-1 text-[11px] cursor-pointer"
+                  style={{ color: "var(--accent)" }}
+                >
+                  <FileText className="w-3 h-3" /> {contextName || t("translateModal.loadTxt")}
+                </button>
+              </div>
             </div>
             <textarea
               rows={3}
@@ -277,8 +394,9 @@ export function TranslateModal({
                   target_language: targetLanguage,
                   context_text: contextText,
                   honorifics_mode: honorifics,
-                  model,
-                  thinking,
+                  model: isAgy ? agyModel : model,
+                  thinking: isAgy ? "" : thinking,
+                  translation_provider: provider,
                 });
                 onClose();
               } catch (e) {

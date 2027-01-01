@@ -81,6 +81,7 @@ class EditService:
                 s.doc.ensure_page_history(s.doc.current_page)
             s.saved_output_path = None
             s.saved_export_paths.clear()
+            s._last_translation_settings.clear()
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
@@ -96,6 +97,7 @@ class EditService:
             s._workspace.exit_edit()
             s.saved_output_path = None
             s.saved_export_paths.clear()
+            s._last_translation_settings.clear()
         self.persist_checkpoint()
         if export_dir is not None:
             open_folder_in_file_manager(export_dir)
@@ -324,6 +326,7 @@ class EditService:
             "exported_paths": list(item.exported_paths),
             "storage_kind": item.storage_kind,
             "backup_file": str(item.backup_file) if item.backup_file else None,
+            "folder": item.folder,
         }
 
     def list_checkpoints(self) -> list[dict[str, Any]]:
@@ -331,6 +334,38 @@ class EditService:
             self._serialize_checkpoint_summary(item)
             for item in self._state._checkpoint_store.list()
         ]
+
+    def list_checkpoint_folders(self) -> list[str]:
+        return self._state._checkpoint_store.list_folders()
+
+    def set_checkpoint_folder(self, checkpoint_path: str, folder: str) -> dict[str, Any]:
+        s = self._state
+        with s._lock:
+            updated, folders = s._checkpoint_store.set_folder(checkpoint_path, folder)
+            return {"item": self._serialize_checkpoint_summary(updated), "folders": folders}
+
+    def create_checkpoint_folder(self, name: str) -> list[str]:
+        s = self._state
+        with s._lock:
+            return s._checkpoint_store.create_folder(name)
+
+    def rename_checkpoint_folder(self, old_name: str, new_name: str) -> dict[str, Any]:
+        s = self._state
+        with s._lock:
+            folders, items = s._checkpoint_store.rename_folder(old_name, new_name)
+            return {
+                "folders": folders,
+                "items": [self._serialize_checkpoint_summary(it) for it in items],
+            }
+
+    def delete_checkpoint_folder(self, name: str) -> dict[str, Any]:
+        s = self._state
+        with s._lock:
+            folders, items = s._checkpoint_store.delete_folder(name)
+            return {
+                "folders": folders,
+                "items": [self._serialize_checkpoint_summary(it) for it in items],
+            }
 
     def rename_checkpoint(self, checkpoint_path: str, new_name: str) -> dict[str, Any]:
         s = self._state
@@ -394,6 +429,7 @@ class EditService:
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = resolved_root or work_dir
             s._pending_chapter_name = cp.chapter_name or None
+            s._last_translation_settings.clear()
             s.output_file = default_export
             s.folder_output_path = (
                 folder_export_path([str(resolved_root)], files)

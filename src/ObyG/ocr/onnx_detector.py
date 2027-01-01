@@ -567,21 +567,6 @@ def compute_webtoon_tile_slices(width: int, height: int) -> list[tuple[int, int]
     return slices
 
 
-def _has_path(adj: list[list[int]], src: int, dst: int) -> bool:
-    """Return True if there is a directed path from src to dst in adj."""
-    stack = [src]
-    seen: set[int] = set()
-    while stack:
-        u = stack.pop()
-        if u == dst:
-            return True
-        if u in seen:
-            continue
-        seen.add(u)
-        stack.extend(adj[u])
-    return False
-
-
 def sort_boxes_reading_order(
     boxes: list[DetectedBox],
     gray: np.ndarray,
@@ -607,9 +592,6 @@ def sort_boxes_reading_order(
     for p_idx in sorted(by_panel):
         group = sorted(by_panel[p_idx], key=_reading_key)
         n = len(group)
-        panel_x1 = min((b.bubble_box or b.rect)[0] for b in group)
-        panel_x2 = max((b.bubble_box or b.rect)[2] for b in group)
-        panel_w = max(1.0, panel_x2 - panel_x1)
         adj: list[list[int]] = [[] for _ in range(n)]
         in_degree = [0] * n
         for i in range(n):
@@ -619,24 +601,6 @@ def sort_boxes_reading_order(
                 if _must_read_before(group[j], group[i]):
                     adj[i].append(j)
                     in_degree[j] += 1
-        for i in range(n):
-            for j in range(n):
-                if i == j or group[i].bubble_box is None or group[j].bubble_box is not None:
-                    continue
-                if j in adj[i]:
-                    continue
-                # Prefer dialogue bubbles over adjacent floating SFX in the same vertical band.
-                ri = group[i].bubble_box or group[i].rect
-                rj = group[j].rect
-                hi = max(1.0, ri[3] - ri[1])
-                hj = max(1.0, rj[3] - rj[1])
-                v_overlap = min(ri[3], rj[3]) - max(ri[1], rj[1])
-                if v_overlap >= 0.4 * min(hi, hj) and not _must_read_before(group[i], group[j]):
-                    h_gap = max(0.0, max(ri[0] - rj[2], rj[0] - ri[2]))
-                    max_w = max(ri[2] - ri[0], rj[2] - rj[0])
-                    if h_gap <= max(0.18 * panel_w, 2.5 * max_w) and not _has_path(adj, j, i):
-                        adj[i].append(j)
-                        in_degree[j] += 1
 
         heap: list[tuple[tuple[float, float], int]] = []
         for i in range(n):

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from ObyG.workspace.config import (
     CHECKPOINT_VERSION,
@@ -21,6 +21,15 @@ from ObyG.workspace.config import (
 )
 
 MAX_CHAPTER_NAME_LENGTH = 120
+MAX_FOLDER_NAME_LENGTH = 80
+FOLDERS_REGISTRY_FILENAME = "checkpoint_folders.json"
+
+
+def normalize_folder_name(raw: Any) -> str:
+    """Normalize a 1-level saved-chapter folder name."""
+    if not isinstance(raw, str):
+        return ""
+    return re.sub(r"[\r\n]+", " ", raw).strip()[:MAX_FOLDER_NAME_LENGTH]
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,7 @@ class BatchCheckpoint:
     exported_paths: tuple[str, ...] = ()
     updated_at: str = field(default="", compare=False)
     has_translation: bool = False
+    folder: str = ""
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,7 @@ class CheckpointSummary:
     source_exists: bool = True
     storage_kind: str = "app"
     backup_file: Path | None = None
+    folder: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,6 +144,7 @@ def load_checkpoint(
         for items in clean_pages.values()
         for item in items
     )
+    folder = normalize_folder_name(meta.get("folder", ""))
     return BatchCheckpoint(
         version=CHECKPOINT_VERSION,
         pages=clean_pages,
@@ -141,6 +153,7 @@ def load_checkpoint(
         exported_paths=exported_paths,
         updated_at=updated_at,
         has_translation=has_translation,
+        folder=folder,
     )
 
 
@@ -208,6 +221,7 @@ def save_checkpoint(
     chapter_name: str | None = None,
     exported_paths: Iterable[str | Path] | None = None,
     updated_at: str | None = None,
+    folder: str | None = None,
 ) -> bool:
     """Atomically write checkpoint pages + metadata via temp file + os.replace."""
     existing_meta: dict[str, Any] = {}
@@ -216,6 +230,7 @@ def save_checkpoint(
         or not isinstance(chapter_name, str)
         or not chapter_name.strip()
         or exported_paths is None
+        or folder is None
     )
     if need_existing_meta:
         cached_meta = _get_cached_checkpoint_meta(checkpoint_file)
@@ -260,6 +275,12 @@ def save_checkpoint(
         for item in items
     )
 
+    eff_folder = (
+        normalize_folder_name(folder)
+        if folder is not None
+        else normalize_folder_name(existing_meta.get("folder", ""))
+    )
+
     payload = {
         "version": CHECKPOINT_VERSION,
         "pages": pages,
@@ -269,6 +290,7 @@ def save_checkpoint(
             "exported_paths": eff_exported,
             "updated_at": eff_updated_at,
             "has_translation": has_trans,
+            "folder": eff_folder,
         },
     }
     try:
@@ -290,6 +312,7 @@ def save_checkpoint_with_backup(
     chapter_name: str | None = None,
     exported_paths: Iterable[str | Path] | None = None,
     updated_at: str | None = None,
+    folder: str | None = None,
 ) -> bool:
     """Save primary checkpoint and, when configured, an identical-timestamp app backup."""
     eff_updated_at = (
@@ -305,6 +328,7 @@ def save_checkpoint_with_backup(
         chapter_name=chapter_name,
         exported_paths=exported_paths,
         updated_at=eff_updated_at,
+        folder=folder,
     )
     if backup_file is not None and _normalize_match_path(backup_file) != _normalize_match_path(checkpoint_file):
         save_checkpoint(
@@ -315,6 +339,7 @@ def save_checkpoint_with_backup(
             chapter_name=chapter_name,
             exported_paths=exported_paths,
             updated_at=eff_updated_at,
+            folder=folder,
         )
     return ok
 
@@ -359,6 +384,7 @@ def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
         )
     name = chapter_name or (Path(source_dir).name if source_dir else cp_file.stem)
     source_exists = bool(source_dir) and Path(source_dir).exists()
+    folder = normalize_folder_name(meta.get("folder", ""))
     return CheckpointSummary(
         checkpoint_file=cp_file,
         chapter_name=name,
@@ -368,6 +394,7 @@ def load_checkpoint_summary(checkpoint_file: Path) -> CheckpointSummary | None:
         has_translation=bool(has_translation),
         exported_paths=tuple(exported_paths),
         source_exists=source_exists,
+        folder=folder,
     )
 
 
@@ -441,6 +468,115 @@ def rename_checkpoint(
         except (OSError, ValueError):
             pass
     return summary
+
+
+def set_checkpoint_folder(
+    checkpoint_file: Path,
+    folder: str,
+    *,
+    checkpoints_dir: Path | None = None,
+    backup_file: Path | None = None,
+) -> CheckpointSummary:
+    """Update checkpoint meta.folder without altering disk folders or updated_at order."""
+    cp_file = Path(checkpoint_file)
+    resolved = cp_file.resolve()
+    if resolved.suffix.lower() != ".json":
+        raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+    if checkpoints_dir is not None:
+        cp_dir = Path(checkpoints_dir).resolve()
+        if not resolved.is_relative_to(cp_dir):
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+    if not cp_file.exists():
+        raise FileNotFoundError("Không tìm thấy checkpoint.")
+
+    try:
+        st_stat = cp_file.stat()
+        orig_times_ns: tuple[int, int] | None = (st_stat.st_atime_ns, st_stat.st_mtime_ns)
+        mtime = st_stat.st_mtime
+    except OSError:
+        orig_times_ns = None
+        mtime = 0.0
+
+    try:
+        data = json.loads(cp_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Không thể đọc checkpoint: {exc}") from exc
+
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != CHECKPOINT_VERSION
+        or not isinstance(data.get("pages"), dict)
+    ):
+        raise ValueError("Checkpoint không hợp lệ hoặc sai phiên bản.")
+
+    raw_meta = data.get("meta")
+    meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+    eff_folder = normalize_folder_name(folder)
+
+    if not str(meta.get("updated_at", "") or "").strip() and mtime > 0:
+        meta["updated_at"] = datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
+    meta["folder"] = eff_folder
+    data["meta"] = meta
+
+    write_text_atomic(cp_file, json.dumps(data, ensure_ascii=False))
+    if orig_times_ns is not None:
+        try:
+            os.utime(cp_file, ns=orig_times_ns)
+        except OSError:
+            pass
+    _cache_checkpoint_meta(cp_file, meta)
+    summary = load_checkpoint_summary(cp_file)
+    if summary is None:
+        raise ValueError("Checkpoint rỗng hoặc không hợp lệ.")
+    if (
+        backup_file is not None
+        and Path(backup_file).exists()
+        and _normalize_match_path(backup_file) != _normalize_match_path(cp_file)
+    ):
+        try:
+            set_checkpoint_folder(Path(backup_file), eff_folder)
+        except (OSError, ValueError):
+            pass
+    return summary
+
+
+_folders_lock = threading.Lock()
+
+
+def _dedupe_sort_folders(folders: Iterable[str]) -> list[str]:
+    by_lower: dict[str, str] = {}
+    for raw in folders:
+        clean = normalize_folder_name(raw)
+        if not clean:
+            continue
+        key = clean.lower()
+        if key not in by_lower:
+            by_lower[key] = clean
+    return sorted(by_lower.values(), key=lambda s: [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", s)])
+
+
+def load_checkpoint_folders(folders_file: Path) -> list[str]:
+    """Load persisted virtual folder names for Saved Chapters."""
+    reg = Path(folders_file)
+    with _folders_lock:
+        if not reg.exists():
+            return []
+        try:
+            raw = json.loads(reg.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    return _dedupe_sort_folders(raw)
+
+
+def save_checkpoint_folders(folders_file: Path, folders: Iterable[str]) -> list[str]:
+    """Atomically persist deduplicated, naturally sorted virtual folder names."""
+    reg = Path(folders_file)
+    cleaned = _dedupe_sort_folders(folders)
+    with _folders_lock:
+        write_text_atomic(reg, json.dumps(cleaned, ensure_ascii=False, indent=2))
+    return cleaned
 
 
 _registry_lock = threading.Lock()
@@ -607,6 +743,7 @@ def list_saved_checkpoints(
                     source_exists=primary_item.source_exists,
                     storage_kind="ocr_folder_with_backup",
                     backup_file=secondary_file,
+                    folder=primary_item.folder,
                 )
                 sort_k = _file_sort_key(chosen.checkpoint_file, chosen.updated_at)
                 entries.append((sort_k[0], sort_k[1], chosen))
@@ -622,6 +759,7 @@ def list_saved_checkpoints(
                     source_exists=ext_summary.source_exists,
                     storage_kind="ocr_folder",
                     backup_file=None,
+                    folder=ext_summary.folder,
                 )
                 sort_k = _file_sort_key(chosen.checkpoint_file, chosen.updated_at)
                 entries.append((sort_k[0], sort_k[1], chosen))
@@ -753,6 +891,7 @@ class CheckpointStore:
             if external_registry_file is not None
             else self._checkpoints_dir.parent / "external_checkpoints.json"
         )
+        self._folders_file = self._checkpoints_dir.parent / FOLDERS_REGISTRY_FILENAME
         self._meta_cache: dict[Path, tuple[int, int, CheckpointSummary | None]] = {}
         self._meta_lock = threading.Lock()
 
@@ -1079,3 +1218,86 @@ class CheckpointStore:
         with self._meta_lock:
             self._meta_cache.clear()
         return removed
+
+    def list_folders(self, summaries: Sequence[CheckpointSummary] | None = None) -> list[str]:
+        """Return union of persisted empty/custom folders and folders referenced by saved checkpoints."""
+        persisted = load_checkpoint_folders(self._folders_file)
+        items = summaries if summaries is not None else self.list()
+        used = [s.folder for s in items if s.folder]
+        return _dedupe_sort_folders([*persisted, *used])
+
+    def create_folder(self, name: str) -> list[str]:
+        """Create a new empty virtual folder (case-insensitive unique)."""
+        clean = normalize_folder_name(name)
+        if not clean:
+            raise ValueError("Tên thư mục không được để trống.")
+        existing = self.list_folders()
+        if any(f.lower() == clean.lower() for f in existing):
+            raise ValueError("Thư mục đã tồn tại.")
+        save_checkpoint_folders(self._folders_file, [*existing, clean])
+        return self.list_folders()
+
+    def rename_folder(self, old_name: str, new_name: str) -> tuple[list[str], list[CheckpointSummary]]:
+        """Rename a virtual folder and batch-update every member checkpoint and its backup."""
+        old_clean = normalize_folder_name(old_name)
+        new_clean = normalize_folder_name(new_name)
+        if not old_clean or not new_clean:
+            raise ValueError("Tên thư mục không được để trống.")
+        summaries = self.list()
+        existing = self.list_folders(summaries)
+        if old_clean not in existing:
+            raise ValueError("Không tìm thấy thư mục cần đổi tên.")
+        if new_clean.lower() != old_clean.lower() and any(f.lower() == new_clean.lower() for f in existing):
+            raise ValueError("Thư mục mới đã tồn tại.")
+
+        updated_folders = [new_clean if f == old_clean else f for f in existing]
+        save_checkpoint_folders(self._folders_file, updated_folders)
+        for item in summaries:
+            if item.folder == old_clean:
+                set_checkpoint_folder(item.checkpoint_file, new_clean, backup_file=item.backup_file)
+                self._invalidate_cache(item.checkpoint_file)
+                if item.backup_file is not None:
+                    self._invalidate_cache(item.backup_file)
+        refreshed = self.list()
+        return self.list_folders(refreshed), refreshed
+
+    def delete_folder(self, name: str) -> tuple[list[str], list[CheckpointSummary]]:
+        """Delete a virtual folder and move member chapters back to Uncategorized without deleting them."""
+        clean = normalize_folder_name(name)
+        if not clean:
+            raise ValueError("Tên thư mục không được để trống.")
+        summaries = self.list()
+        persisted = load_checkpoint_folders(self._folders_file)
+        remaining = [f for f in persisted if f != clean]
+        save_checkpoint_folders(self._folders_file, remaining)
+        for item in summaries:
+            if item.folder == clean:
+                set_checkpoint_folder(item.checkpoint_file, "", backup_file=item.backup_file)
+                self._invalidate_cache(item.checkpoint_file)
+                if item.backup_file is not None:
+                    self._invalidate_cache(item.backup_file)
+        refreshed = self.list()
+        return self.list_folders(refreshed), refreshed
+
+    def set_folder(self, checkpoint_path: Path | str, folder: str) -> tuple[CheckpointSummary, list[str]]:
+        """Assign or clear a saved checkpoint's virtual folder (syncing any paired backup)."""
+        cp_file = Path(checkpoint_path).resolve()
+        is_in_app = self._is_in_app_dir(cp_file)
+        summaries = self.list()
+        matched = next(
+            (it for it in summaries if it.checkpoint_file.resolve() == cp_file),
+            None,
+        )
+        if not is_in_app and matched is None:
+            raise ValueError("Đường dẫn checkpoint không hợp lệ.")
+        backup_file = matched.backup_file if matched is not None else None
+        clean_folder = normalize_folder_name(folder)
+        updated = set_checkpoint_folder(cp_file, clean_folder, backup_file=backup_file)
+        self._invalidate_cache(cp_file)
+        if backup_file is not None:
+            self._invalidate_cache(backup_file)
+        if clean_folder:
+            persisted = load_checkpoint_folders(self._folders_file)
+            if not any(f.lower() == clean_folder.lower() for f in persisted):
+                save_checkpoint_folders(self._folders_file, [*persisted, clean_folder])
+        return updated, self.list_folders()

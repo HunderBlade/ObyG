@@ -28,6 +28,11 @@ API_PROVIDER_AI_STUDIO = "Google AI Studio"
 API_PROVIDER_VERTEX_EXPRESS = "Vertex AI Express"
 API_MODE_OPTIONS = (API_PROVIDER_AI_STUDIO, API_PROVIDER_VERTEX_EXPRESS)
 DEFAULT_API_MODE = API_PROVIDER_AI_STUDIO
+TRANSLATION_PROVIDER_DEFAULT = "default"
+TRANSLATION_PROVIDER_AGY_CLI = "agy_cli"
+TRANSLATION_PROVIDERS = (TRANSLATION_PROVIDER_DEFAULT, TRANSLATION_PROVIDER_AGY_CLI)
+DEFAULT_TRANSLATION_PROVIDER = TRANSLATION_PROVIDER_DEFAULT
+DEFAULT_AGY_TRANSLATION_MODEL = "gemini-helium-high"
 PROMPT_MODE_MANGA_JP_EN = "manga_jp_en"
 PROMPT_MODE_MANGA_JP_SFX = "manga_jp_sfx"
 PROMPT_MODE_MANGA_VI = "manga_vi"
@@ -222,7 +227,9 @@ class AppConfig:
     thinking_level: str = DEFAULT_THINKING
     num_threads: int = DEFAULT_THREADS
     model: str = DEFAULT_MODEL
+    translation_provider: str = DEFAULT_TRANSLATION_PROVIDER
     translation_model: str = ""
+    agy_translation_model: str = DEFAULT_AGY_TRANSLATION_MODEL
     translation_thinking_level: str = ""
     api_mode: str = DEFAULT_API_MODE
     prompt_mode: str = DEFAULT_PROMPT_MODE
@@ -308,6 +315,14 @@ def normalize_api_mode(value: Any) -> str:
         if candidate in ("vertex ai express", "vertex_express", "vertex", "vertexai"):
             return API_PROVIDER_VERTEX_EXPRESS
     return DEFAULT_API_MODE
+
+
+def normalize_translation_provider(value: Any) -> str:
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in (TRANSLATION_PROVIDER_AGY_CLI, "agy", "antigravity", "antigravity cli"):
+            return TRANSLATION_PROVIDER_AGY_CLI
+    return DEFAULT_TRANSLATION_PROVIDER
 
 
 def normalize_prompt_mode(value: Any) -> str:
@@ -811,7 +826,14 @@ def load_config(
     num_threads = normalize_num_threads(data.get("num_threads"))
     raw_model = data.get("model", "")
     model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else DEFAULT_MODEL
+    translation_provider = normalize_translation_provider(data.get("translation_provider"))
     translation_model = normalize_optional_model(data.get("translation_model"))
+    raw_agy_model = data.get("agy_translation_model", "")
+    agy_translation_model = (
+        raw_agy_model.strip()
+        if isinstance(raw_agy_model, str) and raw_agy_model.strip()
+        else DEFAULT_AGY_TRANSLATION_MODEL
+    )
     translation_thinking_level = normalize_optional_thinking_level(data.get("translation_thinking_level"))
     api_mode = normalize_api_mode(data.get("api_mode"))
     prompt_mode = normalize_prompt_mode(data.get("prompt_mode"))
@@ -846,7 +868,9 @@ def load_config(
         thinking_level=thinking_level,
         num_threads=num_threads,
         model=model,
+        translation_provider=translation_provider,
         translation_model=translation_model,
+        agy_translation_model=agy_translation_model,
         translation_thinking_level=translation_thinking_level,
         api_mode=api_mode,
         prompt_mode=prompt_mode,
@@ -912,7 +936,11 @@ def _keep_text(value: Any, current: str) -> str:
 _PATCH_COERCERS: dict[str, Callable[[Any, "AppConfig"], Any]] = {
     "model": lambda v, c: (str(v).strip() or c.model) if v is not None else c.model,
     "thinking_level": lambda v, c: normalize_thinking_level(v) if isinstance(v, str) and v.strip() else c.thinking_level,
+    "translation_provider": lambda v, c: normalize_translation_provider(v),
     "translation_model": lambda v, c: normalize_optional_model(v),
+    "agy_translation_model": lambda v, c: (
+        (str(v).strip() or DEFAULT_AGY_TRANSLATION_MODEL) if v is not None else c.agy_translation_model
+    ),
     "translation_thinking_level": lambda v, c: normalize_optional_thinking_level(v),
     "num_threads": lambda v, c: normalize_num_threads(v),
     "api_mode": lambda v, c: normalize_api_mode(v),
@@ -1060,7 +1088,13 @@ def save_config(
         "include_sfx": eff_include_sfx,
         "model": clean_model,
         "thinking_level": normalize_thinking_level(config.thinking_level),
+        "translation_provider": normalize_translation_provider(config.translation_provider),
         "translation_model": normalize_optional_model(config.translation_model),
+        "agy_translation_model": (
+            config.agy_translation_model.strip()
+            if isinstance(config.agy_translation_model, str) and config.agy_translation_model.strip()
+            else DEFAULT_AGY_TRANSLATION_MODEL
+        ),
         "translation_thinking_level": normalize_optional_thinking_level(config.translation_thinking_level),
         "num_threads": normalize_num_threads(config.num_threads),
         "export_furigana": bool(config.export_furigana),

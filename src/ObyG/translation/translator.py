@@ -9,11 +9,19 @@ import threading
 import time
 from typing import Any, Callable, Sequence
 
+from ObyG.infra.agy_cli import (
+    AGY_MAX_PROMPT_CHARS,
+    AgyCliCancelledError,
+    AgyCliError,
+    DEFAULT_AGY_MODEL,
+    run_agy_prompt,
+)
 from ObyG.infra.api_errors import ApiErrorKind, PER_KEY_FATAL_KINDS, RATE_LIMIT_KINDS, classify_api_error
 from ObyG.workspace.config import (
     DEFAULT_HONORIFICS_MODE,
     DEFAULT_RATE_PAUSE_SEC,
     DEFAULT_TARGET_LANGUAGE,
+    DEFAULT_TRANSLATION_PROVIDER,
     HONORIFICS_KEEP,
     SOURCE_LANG_AUTO,
     SOURCE_LANG_EN,
@@ -22,9 +30,11 @@ from ObyG.workspace.config import (
     SOURCE_LANG_VI,
     SOURCE_LANG_ZH,
     TARGET_LANG_EN,
+    TRANSLATION_PROVIDER_AGY_CLI,
     normalize_honorifics_mode,
     normalize_source_language,
     normalize_target_language,
+    normalize_translation_provider,
 )
 from ObyG.infra.error_log import log_api_error
 from ObyG.infra.gemini_client import (
@@ -88,7 +98,7 @@ def _build_en_translation_system_prompt(
         "   - NEVER merge 2 lines into 1, NEVER split 1 line into 2, NEVER omit or add lines.\n"
         f"{ruby_clause}"
         "5. Keep short exclamations, ellipses `...`, or cries concise and natural for speech bubbles.\n"
-        "6. END PUNCTUATION: Normal dialogue or narration sentences MUST end with a period `.` if they do not already end with punctuation. Preserve existing `?`, `!`, `...`, `…` (or `?!`, `!?`). Do NOT add trailing periods to `[SFX] ...` lines, standalone proper nouns, signs, or short titles.\n"
+        "6. END PUNCTUATION & LINKED LINES: Use standard English punctuation (`.`, `,`, `?`, `!`, `...`, `?!`, `!?`, `:`, `;`, quotes). NEVER add or keep trailing or mid-sentence `~`, `~~`, `〜`, `--`, `—`, or `——` (keep single hyphens `-` in compound words or honorifics like `Tanaka-san`): drop voice-elongation `~`/`~~`/`〜` and use fitting standard punctuation, and replace cut-off `--`/`—` with `...`. Every complete dialogue or narration sentence MUST end with a period `.` if it does not already end with `?`, `!`, `...`, `…`, `?!`, or `!?`. IMPORTANT EXCEPTION: when consecutive lines form a single linked/continuing sentence, do NOT add a trailing period `.` to the non-final continuing line (leave it open or use `,` / `...` if grammatically appropriate); place the closing punctuation only on the final line of that sentence. Do NOT add trailing periods to `[SFX] ...` lines, standalone proper nouns, signs, or short titles.\n"
         "7. If an input line starts with `[SFX] `, translate it into a natural English sound effect and KEEP the `[SFX] ` prefix at the start. Do not add `[SFX] ` to lines without it.\n"
         '8. Return ONLY valid JSON matching `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` with no extra prose.'
     ]
@@ -163,7 +173,7 @@ def build_translation_system_prompt(
         "   - Tuyệt đối KHÔNG gộp 2 dòng thành 1, KHÔNG tách 1 dòng thành 2, KHÔNG bỏ sót hoặc thêm dòng mới.\n"
         f"{ruby_clause}"
         "5. Với câu cảm thán ngắn, dấu ba chấm `……`, hoặc tiếng kêu, hãy dịch tự nhiên, gọn gàng phù hợp bong bóng thoại truyện tranh.\n"
-        "6. DẤU CUỐI CÂU: Mọi câu lời thoại hoặc tường thuật kết thúc câu bình thường PHẢI kết thúc bằng dấu chấm `.` nếu chưa có dấu kết câu. Giữ nguyên các câu đã kết thúc bằng `?`, `!`, `...`, `…` (hoặc `?!`, `!?`). KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...` hoặc tên riêng, biển hiệu, tiêu đề ngắn.\n"
+        "6. DẤU CÂU TIẾNG VIỆT & LIÊN KẾT CÂU: Chỉ sử dụng các dấu câu chuẩn của văn bản tiếng Việt (`.`, `,`, `?`, `!`, `...`, `?!`, `!?`, `:`, `;`, ngoặc kép). Tuyệt đối KHÔNG thêm hay giữ lại các ký hiệu `~`, `~~`, `〜`, `--`, `—`, `——` ở cuối câu hay giữa câu (vẫn giữ gạch nối đơn `-` cho từ ghép hoặc hậu tố tên như `Tanaka-san`): bỏ dấu kéo dài giọng `~`/`~~`/`〜` và đặt dấu câu tiếng Việt phù hợp sắc thái; đổi dấu ngắt lời `--`/`—` thành `...`. Mọi câu lời thoại hoặc tường thuật đã kết thúc trọn vẹn PHẢI có dấu chấm `.` ở cuối nếu chưa có `?`, `!`, `...`, `…`, `?!`, `!?`. NGOẠI LỆ QUAN TRỌNG: khi 2 hay nhiều dòng thoại liên tiếp liên kết thành cùng một câu (dòng trước chưa hết câu, nối tiếp sang dòng sau), KHÔNG thêm dấu chấm `.` ở cuối dòng đang nối (để trống cuối dòng, hoặc dùng `,` / `...` nếu đúng ngữ pháp tiếng Việt), chỉ đặt dấu kết câu ở dòng cuối cùng của câu đó. KHÔNG tự thêm dấu chấm vào cuối dòng `[SFX] ...`, tên riêng đứng một mình, biển hiệu hoặc tiêu đề ngắn.\n"
         "7. Nếu dòng đầu vào bắt đầu bằng tiền tố `[SFX] ` (âm thanh/từ tượng thanh), hãy dịch sang từ tượng thanh tiếng Việt tự nhiên và BẮT BUỘC giữ nguyên tiền tố `[SFX] ` ở đầu dòng. Không tự thêm `[SFX] ` cho các dòng không có tiền tố này.\n"
         '8. Trả về ĐÚNG định dạng JSON theo schema `{"pages": [{"page_index": <int>, "lines": [<str>, ...]}]}` và không thêm giải thích ngoài JSON.'
     )
@@ -323,6 +333,32 @@ def parse_translation_response(raw_text: str) -> dict[int, list[str]]:
 
 
 _SFX_LEADING_RE = re.compile(r"^\s*\[\s*sfx\s*\]", re.IGNORECASE)
+_LEADING_DASH_RUN_RE = re.compile(r"^\s*(?:--+|—+|―+)\s*")
+_DASH_BEFORE_PUNCT_RE = re.compile(r"\s*(?:--+|—+|―+)\s*([?!.,;:])")
+_TRAILING_DASH_RUN_RE = re.compile(r"\s*(?:--+|—+|―+)\s*$")
+_MID_DASH_RUN_RE = re.compile(r"\s*(?:--+|—+|―+)\s*")
+_LONG_ELLIPSIS_RE = re.compile(r"\.{4,}")
+_MIXED_ELLIPSIS_RE = re.compile(r"…+\.+|\.+…+")
+_TRAILING_TILDE_RE = re.compile(r"\s*[~〜～]+\s*$")
+_TILDE_BEFORE_PUNCT_RE = re.compile(r"\s*[~〜～]+\s*([?!.,;:])")
+_TILDE_RE = re.compile(r"[~〜～]+")
+_MULTI_SPACE_RE = re.compile(r" {2,}")
+
+
+def _sanitize_translation_punctuation(text: str) -> str:
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = _LEADING_DASH_RUN_RE.sub("...", s)
+    s = _DASH_BEFORE_PUNCT_RE.sub(r"...\1", s)
+    s = _TRAILING_DASH_RUN_RE.sub("...", s)
+    s = _MID_DASH_RUN_RE.sub("... ", s)
+    s = _LONG_ELLIPSIS_RE.sub("...", s)
+    s = _MIXED_ELLIPSIS_RE.sub("...", s)
+    s = _TRAILING_TILDE_RE.sub("", s)
+    s = _TILDE_BEFORE_PUNCT_RE.sub(r"\1", s)
+    s = _TILDE_RE.sub("", s)
+    return _MULTI_SPACE_RE.sub(" ", s).strip()
 
 
 def _preserve_sfx_prefixes(
@@ -333,7 +369,7 @@ def _preserve_sfx_prefixes(
     result: list[str] = []
     for item, line in zip(jp_items, vi_lines):
         src_text = str(item.get("text", ""))
-        cleaned = dedupe_sfx_prefix(line)
+        cleaned = _sanitize_translation_punctuation(dedupe_sfx_prefix(line))
         if cleaned and _SFX_LEADING_RE.match(src_text):
             result.append(format_sfx_text(cleaned))
         else:
@@ -385,18 +421,35 @@ def _build_chunk_prompt_payload(
     return "\n\n".join(parts)
 
 
-def _summarize_full_chapter_context(
-    client: Any,
-    model: str,
-    thinking_level: str,
-    supports_thinking: bool,
+_TRANSLATION_BATCH_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "pages": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "page_index": {"type": "integer"},
+                    "lines": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["page_index", "lines"],
+            },
+        },
+    },
+    "required": ["pages"],
+}
+
+
+def _build_global_brief_inputs(
     ocr_results: dict[int, list[dict[str, Any]]],
     all_pages: list[int],
     custom_context: str = "",
     source_language: str = SOURCE_LANG_JP,
     target_language: str = DEFAULT_TARGET_LANGUAGE,
-) -> str:
-    """Read all pages in the file once and produce a concise global context brief."""
+) -> tuple[str, str]:
     lang = normalize_source_language(source_language)
     target = normalize_target_language(target_language)
     if target == TARGET_LANG_EN:
@@ -422,6 +475,28 @@ def _summarize_full_chapter_context(
     if custom_context.strip():
         prompt_parts.append("CONTEXT DO NGƯỜI DÙNG CUNG CẤP:\n" + custom_context.strip())
     prompt_parts.append("TOÀN BỘ NỘI DUNG FILE:\n" + json.dumps({"pages": pages_dump}, ensure_ascii=False))
+    return summary_prompt, "\n\n".join(prompt_parts)
+
+
+def _summarize_full_chapter_context(
+    client: Any,
+    model: str,
+    thinking_level: str,
+    supports_thinking: bool,
+    ocr_results: dict[int, list[dict[str, Any]]],
+    all_pages: list[int],
+    custom_context: str = "",
+    source_language: str = SOURCE_LANG_JP,
+    target_language: str = DEFAULT_TARGET_LANGUAGE,
+) -> str:
+    """Read all pages in the file once and produce a concise global context brief."""
+    summary_prompt, contents = _build_global_brief_inputs(
+        ocr_results=ocr_results,
+        all_pages=all_pages,
+        custom_context=custom_context,
+        source_language=source_language,
+        target_language=target_language,
+    )
     from google.genai import types
     from ObyG.ocr.prompts import SAFETY_SETTINGS
 
@@ -434,10 +509,207 @@ def _summarize_full_chapter_context(
         config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
     response = client.models.generate_content(
         model=model,
-        contents="\n\n".join(prompt_parts),
+        contents=contents,
         config=types.GenerateContentConfig(**config_kwargs),
     )
     return (getattr(response, "text", None) or "").strip()
+
+
+def _translate_chapter_via_agy_cli(
+    *,
+    model: str,
+    ocr_results: dict[int, list[dict[str, Any]]],
+    chunks: list[list[int]],
+    cancel_event: threading.Event | None,
+    on_chunk_progress: Callable[[int, int], None] | None,
+    honorifics_mode: str,
+    custom_context: str,
+    enable_global_brief: bool,
+    on_status: Callable[[str], None] | None,
+    on_log: Callable[[str], None] | None,
+    source_language: str,
+    target_language: str,
+    initial_context_tail: Sequence[tuple[str, str]] | None,
+    ui_language: str,
+) -> TranslationResult:
+    eff_model = (model or "").strip() or DEFAULT_AGY_MODEL
+    translations: dict[int, list[str]] = {}
+    completed_pages: set[int] = set()
+    failed_pages: set[int] = set()
+    mismatched_pages: dict[int, tuple[int, int]] = {}
+    context_tail: list[tuple[str, str]] = (
+        list(initial_context_tail)[-TRANSLATION_CONTEXT_TAIL_LINES:]
+        if initial_context_tail
+        else []
+    )
+    total_chunks = len(chunks)
+    global_brief = ""
+
+    def _split_batches(pages: list[int], system_instruction: str, ctx_tail: list[tuple[str, str]]) -> list[list[int]]:
+        payload = _build_chunk_prompt_payload(ocr_results, pages, ctx_tail)
+        if len(system_instruction) + len(payload) + 4 <= AGY_MAX_PROMPT_CHARS or len(pages) <= 1:
+            return [pages]
+        mid = len(pages) // 2
+        return (
+            _split_batches(pages[:mid], system_instruction, ctx_tail)
+            + _split_batches(pages[mid:], system_instruction, ctx_tail)
+        )
+
+    if enable_global_brief and total_chunks > 1:
+        if cancel_event is not None and cancel_event.is_set():
+            for remaining in chunks:
+                failed_pages.update(remaining)
+            return TranslationResult(
+                translations=translations,
+                completed_pages=completed_pages,
+                failed_pages=failed_pages,
+                mismatched_pages=mismatched_pages,
+                cancelled=True,
+            )
+        if on_status is not None:
+            on_status(
+                "Reading full chapter to build context..."
+                if ui_language == "en"
+                else "Đang đọc toàn bộ file để tổng hợp ngữ cảnh..."
+            )
+        all_non_empty = [p for ch in chunks for p in ch]
+        summary_prompt, brief_body = _build_global_brief_inputs(
+            ocr_results=ocr_results,
+            all_pages=all_non_empty,
+            custom_context=custom_context,
+            source_language=source_language,
+            target_language=target_language,
+        )
+        max_body = max(1000, AGY_MAX_PROMPT_CHARS - len(summary_prompt) - 4)
+        if len(brief_body) > max_body:
+            brief_body = brief_body[:max_body]
+        try:
+            brief_res = run_agy_prompt(
+                prompt=f"{summary_prompt}\n\n{brief_body}",
+                model=eff_model,
+                json_schema=None,
+                cancel_event=cancel_event,
+                on_log=on_log,
+            )
+            global_brief = str(brief_res.get("response") or "").strip()
+        except AgyCliCancelledError:
+            for remaining in chunks:
+                failed_pages.update(remaining)
+            return TranslationResult(
+                translations=translations,
+                completed_pages=completed_pages,
+                failed_pages=failed_pages,
+                mismatched_pages=mismatched_pages,
+                cancelled=True,
+            )
+        except AgyCliError:
+            global_brief = ""
+
+    system_instruction = build_translation_system_prompt(
+        honorifics_mode=honorifics_mode,
+        custom_context=custom_context,
+        global_brief=global_brief,
+        source_language=source_language,
+        target_language=target_language,
+    )
+
+    for chunk_idx, chunk_pages in enumerate(chunks):
+        if cancel_event is not None and cancel_event.is_set():
+            for remaining in chunks[chunk_idx:]:
+                failed_pages.update(remaining)
+            return TranslationResult(
+                translations=translations,
+                completed_pages=completed_pages,
+                failed_pages=failed_pages,
+                mismatched_pages=mismatched_pages,
+                cancelled=True,
+            )
+        if on_chunk_progress is not None:
+            on_chunk_progress(chunk_idx + 1, total_chunks)
+
+        sub_batches = _split_batches(chunk_pages, system_instruction, context_tail)
+        for batch_offset, batch_pages in enumerate(sub_batches):
+            if cancel_event is not None and cancel_event.is_set():
+                for pending in sub_batches[batch_offset:]:
+                    failed_pages.update(pending)
+                for remaining in chunks[chunk_idx + 1 :]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
+            payload_text = _build_chunk_prompt_payload(ocr_results, batch_pages, context_tail)
+            full_prompt = f"{system_instruction}\n\n{payload_text}"
+            try:
+                agy_res = run_agy_prompt(
+                    prompt=full_prompt,
+                    model=eff_model,
+                    json_schema=_TRANSLATION_BATCH_JSON_SCHEMA,
+                    cancel_event=cancel_event,
+                    on_log=on_log,
+                )
+                structured = agy_res.get("structured_output")
+                raw_text = (
+                    json.dumps(structured, ensure_ascii=False)
+                    if isinstance(structured, (dict, list))
+                    else str(agy_res.get("response") or "")
+                )
+                parsed_pages = parse_translation_response(raw_text)
+            except AgyCliCancelledError:
+                for pending in sub_batches[batch_offset:]:
+                    failed_pages.update(pending)
+                for remaining in chunks[chunk_idx + 1 :]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=True,
+                )
+            except Exception as exc:
+                for pending in sub_batches[batch_offset:]:
+                    failed_pages.update(pending)
+                for remaining in chunks[chunk_idx + 1 :]:
+                    failed_pages.update(remaining)
+                return TranslationResult(
+                    translations=translations,
+                    completed_pages=completed_pages,
+                    failed_pages=failed_pages,
+                    mismatched_pages=mismatched_pages,
+                    cancelled=bool(cancel_event is not None and cancel_event.is_set()),
+                    error_message=str(exc) or "Antigravity CLI translation error",
+                )
+
+            new_tail_pairs: list[tuple[str, str]] = []
+            for p in batch_pages:
+                jp_items = ocr_results.get(p, [])
+                if p not in parsed_pages:
+                    failed_pages.add(p)
+                    continue
+                raw_vi_lines = parsed_pages[p]
+                aligned, exact = reconcile_page_translations(jp_items, raw_vi_lines)
+                translations[p] = aligned
+                completed_pages.add(p)
+                if not exact:
+                    mismatched_pages[p] = (len(jp_items), len(raw_vi_lines))
+                for jp_item, vi_line in zip(jp_items, aligned):
+                    jp_txt = str(jp_item.get("text", "")).strip()
+                    if jp_txt and vi_line.strip():
+                        new_tail_pairs.append((jp_txt, vi_line.strip()))
+
+            if new_tail_pairs:
+                context_tail = (context_tail + new_tail_pairs)[-TRANSLATION_CONTEXT_TAIL_LINES:]
+
+    return TranslationResult(
+        translations=translations,
+        completed_pages=completed_pages,
+        failed_pages=failed_pages,
+        mismatched_pages=mismatched_pages,
+    )
 
 
 def translate_chapter(
@@ -463,11 +735,30 @@ def translate_chapter(
     target_language: str = DEFAULT_TARGET_LANGUAGE,
     initial_context_tail: Sequence[tuple[str, str]] | None = None,
     ui_language: str = "vi",
+    translation_provider: str = DEFAULT_TRANSLATION_PROVIDER,
 ) -> TranslationResult:
     """Translate target pages sequentially in <=40-page chunks with rolling context and cancel support."""
     chunks = build_translation_chunks(ocr_results, target_pages=target_pages)
     if not chunks:
         return TranslationResult()
+
+    if normalize_translation_provider(translation_provider) == TRANSLATION_PROVIDER_AGY_CLI:
+        return _translate_chapter_via_agy_cli(
+            model=model,
+            ocr_results=ocr_results,
+            chunks=chunks,
+            cancel_event=cancel_event,
+            on_chunk_progress=on_chunk_progress,
+            honorifics_mode=honorifics_mode,
+            custom_context=custom_context,
+            enable_global_brief=enable_global_brief,
+            on_status=on_status,
+            on_log=on_log,
+            source_language=source_language,
+            target_language=target_language,
+            initial_context_tail=initial_context_tail,
+            ui_language=ui_language,
+        )
 
     translations: dict[int, list[str]] = {}
     completed_pages: set[int] = set()
