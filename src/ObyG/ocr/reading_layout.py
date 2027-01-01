@@ -6,6 +6,8 @@ from typing import Any
 
 GUTTER_CLEAN = 0.96           # share of a row/column that must be pure white (or black) to be a gutter
 FRAME_SHARE = 0.5             # share of the line next to a gutter that a panel edge covers
+BLACK_GUTTER_BOTH_SIDES = 0.25
+BLACK_GUTTER_CONTENT_SHARE = 0.25
 
 
 def _gutter_runs(
@@ -19,19 +21,28 @@ def _gutter_runs(
     with two_sided=False, at least one side has >= FRAME_SHARE opposite tone; with two_sided=True,
     both sides must reach FRAME_SHARE so dark interior shadows are not misclassified as gutters."""
     runs, start = [], None
+    edge_win = 6 if two_sided else 4
     for i, value in enumerate(clean.tolist() + [False]):
         if value and start is None:
             start = i
         elif not value and start is not None:
             if start > 0 and i < len(clean) and i - start >= min_len:
-                left = range(max(0, start - 4), start)
-                right = range(i, min(len(clean), i + 4))
+                left = range(max(0, start - edge_win), start)
+                right = range(i, min(len(clean), i + edge_win))
                 if two_sided:
+                    l_edge = max((float(other[k]) for k in left), default=0.0)
+                    r_edge = max((float(other[k]) for k in right), default=0.0)
+                    l_side = float(other[:start].max()) if start > 0 else 0.0
+                    r_side = float(other[i:].max()) if i < len(clean) else 0.0
+                    has_edge = max(l_edge, r_edge) >= FRAME_SHARE or (
+                        l_edge >= BLACK_GUTTER_BOTH_SIDES and r_edge >= BLACK_GUTTER_BOTH_SIDES
+                    )
                     ok = (
                         bool(left)
                         and bool(right)
-                        and max(float(other[k]) for k in left) >= FRAME_SHARE
-                        and max(float(other[k]) for k in right) >= FRAME_SHARE
+                        and has_edge
+                        and l_side >= BLACK_GUTTER_CONTENT_SHARE
+                        and r_side >= BLACK_GUTTER_CONTENT_SHARE
                     )
                 else:
                     outside = list(left) + list(right)

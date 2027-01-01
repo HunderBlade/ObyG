@@ -6,6 +6,7 @@ export type BilingualExportMode = "separate" | "interleaved" | "all";
 export type SourceLanguage = "jp" | "en" | "zh" | "ko" | "vi" | "auto";
 export type ReadingDirection = "rtl" | "ltr";
 export type CheckpointStorageMode = "app" | "ocr_folder";
+export type TranslationProvider = "default" | "agy_cli";
 
 export type WorkspacePhase = "empty" | "ready" | "editing";
 export type JobKind =
@@ -63,7 +64,9 @@ export interface AppConfig {
   api_mode: string;
   model: string;
   thinking_level: string;
+  translation_provider?: TranslationProvider;
   translation_model?: string;
+  agy_translation_model?: string;
   translation_thinking_level?: string;
   num_threads: number;
   prompt_mode: string;
@@ -100,6 +103,13 @@ export interface ModelOption {
   supports_thinking: boolean;
   thinking_levels: string[];
   is_preview: boolean;
+}
+
+export interface AgyModelsStatus {
+  available: boolean;
+  executable: string;
+  models: ModelOption[];
+  error: string;
 }
 
 export interface ImageFileEntry {

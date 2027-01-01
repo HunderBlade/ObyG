@@ -88,6 +88,24 @@ export function resolveAutoFocusTarget(params: {
   return { field, target };
 }
 
+function isEditableElement(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const tag = (node as { tagName?: unknown }).tagName;
+  if (typeof tag === "string") {
+    const upper = tag.toUpperCase();
+    return upper === "TEXTAREA" || upper === "INPUT" || upper === "SELECT";
+  }
+  return false;
+}
+
+export function shouldIgnoreWindowRowShortcut(
+  event: { defaultPrevented: boolean; target: EventTarget | null },
+  activeElement: Element | null,
+): boolean {
+  if (event.defaultPrevented) return true;
+  return isEditableElement(event.target) || isEditableElement(activeElement);
+}
+
 const DRAG_THRESHOLD_PX = 4;
 const AUTO_SCROLL_EDGE_PX = 44;
 const AUTO_SCROLL_MAX_STEP = 10;
@@ -306,7 +324,11 @@ export function EditPanel({
   const handleDeleteRow = () => {
     if (!activeSelection.length) return;
     const count = activeSelection.length;
-    void commitMultiRows(deleteRows(items, activeSelection)).then((ok) => {
+    const edit = deleteRows(items, activeSelection);
+    if (edit && edit.primaryIndex >= 0) {
+      pendingFocusRef.current = { row: edit.primaryIndex, field: focusField };
+    }
+    void commitMultiRows(edit).then((ok) => {
       if (ok) {
         showToast(t("edit.toast.deleted", { count }), true);
       }
@@ -319,12 +341,7 @@ export function EditPanel({
   useEffect(() => {
     if (shortcutsDisabled || confirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      const active = document.activeElement;
-      if (
-        active instanceof HTMLTextAreaElement ||
-        active instanceof HTMLInputElement ||
-        active instanceof HTMLSelectElement
-      ) {
+      if (shouldIgnoreWindowRowShortcut(e, document.activeElement)) {
         return;
       }
       if (!(e.ctrlKey || e.metaKey) || actionStateRef.current.isBusy) return;
@@ -520,11 +537,13 @@ export function EditPanel({
     }
     if (e.key === "ArrowUp" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
+      e.stopPropagation();
       if (!isBusy) handleMove(-1);
       return;
     }
     if (e.key === "ArrowDown" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
+      e.stopPropagation();
       if (!isBusy) handleMove(1);
       return;
     }
@@ -545,6 +564,7 @@ export function EditPanel({
     }
     if ((e.ctrlKey || e.metaKey) && (e.key === "Delete" || e.key === "Backspace")) {
       e.preventDefault();
+      e.stopPropagation();
       if (!isBusy) handleDeleteRow();
       return;
     }

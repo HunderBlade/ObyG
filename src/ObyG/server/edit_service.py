@@ -81,6 +81,7 @@ class EditService:
                 s.doc.ensure_page_history(s.doc.current_page)
             s.saved_output_path = None
             s.saved_export_paths.clear()
+            s._last_translation_settings.clear()
         snap = s.get_snapshot()
         s.publish("state", snap)
         return snap
@@ -96,6 +97,7 @@ class EditService:
             s._workspace.exit_edit()
             s.saved_output_path = None
             s.saved_export_paths.clear()
+            s._last_translation_settings.clear()
         self.persist_checkpoint()
         if export_dir is not None:
             open_folder_in_file_manager(export_dir)
@@ -427,6 +429,7 @@ class EditService:
             s.active_backup_checkpoint_file = backup_file
             s.active_work_dir = resolved_root or work_dir
             s._pending_chapter_name = cp.chapter_name or None
+            s._last_translation_settings.clear()
             s.output_file = default_export
             s.folder_output_path = (
                 folder_export_path([str(resolved_root)], files)

@@ -70,6 +70,37 @@ class TestPanelOrder(unittest.TestCase):
         self.assertEqual(len(panels_real), 2)
         self.assertGreater(panels_real[0][0], panels_real[1][0])
 
+        img4 = blank()
+        img4[:, 0:420] = 0
+        img4[0:150, 120:200] = 255
+        panels_dark_edge = layout.panels_in_reading_order(img4, reading_direction="rtl")
+        self.assertEqual(len(panels_dark_edge), 1)
+
+    def test_black_horizontal_gutter_between_bright_and_dark_panel_splits(self) -> None:
+        img = blank()
+        img[400:430, :] = 0
+        img[430:, :] = 20
+        # ~29% bright content at top of dark bottom panel
+        img[430:460, 200:490] = 240
+        panels = layout.panels_in_reading_order(img, reading_direction="rtl")
+        self.assertEqual(len(panels), 2)
+        self.assertLess(panels[0][3], panels[1][3])
+        self.assertEqual(layout.panel_index(panels, (500, 150, 560, 250)), 0)
+        self.assertEqual(layout.panel_index(panels, (500, 600, 560, 700)), 1)
+
+    def test_black_vertical_gutter_between_bright_and_dark_panel_splits_rtl(self) -> None:
+        img = blank()
+        img[:, 480:500] = 0
+        img[:, :470] = 69
+        img[:, 470:480] = 20
+        img[50:190, 470:480] = 240
+        img[200:900, 150:260] = 240
+        panels = layout.panels_in_reading_order(img, reading_direction="rtl")
+        self.assertEqual(len(panels), 2)
+        self.assertGreater(panels[0][0], panels[1][0])
+        self.assertEqual(layout.panel_index(panels, (700, 500, 760, 600)), 0)
+        self.assertEqual(layout.panel_index(panels, (200, 500, 260, 600)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

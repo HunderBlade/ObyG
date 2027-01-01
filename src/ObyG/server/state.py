@@ -14,6 +14,7 @@ from ObyG.editor.export import (
     has_any_translation,
 )
 from ObyG.editor.state import EditPageHistory
+from ObyG.infra.agy_cli import list_agy_models
 from ObyG.infra.api_errors import PER_KEY_FATAL_KINDS
 from ObyG.infra.gemini_client import (
     DEFAULT_FALLBACK_MODELS,
@@ -89,6 +90,7 @@ class ServerAppState:
         self._translate_cancel_event: threading.Event | None = None
         self._translate_enter_edit: bool = False
         self._last_translation_settings: dict[str, Any] = {}
+        self._agy_models_cache: dict[str, Any] | None = None
         self._logs: list[str] = []
 
         self._sub_lock = threading.Lock()
@@ -275,7 +277,9 @@ class ServerAppState:
             "api_mode": cfg.api_mode,
             "model": cfg.model,
             "thinking_level": cfg.thinking_level,
+            "translation_provider": cfg.translation_provider,
             "translation_model": cfg.translation_model,
+            "agy_translation_model": cfg.agy_translation_model,
             "translation_thinking_level": cfg.translation_thinking_level,
             "num_threads": cfg.num_threads,
             "prompt_mode": cfg.prompt_mode,
@@ -412,6 +416,17 @@ class ServerAppState:
             serialized = self._serialize_models()
         self.publish("models", {"models": serialized})
         return serialized
+
+    def get_agy_models(self, refresh: bool = False) -> dict[str, Any]:
+        if not refresh:
+            with self._lock:
+                cached = self._agy_models_cache
+            if cached is not None:
+                return cached
+        data = list_agy_models()
+        with self._lock:
+            self._agy_models_cache = data if data.get("available") else None
+        return data
 
     def check_keys_health(
         self,
@@ -571,6 +586,7 @@ class ServerAppState:
         model: str | None = None,
         thinking: str | None = None,
         target_language: str | None = None,
+        translation_provider: str | None = None,
         enter_edit_after: bool = False,
     ) -> dict[str, Any]:
         return self._translation.start_translation(
@@ -581,6 +597,7 @@ class ServerAppState:
             model=model,
             thinking=thinking,
             target_language=target_language,
+            translation_provider=translation_provider,
             enter_edit_after=enter_edit_after,
         )
 

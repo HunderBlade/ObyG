@@ -24,6 +24,7 @@ MAX_JSON_BODY_BYTES = 16 * 1024 * 1024
 
 _POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
     "/api/models/refresh": lambda st, _b: {"models": st.refresh_models()},
+    "/api/agy/models/refresh": lambda st, _b: st.get_agy_models(refresh=True),
     "/api/keys/health": lambda st, b: st.check_keys_health(b.get("keys"), api_mode=b.get("api_mode")),
     "/api/files/load": lambda st, b: st.load_paths(b.get("paths", [])),
     "/api/ocr/start": lambda st, _b: st.start_batch_ocr(),
@@ -42,6 +43,7 @@ _POST_ROUTES: dict[str, Callable[[ServerAppState, dict[str, Any]], Any]] = {
         model=b.get("model"),
         thinking=b.get("thinking"),
         target_language=str(b["target_language"]) if b.get("target_language") is not None else None,
+        translation_provider=str(b["translation_provider"]) if b.get("translation_provider") is not None else None,
     ),
     "/api/translate/cancel": lambda st, _b: st.cancel_translation(),
     "/api/export/draft": lambda st, _b: st.save_draft_export(),
@@ -262,6 +264,9 @@ class _ObyGRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/config":
                 self._send_json(HTTPStatus.OK, st.get_snapshot()["config"])
+                return
+            if path == "/api/agy/models":
+                self._send_json(HTTPStatus.OK, st.get_agy_models(refresh=False))
                 return
             if path == "/api/checkpoints":
                 self._send_json(

@@ -421,15 +421,24 @@ def test_pad_box_for_furigana_clamps_floating_sfx_and_neighbors() -> None:
     assert padded[2] - sfx[2] <= 2.5
 
 
-def test_sort_boxes_reading_order_prefers_bubble_over_adjacent_floating_sfx() -> None:
+def test_sort_boxes_reading_order_keeps_spatial_rtl_order_with_floating_sfx() -> None:
     gray = np.full((1200, 800), 255, dtype=np.uint8)
-    # Floating SFX sits slightly right of lower speech bubble in the same vertical band
-    top_bubble = DetectedBox(100.0, 280.0, 145.0, 370.0, 0.9, "text_bubble", bubble_box=(90.0, 270.0, 155.0, 380.0))
-    floating_sfx = DetectedBox(175.0, 410.0, 215.0, 510.0, 0.85, "text_free")
-    lower_bubble = DetectedBox(70.0, 395.0, 145.0, 620.0, 0.95, "text_bubble", bubble_box=(60.0, 385.0, 155.0, 630.0))
+    b1 = DetectedBox(680.0, 60.0, 760.0, 260.0, 0.9, "text_bubble", bubble_box=(670.0, 50.0, 770.0, 270.0))
+    b3 = DetectedBox(520.0, 60.0, 560.0, 140.0, 0.85, "text_free")
+    b4 = DetectedBox(520.0, 150.0, 560.0, 220.0, 0.85, "text_free")
+    b5 = DetectedBox(400.0, 60.0, 440.0, 220.0, 0.85, "text_free")
+    b2 = DetectedBox(140.0, 80.0, 220.0, 240.0, 0.95, "text_bubble", bubble_box=(130.0, 70.0, 230.0, 250.0))
 
-    ordered = sort_boxes_reading_order([floating_sfx, lower_bubble, top_bubble], gray, reading_direction="rtl")
-    assert ordered == [top_bubble, lower_bubble, floating_sfx]
+    ordered_top = sort_boxes_reading_order([b2, b5, b4, b3, b1], gray, reading_direction="rtl")
+    assert ordered_top == [b1, b3, b4, b5, b2]
+
+    b6 = DetectedBox(680.0, 420.0, 760.0, 620.0, 0.9, "text_bubble", bubble_box=(670.0, 410.0, 770.0, 630.0))
+    b9 = DetectedBox(320.0, 420.0, 360.0, 520.0, 0.85, "text_free")
+    b7 = DetectedBox(210.0, 420.0, 270.0, 600.0, 0.95, "text_bubble", bubble_box=(200.0, 410.0, 280.0, 610.0))
+    b8 = DetectedBox(100.0, 420.0, 170.0, 640.0, 0.95, "text_bubble", bubble_box=(90.0, 410.0, 180.0, 650.0))
+
+    ordered_mid = sort_boxes_reading_order([b8, b7, b9, b6], gray, reading_direction="rtl")
+    assert ordered_mid == [b6, b9, b7, b8]
 
 
 def test_sort_boxes_reading_order_avoids_cycle_with_floating_sfx_and_bubbles() -> None:

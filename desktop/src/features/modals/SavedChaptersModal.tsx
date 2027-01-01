@@ -382,7 +382,7 @@ export function SavedChaptersModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="saved-chapters-title"
-        className="w-full max-w-4xl rounded-xl border shadow-2xl flex flex-col max-h-[84vh]"
+        className="w-full max-w-4xl h-[84vh] rounded-xl border shadow-2xl flex flex-col"
         style={{ background: "var(--bg-panel)", borderColor: "var(--border)" }}
       >
         <div
@@ -748,7 +748,10 @@ export function SavedChaptersModal({
               </div>
             )}
 
-            <div className="p-4 flex-1 overflow-y-auto space-y-2">
+            <div
+              className="p-4 flex-1 overflow-y-auto space-y-2"
+              style={{ scrollbarGutter: "stable" }}
+            >
               {error && (
                 <div
                   role="alert"
@@ -907,7 +910,7 @@ export function SavedChaptersModal({
                             disabled={isAnyBusy}
                             value={itemFolder}
                             onChange={(e) => void handleMoveToFolder(s.checkpoint_file, e.target.value)}
-                            className="max-w-[140px] px-2 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40 outline-none"
+                            className="w-[140px] px-2 py-1.5 rounded-lg border text-xs cursor-pointer disabled:opacity-40 outline-none"
                             style={{
                               borderColor: "var(--border)",
                               background: "var(--bg-panel)",

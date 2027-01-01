@@ -16,11 +16,15 @@ export function setSoundEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(SOUND_STORAGE_KEY, enabled ? "true" : "false");
   } catch {
-    // Ignore storage errors (e.g. private mode or restricted webview)
+    return;
   }
 }
 
-function getAudioContext(): AudioContext | null {
+export function _resetAudioContextForTests(): void {
+  sharedAudioCtx = null;
+}
+
+function getOrCreateAudioContext(): AudioContext | null {
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -29,13 +33,41 @@ function getAudioContext(): AudioContext | null {
     if (!sharedAudioCtx) {
       sharedAudioCtx = new AudioCtx();
     }
-    if (sharedAudioCtx.state === "suspended") {
-      void sharedAudioCtx.resume();
-    }
     return sharedAudioCtx;
   } catch {
     return null;
   }
+}
+
+export function unlockNotificationAudio(): void {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    return;
+  }
+}
+
+export function installAudioUnlockListeners(): () => void {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+  const cleanup = () => {
+    window.removeEventListener("pointerdown", handleGesture, true);
+    window.removeEventListener("keydown", handleGesture, true);
+  };
+  const handleGesture = () => {
+    unlockNotificationAudio();
+    if (sharedAudioCtx?.state === "running") {
+      cleanup();
+    }
+  };
+  window.addEventListener("pointerdown", handleGesture, { capture: true, passive: true });
+  window.addEventListener("keydown", handleGesture, { capture: true, passive: true });
+  return cleanup;
 }
 
 function scheduleTone(
@@ -62,19 +94,34 @@ function scheduleTone(
   osc.stop(now + durationSec + 0.02);
 }
 
+function emitChime(ctx: AudioContext, kind: "success" | "error"): void {
+  if (kind === "success") {
+    scheduleTone(ctx, 1046.5, 0, 0.18, "sine", 0.12);
+    scheduleTone(ctx, 1318.5, 0.11, 0.22, "sine", 0.12);
+  } else {
+    scheduleTone(ctx, 440, 0, 0.18, "triangle", 0.12);
+    scheduleTone(ctx, 330, 0.14, 0.22, "triangle", 0.12);
+  }
+}
+
 export function playNotificationSound(kind: "success" | "error"): void {
   if (!getSoundEnabled()) return;
   try {
-    const ctx = getAudioContext();
+    const ctx = getOrCreateAudioContext();
     if (!ctx) return;
-    if (kind === "success") {
-      scheduleTone(ctx, 1046.5, 0, 0.18, "sine", 0.12);
-      scheduleTone(ctx, 1318.5, 0.11, 0.22, "sine", 0.12);
-    } else {
-      scheduleTone(ctx, 440, 0, 0.18, "triangle", 0.12);
-      scheduleTone(ctx, 330, 0.14, 0.22, "triangle", 0.12);
+    if (ctx.state === "running") {
+      emitChime(ctx, kind);
+      return;
     }
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === "running") {
+          emitChime(ctx, kind);
+        }
+      })
+      .catch(() => {});
   } catch {
-    // Ignore Web Audio API errors so UI flows are never interrupted
+    return;
   }
 }
