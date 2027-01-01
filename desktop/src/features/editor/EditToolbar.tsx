@@ -18,6 +18,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { AppSelect } from "../../components/AppSelect";
 import type { SourceLanguage, TargetLanguage, TranslationViewMode } from "../../api/types";
 import type { EditSession } from "../../hooks/useEditSession";
 import { useI18n } from "../../lib/i18n";
@@ -635,19 +636,18 @@ export function EditToolbar({
           )}
           {hasAnyTranslation && (
             <>
-              <select
+              <AppSelect
+                size="sm"
+                surface="panel"
                 value={viewMode}
-                aria-label={t("edit.viewModeLabel")}
-                onChange={(e) => onChangeViewMode(e.target.value as TranslationViewMode)}
-                className="px-2 py-1 rounded-lg border text-xs"
-                style={{ background: "var(--bg-panel)", borderColor: "var(--border)", color: "var(--text-main)" }}
-              >
-                <option value="toggle">
-                  {t("edit.view.toggle", { src: srcLabel, tgt: tgtLabel })}
-                </option>
-                <option value="split3">{t("edit.view.split3")}</option>
-                <option value="interleaved">{t("edit.view.interleaved")}</option>
-              </select>
+                ariaLabel={t("edit.viewModeLabel")}
+                onChange={(val) => onChangeViewMode(val as TranslationViewMode)}
+                options={[
+                  { value: "toggle", label: t("edit.view.toggle", { src: srcLabel, tgt: tgtLabel }) },
+                  { value: "split3", label: t("edit.view.split3") },
+                  { value: "interleaved", label: t("edit.view.interleaved") },
+                ]}
+              />
               {viewMode === "toggle" && (
                 <button
                   type="button"
